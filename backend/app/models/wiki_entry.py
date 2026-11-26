@@ -16,6 +16,7 @@ class WikiEntry(Base, UUIDPrimaryKey, TimestampMixin):
     """
 
     __tablename__ = "wiki_entries"
+    query_scope: Mapped[dict] = mapped_column(JSONB(), default=dict, server_default="{}")
     __table_args__ = (
         UniqueConstraint(
             "user_id", "scope_key", "question_hash", name="uq_wiki_entry_question"

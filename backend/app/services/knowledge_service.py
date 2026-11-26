@@ -1,8 +1,7 @@
 """知识点、知识树和知识问答服务。"""
-from collections import defaultdict
 from dataclasses import dataclass
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import NotFoundError, PermissionError
@@ -15,6 +14,7 @@ from app.services.ai_service import AIService
 from app.services.search_service import SearchService
 from app.services.interfaces.search_service import SearchHit
 from app.services.wiki_service import WikiService
+from app.services.point_reconciliation_service import PointReconciliationService
 
 
 @dataclass
@@ -52,6 +52,7 @@ class KnowledgeService:
             .join(ContentItem, KnowledgePoint.content_id == ContentItem.id)
             .where(
                 KnowledgePoint.kb_id == kb_id,
+                KnowledgePoint.archived.is_(False),
                 ContentItem.merge_status == "active",
             )
         )
@@ -75,51 +76,39 @@ class KnowledgeService:
         self, user_id: str, point_id: str, payload: KnowledgePointUpdate
     ) -> KnowledgePoint:
         point = await self.get_point(user_id, point_id)
-        for key, value in payload.model_dump(exclude_unset=True).items():
+        values = payload.model_dump(exclude_unset=True)
+        expected = values.pop("expected_version")
+        from app.core.exceptions import AppException
+        claimed = await self.db.execute(update(KnowledgePoint).where(
+            KnowledgePoint.id == point_id, KnowledgePoint.version == expected,
+        ).values(version=expected + 1))
+        if claimed.rowcount != 1:
+            raise AppException("VERSION_CONFLICT", "知识点已修改，请刷新后重试", 409)
+        tags = values.pop("tags", None)
+        if tags is not None:
+            from app.services.point_reconciliation_service import ExtractedPoint
+            validated = ExtractedPoint(title=point.title, content=point.content, tags=tags)
+            await PointReconciliationService(self.db).tags(user_id, point.id, validated.tags)
+        for key, value in values.items():
             setattr(point, key, value)
+        point.manual_edited = True
+        await PointReconciliationService(self.db).touch(point.kb_id)
         await self.db.flush()
         await self.db.refresh(point)
+        await self.db.refresh(point, ["tag_records"])
         return point
 
     async def delete_point(self, user_id: str, point_id: str) -> None:
         point = await self.get_point(user_id, point_id)
+        await PointReconciliationService(self.db).touch(point.kb_id)
         await self.db.delete(point)
         await self.db.flush()
 
     async def build_tree(self, user_id: str, kb_id: str) -> dict:
-        points = await self.list_points(user_id, kb_id)
-        nodes = [
-            {
-                "id": str(point.id),
-                "label": point.title,
-                "category": point.category,
-                "importance": point.importance,
-                "content_id": str(point.content_id),
-            }
-            for point in points
-        ]
-        edges = []
-        point_ids = {str(point.id) for point in points}
-        for point in points:
-            for related in point.related_points:
-                if related in point_ids:
-                    edges.append(
-                        {"source": str(point.id), "target": related, "relation": "related"}
-                    )
-        if not edges:
-            grouped: dict[str, list[KnowledgePoint]] = defaultdict(list)
-            for point in points:
-                grouped[point.category or "未分类"].append(point)
-            for group in grouped.values():
-                for left, right in zip(group, group[1:]):
-                    edges.append(
-                        {
-                            "source": str(left.id),
-                            "target": str(right.id),
-                            "relation": "same_category",
-                        }
-                    )
-        return {"nodes": nodes, "edges": edges}
+        from app.services.topic_service import TopicService
+        nodes = await TopicService(self.db).nodes(user_id, kb_id)
+        return {"nodes": [{"id": str(node.id), "label": node.name, "importance": 0.5} for node in nodes],
+                "edges": [{"source": str(node.parent_id), "target": str(node.id), "relation": "contains"} for node in nodes if node.parent_id]}
 
     async def answer(
         self, user_id: str, question: str, kb_id: str | None, top_k: int
@@ -129,8 +118,17 @@ class KnowledgeService:
         return result.answer, result.hits
 
     async def answer_with_meta(
-        self, user_id: str, question: str, kb_id: str | None, top_k: int
+        self, user_id: str, question: str, kb_id: str | None, top_k: int, topic_id: str | None = None
     ) -> AnswerResult:
+        query_scope = None
+        if topic_id:
+            from app.services.topic_service import TopicService
+            from app.core.exceptions import ValidationError
+            node = await TopicService(self.db).owned_node(user_id, topic_id)
+            if kb_id and str(node.kb_id) != kb_id:
+                raise ValidationError("章节与问答知识库不一致")
+            kb_id = str(node.kb_id)
+            query_scope = {"kb_ids": [kb_id], "topic_id": topic_id, "include_descendants": True}
         if kb_id:
             await self._ensure_kb_access(user_id, kb_id)
         if self.search is None or self.ai is None:
@@ -140,7 +138,7 @@ class KnowledgeService:
         wiki_entry = None
         if settings.llm_wiki_enabled:
             wiki = WikiService(self.db, settings.llm_wiki_publish_threshold)
-            lookup = await wiki.record_and_lookup(user_id, question, kb_id)
+            lookup = await wiki.record_and_lookup(user_id, question, kb_id, query_scope=query_scope)
             wiki_entry = lookup.entry
             if lookup.is_hit:
                 return AnswerResult(
@@ -155,13 +153,14 @@ class KnowledgeService:
         hits = await self.search.search_documents(
             question, kb_id, mode="hybrid", top_k=top_k
         )
-        if not hits and kb_id:
+        if not hits and kb_id and topic_id is None:
             # Database fallback is limited to slices generated after distillation.
             result = await self.db.execute(
                 select(KnowledgePoint)
                 .join(ContentItem, KnowledgePoint.content_id == ContentItem.id)
                 .where(
                     KnowledgePoint.kb_id == kb_id,
+                    KnowledgePoint.archived.is_(False),
                     ContentItem.merge_status == "active",
                     ContentItem.distilled_text.is_not(None),
                 )

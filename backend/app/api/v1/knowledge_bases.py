@@ -114,7 +114,7 @@ async def export_kb(
     )
     contents = list(content_result.scalars().all())
     point_result = await db.execute(
-        select(KnowledgePoint).where(KnowledgePoint.kb_id == kb.id)
+        select(KnowledgePoint).where(KnowledgePoint.archived.is_(False)).where(KnowledgePoint.kb_id == kb.id)
     )
     points = list(point_result.scalars().all())
     points_by_content: dict[str, list[KnowledgePoint]] = {}

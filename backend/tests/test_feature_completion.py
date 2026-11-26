@@ -75,7 +75,7 @@ def test_default_template_used_without_explicit_selection(client, monkeypatch):
         captured.update(style=style, fields=template_fields)
 
     monkeypatch.setattr("app.api.v1.contents.process_content_with_ai", capture)
-    response = client.post("/api/v1/contents/text", headers=headers, json={
+    response = client.post("/api/v1/contents/text", headers=headers, json={"title": "Regression material",
         "kb_id": kb["id"], "text": "默认模板应对所有入口生效。",
     })
     assert response.status_code == 200, response.text
@@ -165,7 +165,7 @@ def test_wiki_management_and_knowledge_point_edit(client):
             return str(point.id), str(entries[0].id)
 
     point_id, entry_id = asyncio.run(seed())
-    response = client.patch(f"/api/v1/points/{point_id}", headers=headers, json={"content": "更新知识点"})
+    response = client.patch(f"/api/v1/points/{point_id}", headers=headers, json={"content": "更新知识点", "expected_version": 0})
     assert response.status_code == 200, response.text
     assert response.json()["data"]["content"] == "更新知识点"
     response = client.patch(f"/api/v1/wiki/{entry_id}", headers=headers, json={"answer": "新答案", "is_published": True})

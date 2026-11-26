@@ -3,7 +3,7 @@
 对应架构文档 5.3 节 knowledge_points 表。
 知识点从内容项中由 AI 提取，可彼此关联，构成知识体系的基本单元。
 """
-from sqlalchemy import Float, ForeignKey, String, Text
+from sqlalchemy import Float, ForeignKey, String, Text, false
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, GUID, StringArray, TimestampMixin, UUIDPrimaryKey
@@ -13,6 +13,15 @@ class KnowledgePoint(Base, UUIDPrimaryKey, TimestampMixin):
     """知识点表"""
 
     __tablename__ = "knowledge_points"
+    archived: Mapped[bool] = mapped_column(default=False, server_default=false())
+    manual_edited: Mapped[bool] = mapped_column(default=False, server_default=false())
+    version: Mapped[int] = mapped_column(default=0, server_default="0")
+    extraction_source: Mapped[str] = mapped_column(String(12), default="legacy", server_default="legacy")
+    tag_records = relationship("KnowledgeTag", secondary="point_tags", viewonly=True, lazy="selectin")
+
+    @property
+    def tags(self):
+        return [tag.name for tag in self.tag_records]
 
     content_id: Mapped[str] = mapped_column(
         GUID(),

@@ -34,8 +34,11 @@ async def _process_content(content_id: str) -> None:
                 prompt_manager=get_prompt_manager(),
             ),
         )
-        await service.process_with_ai(content_id)
+        result = await service.process_with_ai(content_id)
+        from app.workers.organization_dispatch import prepare_classification, dispatch_classification
+        classification_id = await prepare_classification(db, result)
         await db.commit()
+        await dispatch_classification(classification_id)
 
 
 async def _index_content(content_id: str) -> None:
@@ -73,7 +76,7 @@ async def _index_content(content_id: str) -> None:
             KNOWLEDGE_POINT_COLLECTION, {"content_id": str(item.id)}
         )
         result = await db.execute(
-            select(KnowledgePoint).where(KnowledgePoint.content_id == item.id)
+            select(KnowledgePoint).where(KnowledgePoint.content_id == item.id, KnowledgePoint.archived.is_(False))
         )
         points = list(result.scalars().all())
         if points:
@@ -86,6 +89,8 @@ async def _index_content(content_id: str) -> None:
                 [
                     {
                         "kb_id": str(point.kb_id),
+                        "point_id": str(point.id),
+                        "index_version": "point-v2",
                         "content_id": str(point.content_id),
                         "title": point.title,
                         "category": point.category or "",

@@ -17,6 +17,7 @@ from app.infrastructure.parsers.factory import get_parser_factory
 from app.models.content_item import ContentItem
 from app.services.ai_service import AIService
 from app.services.content_service import ContentService, ProcessingCancelled
+from app.workers.organization_dispatch import prepare_classification, dispatch_classification
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s [%(levelname)s] %(name)s: %(message)s', stream=sys.stdout)
 logger = logging.getLogger(__name__)
@@ -118,7 +119,9 @@ async def process_content_with_ai(
                 ),
                 job_id=job_id,
             )
+            classification_id = await prepare_classification(db, result, job_id)
             await db.commit()
+            await dispatch_classification(classification_id)
             try:
                 # Index only after distillation is committed. Index failures do
                 # not invalidate the structured knowledge saved above.
@@ -159,8 +162,10 @@ async def process_content_with_ai_quiet(content_id: str) -> Optional[str]:
                 parser_factory=get_parser_factory(),
                 ai_service=ai_service,
             )
-            await service.process_with_ai(content_id)
+            result = await service.process_with_ai(content_id)
+            classification_id = await prepare_classification(db, result)
             await db.commit()
+            await dispatch_classification(classification_id)
             try:
                 from app.workers.tasks import _index_content
 

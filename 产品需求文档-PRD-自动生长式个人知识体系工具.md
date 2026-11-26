@@ -1,5 +1,13 @@
 # 自动生长式个人知识体系工具 - 产品需求文档（PRD）
 
+## 2026-11 知识组织增补：批次一
+
+本节更新旧版临时分类树及可选标题行为。所有来源导入标题必填，收藏章节可空，章节与材料标题分离。主题树长期保存，支持手动增删改移、合并、保护、主位置及关联位置；查看与切换不生成。AI 任务显式启动，建议先预览确认，可取消，失败保留旧结果。材料追加互不覆盖原文，默认章节变更不移动手工知识位置。
+
+知识点标题与解释正文分离，带多标签/别名和来源；重整精确匹配保留 ID，其余旧点归档，人工修改保留并进入复核。章节详情展示子树知识、去重材料和可更新综述。综述失败保留历史，来源失效则遮蔽旧正文。单库/章节 RAG 先限定有权知识再排序，Wiki 区分范围并随输入更新失效。多库导出、模板预览、文件夹、用户模型配置属于后续两批，不能视为本批已交付。
+
+接口：`/api/v1/organization/kb/{id}/tree|topics|jobs|review`、`/organization/topics/{id}` 及其 `impact|merge|summaries`、`/organization/points/{id}/placement`、`/organization/jobs/{id}` 及 `cancel|accept|reject`、`/organization/tags` 及 `/{id}/aliases`。写入使用 expected_version，冲突返回 409；材料修改章节使用 expected_tree_version；知识点编辑使用 expected_version。
+
 ## 文档信息
 
 | 项目     | 内容              |

@@ -203,12 +203,17 @@ class AIService:
 
     async def _extract_points_once(self, text: str) -> list[dict]:
         prompt = self.prompts.render("extract_points", text=text)
+        prompt += (
+            "\n每条知识点额外返回 tags 数组（最多8个规范标签）。多领域内容按独立主题拆分，"
+            "不要把整篇文章强行归为同一领域。title 使用简洁明确的概念或方法名，"
+            "content 给出独立可理解的解释、步骤和条件；不要仅重复标题。"
+        )
         try:
             resp = await self.llm.complete(prompt, task_type=TaskType.SUMMARIZE)
             points = _parse_llm_json(resp.content, default=[])
         except Exception as exc:
             logger.warning("LLM 知识点提取不可用，启用本地降级: %s", exc)
-            return self._fallback_points(text)
+            return [{**point, "extraction_source": "local", "tags": []} for point in self._fallback_points(text)]
 
         if not isinstance(points, list):
             if isinstance(points, dict) and "points" in points:
@@ -232,12 +237,15 @@ class AIService:
                 "content": p.get("content", p.get("text", str(p))),
                 "category": p.get("category", p.get("tag", "")),
                 "importance": p.get("importance", 0.5),
+                "tags": p.get("tags", []),
+                "extraction_source": "llm",
             })
-        return [
-            point
-            for point in normalized
-            if str(point["title"]).strip() and str(point["content"]).strip()
-        ]
+        from app.services.point_reconciliation_service import ExtractedPoint
+        try:
+            return [ExtractedPoint.model_validate(point).model_dump() for point in normalized]
+        except ValueError:
+            logger.warning("模型知识点结构不符合约束，使用本地提取")
+            return [{**point, "extraction_source": "local", "tags": []} for point in self._fallback_points(text)]
 
     @classmethod
     def _chunk_text(cls, text: str) -> list[str]:

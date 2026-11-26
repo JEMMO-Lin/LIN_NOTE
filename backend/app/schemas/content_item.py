@@ -7,35 +7,45 @@ from pydantic import BaseModel, Field, field_serializer, field_validator
 from app.schemas.common import TimestampMixin
 
 
-class ContentImportFromURL(BaseModel):
+class ContentImportMetadata(BaseModel):
+    title: str = Field(min_length=1, max_length=500)
+    collection_topic_id: str | None = None
+
+    @field_validator("title")
+    @classmethod
+    def nonblank_title(cls, value):
+        if not value.strip():
+            raise ValueError("请填写材料标题")
+        return value.strip()
+
+
+class ContentImportFromURL(ContentImportMetadata):
     """从 URL 导入"""
 
     url: str = Field(min_length=1, max_length=500)
     kb_id: str
 
 
-class ContentImportFromText(BaseModel):
+class ContentImportFromText(ContentImportMetadata):
     """从文本导入"""
 
     text: str = Field(min_length=1)
-    title: Optional[str] = Field(None, max_length=500)
     kb_id: str
     summary_style: Optional[str] = Field(None, pattern="^(brief|medium|detailed)$")
     template_id: Optional[str] = None
 
 
-class ContentImportFromImage(BaseModel):
+class ContentImportFromImage(ContentImportMetadata):
     """从图片导入（OCR）"""
 
     kb_id: str
 
 
-class ContentImportFromBrowser(BaseModel):
+class ContentImportFromBrowser(ContentImportMetadata):
     """Import content explicitly collected in the user's logged-in browser."""
 
     kb_id: str
     url: str = Field(min_length=1, max_length=500)
-    title: Optional[str] = Field(None, max_length=500)
     text: str = Field("", max_length=200_000)
     page_type: Literal["article", "image", "video"] = "article"
     image_urls: list[str] = Field(default_factory=list, max_length=10)
@@ -53,6 +63,7 @@ class ContentImportFromBrowser(BaseModel):
 
 
 class ContentOut(TimestampMixin):
+    collection_topic_id: uuid.UUID | None = None
     id: uuid.UUID
     kb_id: uuid.UUID
     source_type: str
@@ -90,6 +101,8 @@ class ContentWithKnowledgePoints(ContentOut):
 
 
 class ContentUpdate(BaseModel):
+    collection_topic_id: str | None = None
+    expected_tree_version: int | None = Field(default=None, ge=0)
     title: Optional[str] = Field(None, min_length=1, max_length=500)
     original_text: Optional[str] = Field(None, min_length=1)
     summary: Optional[str] = None

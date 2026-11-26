@@ -23,14 +23,14 @@ from app.services.search_service import SearchService
 router = APIRouter()
 
 
-def _service(db: AsyncSession, with_ai: bool = False) -> KnowledgeService:
+def _service(db: AsyncSession, with_ai: bool = False, user_id=None, topic_id=None) -> KnowledgeService:
     if not with_ai:
         return KnowledgeService(db)
     llm = get_llm_router()
     return KnowledgeService(
         db,
         ai_service=AIService(llm_router=llm, prompt_manager=get_prompt_manager()),
-        search_service=SearchService(HybridSearchService(llm_router=llm, db=db)),
+        search_service=SearchService(HybridSearchService(llm_router=llm, db=db, user_id=user_id, topic_id=topic_id)),
     )
 
 
@@ -56,8 +56,8 @@ async def ask_knowledge(
     user_id: str = Depends(get_current_user_id),
     db: AsyncSession = Depends(get_db),
 ):
-    result = await _service(db, with_ai=True).answer_with_meta(
-        user_id, payload.question, payload.kb_id, payload.top_k
+    result = await _service(db, with_ai=True, user_id=user_id, topic_id=payload.topic_id).answer_with_meta(
+        user_id, payload.question, payload.kb_id, payload.top_k, topic_id=payload.topic_id,
     )
     sources = [
         SearchResult(

@@ -1,10 +1,8 @@
-"use client";
+﻿"use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
-  ArrowRightOutlined,
   BranchesOutlined,
-  BulbOutlined,
   MessageOutlined,
   SendOutlined,
 } from "@ant-design/icons";
@@ -14,17 +12,19 @@ import {
   Empty,
   Input,
   Segmented,
+  Select,
   Skeleton,
   Tag,
   Typography,
 } from "antd";
-
-import { ApiError, knowledgeApi } from "@/services/api";
-import type {
-  AskResponse,
-  KnowledgeBase,
-  KnowledgeTree,
-} from "@/types";
+import { TopicTreePanel } from "@/components/topic-tree-panel";
+import {
+  ApiError,
+  knowledgeApi,
+  topicApi,
+  type TopicNode,
+} from "@/services/api";
+import type { AskResponse, KnowledgeBase } from "@/types";
 
 type Props = {
   knowledgeBase: KnowledgeBase | null;
@@ -34,29 +34,24 @@ type Props = {
 export function KnowledgeView({ knowledgeBase, onOpenContent }: Props) {
   const { message } = App.useApp();
   const [mode, setMode] = useState<"tree" | "ask">("tree");
-  const [tree, setTree] = useState<KnowledgeTree | null>(null);
-  const [treeLoading, setTreeLoading] = useState(false);
   const [question, setQuestion] = useState("");
   const [answer, setAnswer] = useState<AskResponse | null>(null);
   const [asking, setAsking] = useState(false);
-
-  const loadTree = async () => {
-    if (!knowledgeBase || treeLoading) return;
-    setTreeLoading(true);
-    try {
-      const result = await knowledgeApi.tree(knowledgeBase.id);
-      setTree(result.data);
-    } catch (error) {
-      message.error(error instanceof ApiError ? error.message : "知识树加载失败");
-    } finally {
-      setTreeLoading(false);
-    }
-  };
-
-  const changeMode = (value: "tree" | "ask") => {
-    setMode(value);
-    if (value === "tree" && !tree) void loadTree();
-  };
+  const [topicId, setTopicId] = useState<string>();
+  const [topics, setTopics] = useState<TopicNode[]>([]);
+  useEffect(() => {
+    if (!knowledgeBase || mode !== "ask") return;
+    let active = true;
+    topicApi
+      .tree(knowledgeBase.id)
+      .then((result) => {
+        if (active) setTopics(result.data.nodes);
+      })
+      .catch(() => message.error("章节范围读取失败，请重试"));
+    return () => {
+      active = false;
+    };
+  }, [knowledgeBase, message, mode]);
 
   const ask = async () => {
     if (asking) return;
@@ -70,6 +65,7 @@ export function KnowledgeView({ knowledgeBase, onOpenContent }: Props) {
         question: question.trim(),
         kb_id: knowledgeBase?.id,
         top_k: 8,
+        topic_id: topicId,
       });
       setAnswer(result.data);
     } catch (error) {
@@ -79,10 +75,8 @@ export function KnowledgeView({ knowledgeBase, onOpenContent }: Props) {
     }
   };
 
-  if (!knowledgeBase) {
-    return <Empty description="创建知识库后即可生成知识树和进行问答" />;
-  }
-
+  if (!knowledgeBase)
+    return <Empty description="创建知识库后即可维护主题树和进行问答" />;
   return (
     <div className="knowledge-view view-enter">
       <div className="knowledge-heading">
@@ -90,44 +84,42 @@ export function KnowledgeView({ knowledgeBase, onOpenContent }: Props) {
           <span className="eyebrow">CONNECTED KNOWLEDGE</span>
           <Typography.Title>看见知识之间的联系。</Typography.Title>
           <Typography.Paragraph>
-            浏览「{knowledgeBase.name}」的知识脉络，或直接向自己的资料提问。
+            浏览「{knowledgeBase.name}」的持久化章节，或向自己的资料提问。
           </Typography.Paragraph>
         </div>
         <Segmented
           value={mode}
-          onChange={(value) => changeMode(value as "tree" | "ask")}
+          onChange={(value) => setMode(value as "tree" | "ask")}
           options={[
             { label: "知识树", value: "tree", icon: <BranchesOutlined /> },
             { label: "知识问答", value: "ask", icon: <MessageOutlined /> },
           ]}
         />
       </div>
-
       {mode === "tree" ? (
-        <section className="tree-panel">
-          {!tree && !treeLoading ? (
-            <div className="tree-empty">
-              <span className="tree-seed"><BranchesOutlined /></span>
-              <Typography.Title level={3}>从知识点长出脉络</Typography.Title>
-              <Typography.Paragraph type="secondary">
-                系统会按分类与显式关联，把已经提取的知识点组织成可浏览的结构。
-              </Typography.Paragraph>
-              <Button type="primary" onClick={loadTree}>生成知识树</Button>
-            </div>
-          ) : treeLoading ? (
-            <Skeleton active paragraph={{ rows: 8 }} />
-          ) : tree?.nodes.length ? (
-            <KnowledgeMap tree={tree} onOpenContent={onOpenContent} />
-          ) : (
-            <Empty description="当前还没有知识点，先添加并整理一些内容" />
-          )}
-        </section>
+        <TopicTreePanel kbId={knowledgeBase.id} onOpenContent={onOpenContent} />
       ) : (
         <section className="ask-panel">
+          <Select
+            aria-label="问答章节范围"
+            allowClear
+            value={topicId}
+            onChange={(value) => {
+              setTopicId(value);
+              setAnswer(null);
+            }}
+            placeholder="当前知识库全部知识"
+            style={{ minWidth: 240, marginBottom: 16 }}
+            options={topics.map((node) => ({
+              value: node.id,
+              label: `${topics.find((parent) => parent.id === node.parent_id)?.name ? `${topics.find((parent) => parent.id === node.parent_id)?.name} → ` : ""}${node.name}（含子章节）`,
+            }))}
+          />
           <div className="ask-composer">
             <Input.TextArea
               value={question}
               onChange={(event) => setQuestion(event.target.value)}
+              autoSize={{ minRows: 3, maxRows: 6 }}
               onPressEnter={(event) => {
                 if (!event.shiftKey && !event.nativeEvent.isComposing) {
                   event.preventDefault();
@@ -135,7 +127,6 @@ export function KnowledgeView({ knowledgeBase, onOpenContent }: Props) {
                 }
               }}
               placeholder="例如：这些资料对做好用户访谈有哪些共同建议？"
-              autoSize={{ minRows: 3, maxRows: 6 }}
             />
             <Button
               type="primary"
@@ -147,91 +138,38 @@ export function KnowledgeView({ knowledgeBase, onOpenContent }: Props) {
             </Button>
           </div>
           {asking ? (
-            <div className="answer-card"><Skeleton active paragraph={{ rows: 4 }} /></div>
+            <Skeleton active paragraph={{ rows: 4 }} />
           ) : answer ? (
             <div className="answer-card">
               <div className="answer-label">
-                <BulbOutlined />
-                {answer.wiki_hit ? "LLM Wiki 直接命中" : "基于原始文档生成"}
+                {answer.wiki_hit ? "LLM Wiki 直接命中" : "基于提纯知识生成"}
                 {answer.wiki_created && <Tag color="green">已沉淀到 Wiki</Tag>}
-                {!answer.wiki_hit && answer.ask_count > 1 && (
-                  <Tag bordered={false}>同类问题第 {answer.ask_count} 次</Tag>
-                )}
               </div>
               <Typography.Paragraph className="answer-text">
                 {answer.answer}
               </Typography.Paragraph>
               {answer.sources.length > 0 && (
                 <div className="answer-sources">
-                  <span>参考知识点</span>
+                  <span>参考来源</span>
                   {answer.sources.map((source) => (
                     <button
                       key={source.point_id}
-                      onClick={() => source.content_id && onOpenContent(source.content_id)}
+                      onClick={() =>
+                        source.content_id && onOpenContent(source.content_id)
+                      }
                     >
                       <strong>{source.title}</strong>
-                      <Tag bordered={false}>{Math.round(source.score * 100)}%</Tag>
-                      <ArrowRightOutlined />
+                      <Tag>{Math.round(source.score * 100)}%</Tag>
                     </button>
                   ))}
                 </div>
               )}
             </div>
           ) : (
-            <div className="ask-empty">
-              <MessageOutlined />
-              <span>答案只会依据你保存的知识点生成，并附上参考来源。</span>
-            </div>
+            <Empty description="输入问题，答案会附上参考来源" />
           )}
         </section>
       )}
-    </div>
-  );
-}
-
-function KnowledgeMap({
-  tree,
-  onOpenContent,
-}: {
-  tree: KnowledgeTree;
-  onOpenContent: (id: string) => void;
-}) {
-  const groups = tree.nodes.reduce<Record<string, KnowledgeTree["nodes"]>>(
-    (result, node) => {
-      const category = node.category || "未分类";
-      result[category] ||= [];
-      result[category].push(node);
-      return result;
-    },
-    {},
-  );
-
-  return (
-    <div className="knowledge-map">
-      {Object.entries(groups).map(([category, nodes], index) => (
-        <article className={`knowledge-cluster cluster-${index % 4}`} key={category}>
-          <div className="cluster-heading">
-            <span />
-            <strong>{category}</strong>
-            <small>{nodes.length} 个知识点</small>
-          </div>
-          <div className="cluster-nodes">
-            {nodes.map((node) => (
-              <button
-                key={node.id}
-                onClick={() => node.content_id && onOpenContent(node.content_id)}
-              >
-                <span
-                  className="importance-ring"
-                  style={{ "--importance": node.importance } as React.CSSProperties}
-                />
-                <strong>{node.label}</strong>
-                <ArrowRightOutlined />
-              </button>
-            ))}
-          </div>
-        </article>
-      ))}
     </div>
   );
 }

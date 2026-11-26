@@ -13,6 +13,7 @@ class KnowledgeBase(Base, UUIDPrimaryKey, TimestampMixin):
     """知识库表"""
 
     __tablename__ = "knowledge_bases"
+    tree_version: Mapped[int] = mapped_column(default=0, server_default="0")
 
     user_id: Mapped[str] = mapped_column(
         GUID(), ForeignKey("users.id"), nullable=False, index=True

@@ -27,6 +27,7 @@ import type { UploadFile } from "antd";
 import { ApiError, contentApi, templateApi } from "@/services/api";
 import type { ContentItem, KnowledgeBase, SummaryTemplate } from "@/types";
 import { createBrowserCollectorBookmarklet } from "@/utils/browser-capture";
+import { TopicPicker } from "@/components/topic-picker";
 
 type ImportMode = "text" | "url" | "image" | "browser";
 type ImportFeedback = {
@@ -37,7 +38,11 @@ type ImportFeedback = {
 
 const MAX_IMAGE_COUNT = 10;
 const MAX_IMAGE_SIZE = 10 * 1024 * 1024;
-const SUPPORTED_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
+const SUPPORTED_IMAGE_TYPES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+]);
 
 function errorMessage(error: unknown) {
   return error instanceof ApiError ? error.message : "导入失败，请稍后重试";
@@ -115,6 +120,10 @@ export function ImportDrawer({
     setFeedback(null);
     setLoading(true);
     try {
+      const common = await form.validateFields([
+        "title",
+        "collection_topic_id",
+      ]);
       if (mode === "text") {
         const values = await form.validateFields([
           "title",
@@ -124,7 +133,8 @@ export function ImportDrawer({
         ]);
         const result = await contentApi.importText({
           kb_id: knowledgeBase.id,
-          title: values.title?.trim() || undefined,
+          title: common.title.trim(),
+          collection_topic_id: common.collection_topic_id || null,
           text: values.text.trim(),
           summary_style: values.summary_style || "medium",
           template_id: values.template_id || undefined,
@@ -133,6 +143,8 @@ export function ImportDrawer({
       } else if (mode === "url") {
         const values = await form.validateFields(["url"]);
         const result = await contentApi.importUrl({
+          title: common.title.trim(),
+          collection_topic_id: common.collection_topic_id || null,
           kb_id: knowledgeBase.id,
           url: values.url.trim(),
         });
@@ -158,6 +170,8 @@ export function ImportDrawer({
             const result = await contentApi.importImage(
               knowledgeBase.id,
               uploadFile.originFileObj,
+              common.title.trim(),
+              common.collection_topic_id || null,
             );
             imported.push(result.data);
           } catch (error) {
@@ -267,7 +281,8 @@ export function ImportDrawer({
         <span className="eyebrow">ADD TO YOUR SPACE</span>
         <Typography.Title level={2}>收进一条新内容</Typography.Title>
         <Typography.Paragraph>
-          将保存到「{knowledgeBase?.name || "尚未选择知识库"}」，整理完成后即可搜索和回看。
+          将保存到「{knowledgeBase?.name || "尚未选择知识库"}
+          」，整理完成后即可搜索和回看。
         </Typography.Paragraph>
       </div>
 
@@ -311,10 +326,37 @@ export function ImportDrawer({
             onClose={() => setFeedback(null)}
           />
         )}
+        {mode !== "browser" && (
+          <>
+            <Form.Item
+              name="title"
+              label="材料标题"
+              rules={[
+                { required: true, whitespace: true, message: "请填写材料标题" },
+                { max: 500 },
+              ]}
+            >
+              <Input placeholder="为这份材料填写清楚的标题" />
+            </Form.Item>
+            {knowledgeBase && (
+              <Form.Item
+                name="collection_topic_id"
+                label="默认收藏章节"
+                extra="这是归类倾向，材料中的知识点仍可分属不同主题。"
+              >
+                <TopicPicker kbId={knowledgeBase.id} />
+              </Form.Item>
+            )}
+          </>
+        )}
         {mode === "text" && (
           <>
             <div className="summary-options">
-              <Form.Item name="summary_style" label="整理详略" initialValue="medium">
+              <Form.Item
+                name="summary_style"
+                label="整理详略"
+                initialValue="medium"
+              >
                 <Segmented
                   block
                   options={[
@@ -335,15 +377,15 @@ export function ImportDrawer({
                   onChange={(id) => {
                     const selected = templates.find((item) => item.id === id);
                     if (selected) {
-                      form.setFieldValue("summary_style", selected.default_style);
+                      form.setFieldValue(
+                        "summary_style",
+                        selected.default_style,
+                      );
                     }
                   }}
                 />
               </Form.Item>
             </div>
-            <Form.Item name="title" label="标题（可选）">
-              <Input placeholder="不填写时会自动生成标题" />
-            </Form.Item>
             <Form.Item
               name="text"
               label="内容"
@@ -363,7 +405,9 @@ export function ImportDrawer({
             <div className="mode-illustration mode-link">
               <LinkOutlined />
             </div>
-            <Typography.Title level={4}>把值得留下的链接交给 KnowFlow</Typography.Title>
+            <Typography.Title level={4}>
+              把值得留下的链接交给 KnowFlow
+            </Typography.Title>
             <Typography.Paragraph type="secondary">
               支持常见网页内容。若平台限制读取，系统会提示你改用文本方式。
             </Typography.Paragraph>
@@ -421,10 +465,13 @@ export function ImportDrawer({
                 setFileList(next.slice(0, MAX_IMAGE_COUNT));
               }}
             >
-              <p className="ant-upload-drag-icon"><UploadOutlined /></p>
+              <p className="ant-upload-drag-icon">
+                <UploadOutlined />
+              </p>
               <p className="ant-upload-text">拖到这里，或点击选择多张图片</p>
               <p className="ant-upload-hint">
-                一次最多 {MAX_IMAGE_COUNT} 张，支持 PNG、JPG、WEBP，单张不超过 10 MB
+                一次最多 {MAX_IMAGE_COUNT} 张，支持 PNG、JPG、WEBP，单张不超过
+                10 MB
               </p>
             </Upload.Dragger>
           </div>
@@ -435,9 +482,12 @@ export function ImportDrawer({
             <div className="mode-illustration mode-browser">
               <ReadOutlined />
             </div>
-            <Typography.Title level={4}>从已登录的网页采集内容</Typography.Title>
+            <Typography.Title level={4}>
+              从已登录的网页采集内容
+            </Typography.Title>
             <Typography.Paragraph type="secondary">
-              适合小红书等限制服务端读取的平台。采集前会让你检查正文、图片和字幕，不会把登录 Cookie 交给 KnowFlow。
+              适合小红书等限制服务端读取的平台。采集前会让你检查正文、图片和字幕，不会把登录
+              Cookie 交给 KnowFlow。
             </Typography.Paragraph>
 
             <div className="bookmarklet-install-card">

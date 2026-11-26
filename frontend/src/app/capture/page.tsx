@@ -1,4 +1,5 @@
 "use client";
+import { TopicPicker } from "@/components/topic-picker";
 
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
@@ -47,6 +48,9 @@ export default function BrowserCapturePage() {
   const [payload, setPayload] = useState<BrowserCapturePayload | null>(null);
   const [knowledgeBases, setKnowledgeBases] = useState<KnowledgeBase[]>([]);
   const [knowledgeBaseId, setKnowledgeBaseId] = useState<string>();
+  const [collectionTopicId, setCollectionTopicId] = useState<string | null>(
+    null,
+  );
   const [manualPayload, setManualPayload] = useState("");
   const [loadingBases, setLoadingBases] = useState(true);
   const [importing, setImporting] = useState(false);
@@ -97,7 +101,9 @@ export default function BrowserCapturePage() {
         );
       })
       .catch((reason) =>
-        setError(reason instanceof ApiError ? reason.message : "知识库加载失败"),
+        setError(
+          reason instanceof ApiError ? reason.message : "知识库加载失败",
+        ),
       )
       .finally(() => setLoadingBases(false));
   }, [activeKnowledgeBaseId, hydrated, token]);
@@ -125,18 +131,25 @@ export default function BrowserCapturePage() {
 
   const importCapture = async () => {
     if (!payload || !knowledgeBaseId) return;
+    if (!payload.title.trim()) {
+      setError("请填写材料标题后再导入");
+      return;
+    }
     setImporting(true);
     setError("");
     try {
       const result = await contentApi.importBrowserCapture(
         knowledgeBaseId,
         payload,
+        collectionTopicId,
       );
       setImported(result.data);
       window.history.replaceState(null, "", "/capture");
       message.success("网页内容已收进知识库，AI 正在整理");
     } catch (reason) {
-      setError(reason instanceof ApiError ? reason.message : "浏览器采集导入失败");
+      setError(
+        reason instanceof ApiError ? reason.message : "浏览器采集导入失败",
+      );
     } finally {
       setImporting(false);
     }
@@ -154,7 +167,9 @@ export default function BrowserCapturePage() {
     <main className="capture-page">
       <div className="capture-shell">
         <div className="capture-brand">
-          <span className="brand-mark"><ReadOutlined /></span>
+          <span className="brand-mark">
+            <ReadOutlined />
+          </span>
           <div>
             <strong>KnowFlow 浏览器采集</strong>
             <span>在保存前确认网页正文和媒体范围</span>
@@ -254,6 +269,17 @@ export default function BrowserCapturePage() {
                   }
                 />
               </label>
+              {knowledgeBaseId && (
+                <div className="capture-field">
+                  <span>默认收藏章节</span>
+                  <TopicPicker
+                    key={knowledgeBaseId}
+                    kbId={knowledgeBaseId}
+                    value={collectionTopicId}
+                    onChange={setCollectionTopicId}
+                  />
+                </div>
+              )}
               <label className="capture-field">
                 <span>原始链接</span>
                 <Input value={payload.url} prefix={<LinkOutlined />} readOnly />
@@ -280,7 +306,10 @@ export default function BrowserCapturePage() {
                 <Select
                   loading={loadingBases}
                   value={knowledgeBaseId}
-                  onChange={setKnowledgeBaseId}
+                  onChange={(value) => {
+                    setKnowledgeBaseId(value);
+                    setCollectionTopicId(null);
+                  }}
                   options={knowledgeBases.map((item) => ({
                     value: item.id,
                     label: item.name,
@@ -317,7 +346,8 @@ export default function BrowserCapturePage() {
             <ImportOutlined className="capture-empty-icon" />
             <Typography.Title level={3}>等待网页采集数据</Typography.Title>
             <Typography.Paragraph type="secondary">
-              回到要保存的网页并点击书签栏中的“保存到 KnowFlow”。若页面已经复制了采集数据，也可以在这里读取。
+              回到要保存的网页并点击书签栏中的“保存到
+              KnowFlow”。若页面已经复制了采集数据，也可以在这里读取。
             </Typography.Paragraph>
             <Space wrap>
               <Button type="primary" onClick={readClipboard}>
@@ -332,7 +362,10 @@ export default function BrowserCapturePage() {
                 placeholder="也可以把采集助手生成的 JSON 粘贴到这里"
                 autoSize={{ minRows: 4, maxRows: 8 }}
               />
-              <Button disabled={!manualPayload.trim()} onClick={parseManualPayload}>
+              <Button
+                disabled={!manualPayload.trim()}
+                onClick={parseManualPayload}
+              >
                 解析采集数据
               </Button>
             </div>

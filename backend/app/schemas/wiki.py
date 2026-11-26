@@ -9,6 +9,7 @@ from app.schemas.knowledge_point import SearchResult
 
 
 class WikiEntryOut(BaseModel):
+    query_scope: dict = Field(default_factory=dict)
     id: uuid.UUID
     kb_id: Optional[uuid.UUID] = None
     question: str

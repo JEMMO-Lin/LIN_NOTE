@@ -13,6 +13,7 @@ import {
 } from "@ant-design/icons";
 import {
   Button,
+  App,
   Alert,
   Checkbox,
   Empty,
@@ -24,7 +25,7 @@ import {
   Typography,
 } from "antd";
 import { useEffect, useState } from "react";
-import { ApiError, contentApi } from "@/services/api";
+import { ApiError, contentApi, topicApi, type TopicNode } from "@/services/api";
 
 import type { ContentItem, KnowledgeBase, KnowledgeBaseStats } from "@/types";
 import { formatRelativeDate, sourceMeta, truncate } from "@/utils/format";
@@ -50,6 +51,9 @@ export function OverviewView({
   onOpenContent,
   onRefresh,
 }: Props) {
+  const { message } = App.useApp();
+  const [topicNodes, setTopicNodes] = useState<TopicNode[]>([]);
+  const [chapter, setChapter] = useState("all");
   const [contents, setContents] = useState<ContentItem[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -60,6 +64,21 @@ export function OverviewView({
   const [sort, setSort] = useState<"newest" | "oldest" | "title">("newest");
   const [includeMerged, setIncludeMerged] = useState(false);
   const [page, setPage] = useState(1);
+  useEffect(() => {
+    if (!knowledgeBase) return;
+    let active = true;
+    topicApi
+      .tree(knowledgeBase.id)
+      .then((result) => {
+        if (active) setTopicNodes(result.data.nodes);
+      })
+      .catch(() => {
+        if (active) message.error("章节列表读取失败，仍可浏览全部材料");
+      });
+    return () => {
+      active = false;
+    };
+  }, [knowledgeBase, message, refreshKey]);
 
   useEffect(() => {
     if (!knowledgeBase) return;
@@ -79,6 +98,11 @@ export function OverviewView({
               status: status === "all" ? undefined : status,
               sort_by: sort,
               include_merged: includeMerged,
+              topic_id:
+                chapter !== "all" && chapter !== "unclassified"
+                  ? chapter
+                  : undefined,
+              unclassified: chapter === "unclassified",
             },
           );
           if (!active) return;
@@ -106,6 +130,7 @@ export function OverviewView({
     };
   }, [
     includeMerged,
+    chapter,
     keyword,
     knowledgeBase,
     page,
@@ -246,6 +271,22 @@ export function OverviewView({
         </div>
 
         <div className="content-toolbar">
+          <Select
+            aria-label="收藏章节筛选"
+            value={chapter}
+            onChange={(value) => {
+              setChapter(value);
+              setPage(1);
+            }}
+            options={[
+              { value: "all", label: "全部章节" },
+              { value: "unclassified", label: "未设置收藏章节" },
+              ...topicNodes.map((node) => ({
+                value: node.id,
+                label: `${node.name}（含子章节）`,
+              })),
+            ]}
+          />
           <Input
             allowClear
             prefix={<SearchOutlined />}

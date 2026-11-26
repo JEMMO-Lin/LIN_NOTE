@@ -174,7 +174,7 @@ def test_authenticated_browser_capture_import(client, monkeypatch):
 
     unauthenticated = client.post(
         "/api/v1/contents/browser-capture",
-        json={
+        json={"title": "Regression material",
             "kb_id": kb["id"],
             "url": "https://example.com/note",
             "text": "未登录请求不应被接受。",
@@ -339,7 +339,11 @@ def test_knowledge_tree_search_answer_and_permissions(client, monkeypatch):
 
     tree = client.get(f"/api/v1/points/tree/{kb['id']}", headers=headers)
     assert tree.status_code == 200, tree.text
-    assert tree.json()["data"]["nodes"][0]["label"] == "追问真实行为"
+    assert tree.json()["data"]["nodes"] == []  # Categories no longer fabricate a tree.
+    created_topic = client.post(f"/api/v1/organization/kb/{kb['id']}/topics", headers=headers,
+                                json={"name": "用户研究", "expected_version": 1})
+    assert created_topic.status_code == 200, created_topic.text
+    assert client.get(f"/api/v1/points/tree/{kb['id']}", headers=headers).json()["data"]["nodes"][0]["label"] == "用户研究"
 
     search = client.post(
         "/api/v1/search",

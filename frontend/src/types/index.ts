@@ -52,6 +52,7 @@ export type KnowledgeBaseStats = {
 };
 
 export type ContentItem = {
+  collection_topic_id?: string | null;
   id: string;
   kb_id: string;
   source_type: "text" | "url" | "image" | string;
@@ -99,6 +100,11 @@ export type LLMConfig = {
 };
 
 export type KnowledgePoint = {
+  version: number;
+  tags: string[];
+  archived: boolean;
+  manual_edited: boolean;
+  extraction_source: string;
   id: string;
   content_id: string;
   kb_id: string;

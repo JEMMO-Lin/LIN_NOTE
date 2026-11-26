@@ -1,7 +1,7 @@
 """内容导入、管理和 AI 后处理路由。"""
 import uuid
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Query, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, Form, Query, UploadFile
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -66,6 +66,7 @@ async def import_from_url(
     service = _get_content_service(db, llm_router)
     style, fields = await TemplateService(db).resolve_processing_options(user_id)
     item = await service.import_from_url(payload.url, payload.kb_id, user_id)
+    await service.apply_import_metadata(item, user_id, payload.title, payload.collection_topic_id)
     job_id = _prepare_processing(item)
     # BackgroundTasks runs with a separate database session.  Commit the new
     # row before enqueueing the task so that session can read it.
@@ -90,6 +91,7 @@ async def import_from_text(
     item = await service.import_from_text(
         payload.text, payload.kb_id, user_id, payload.title
     )
+    await service.apply_import_metadata(item, user_id, payload.title, payload.collection_topic_id)
     job_id = _prepare_processing(item)
     # The AI worker opens its own session, so the imported content must be
     # visible outside this request transaction before the task starts.
@@ -110,13 +112,18 @@ async def import_from_image(
     kb_id: str,
     file: UploadFile,
     background_tasks: BackgroundTasks,
+    title: str = Form(min_length=1, max_length=500),
+    collection_topic_id: str | None = Form(default=None),
     user_id: str = Depends(get_current_user_id),
     db: AsyncSession = Depends(get_db),
     llm_router: ILLMRouter = Depends(get_llm_router),
 ):
+    if not title.strip():
+        raise ValidationError("请填写材料标题")
     service = _get_content_service(db, llm_router)
     style, fields = await TemplateService(db).resolve_processing_options(user_id)
     item = await service.import_from_image(await file.read(), kb_id, user_id)
+    await service.apply_import_metadata(item, user_id, title, collection_topic_id)
     job_id = _prepare_processing(item)
     await db.commit()
     await db.refresh(item)
@@ -135,10 +142,11 @@ async def import_from_browser_capture(
     """Receive user-reviewed content from the browser capture helper."""
     service = _get_content_service(db, llm_router)
     style, fields = await TemplateService(db).resolve_processing_options(user_id)
-    capture = payload.model_dump(exclude={"kb_id"})
+    capture = payload.model_dump(exclude={"kb_id", "collection_topic_id"})
     item = await service.import_from_browser_capture(
         capture, payload.kb_id, user_id
     )
+    await service.apply_import_metadata(item, user_id, payload.title, payload.collection_topic_id)
     job_id = _prepare_processing(item)
     await db.commit()
     await db.refresh(item)
@@ -236,6 +244,8 @@ async def list_contents(
     keyword: str | None = None,
     sort_by: str = Query("newest", pattern="^(newest|oldest|title)$"),
     include_merged: bool = False,
+    topic_id: str | None = None,
+    unclassified: bool = False,
     user_id: str = Depends(get_current_user_id),
     db: AsyncSession = Depends(get_db),
 ):
@@ -250,6 +260,8 @@ async def list_contents(
         keyword=keyword,
         sort_by=sort_by,
         include_merged=include_merged,
+        topic_id=topic_id,
+        unclassified=unclassified,
     )
     return PaginatedResponse(
         data=[ContentOut.model_validate(item) for item in items],

@@ -16,9 +16,9 @@ from app.services.search_service import SearchService
 router = APIRouter()
 
 
-def _get_search_service(db: AsyncSession, llm_router: ILLMRouter) -> SearchService:
+def _get_search_service(db: AsyncSession, llm_router: ILLMRouter, user_id=None, topic_id=None) -> SearchService:
     """装配检索依赖链：LLM 路由 → 混合检索引擎 → 检索服务"""
-    engine = HybridSearchService(llm_router=llm_router, db=db)
+    engine = HybridSearchService(llm_router=llm_router, db=db, user_id=user_id, topic_id=topic_id)
     return SearchService(search_engine=engine)
 
 
@@ -30,7 +30,7 @@ async def search(
     llm_router: ILLMRouter = Depends(get_llm_router),
 ):
     """混合检索：向量 + 关键词融合"""
-    service = _get_search_service(db, llm_router)
+    service = _get_search_service(db, llm_router, user_id, payload.topic_id)
     if payload.kb_id:
         kb = await db.get(KnowledgeBase, payload.kb_id)
         if kb is None or str(kb.user_id) != user_id:

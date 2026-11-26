@@ -13,6 +13,9 @@ class ContentItem(Base, UUIDPrimaryKey, TimestampMixin):
     """内容项表"""
 
     __tablename__ = "content_items"
+    collection_topic_id: Mapped[str | None] = mapped_column(
+        GUID(), ForeignKey("topic_nodes.id", ondelete="SET NULL"), nullable=True
+    )
 
     kb_id: Mapped[str] = mapped_column(
         GUID(),

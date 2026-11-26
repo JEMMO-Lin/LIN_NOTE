@@ -355,16 +355,72 @@ a {
 }
 
 /* App shell */
-.password-recovery-link { display: block; margin: -12px 0 14px auto; padding-right: 0; }
-.content-toolbar { flex-wrap: wrap; }
-.wiki-view { max-width: 1120px; margin: 0 auto; }
-.wiki-list { display: grid; gap: 18px; margin-top: 24px; }
-.wiki-entry { display: block; }
-.wiki-entry-heading, .wiki-actions, .wiki-sources { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
-.wiki-entry-heading h4 { flex: 1; margin: 0; }
-.wiki-answer { white-space: pre-wrap; margin-top: 16px; }
-.wiki-actions { margin-top: 16px; }
-.connection-result { margin-top: 12px; overflow-wrap: anywhere; }
+.topic-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin: 16px 0;
+}
+.topic-layout {
+  display: grid;
+  grid-template-columns: minmax(220px, 1fr) minmax(0, 3fr);
+  gap: 20px;
+}
+.topic-outline,
+.topic-detail {
+  background: white;
+  border-radius: 16px;
+  padding: 20px;
+}
+@media (max-width: 820px) {
+  .topic-layout {
+    grid-template-columns: 1fr;
+  }
+}
+.password-recovery-link {
+  display: block;
+  margin: -12px 0 14px auto;
+  padding-right: 0;
+}
+.content-toolbar {
+  flex-wrap: wrap;
+}
+.wiki-view {
+  max-width: 1120px;
+  margin: 0 auto;
+}
+.wiki-list {
+  display: grid;
+  gap: 18px;
+  margin-top: 24px;
+}
+.wiki-entry {
+  display: block;
+}
+.wiki-entry-heading,
+.wiki-actions,
+.wiki-sources {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.wiki-entry-heading h4 {
+  flex: 1;
+  margin: 0;
+}
+.wiki-answer {
+  white-space: pre-wrap;
+  margin-top: 16px;
+}
+.wiki-actions {
+  margin-top: 16px;
+}
+.connection-result {
+  margin-top: 12px;
+  overflow-wrap: anywhere;
+}
 
 .workspace {
   min-height: 100vh;
@@ -387,7 +443,9 @@ a {
   flex-direction: column;
   border-right: 1px solid var(--line);
   background: #fbfcfb;
-  transition: width 0.25s ease, transform 0.25s ease;
+  transition:
+    width 0.25s ease,
+    transform 0.25s ease;
 }
 
 .workspace-sidebar.is-collapsed {
@@ -454,7 +512,10 @@ a {
   border-radius: 12px;
   color: #69766e;
   text-align: left;
-  transition: color 0.18s ease, background 0.18s ease, transform 0.18s ease;
+  transition:
+    color 0.18s ease,
+    background 0.18s ease,
+    transform 0.18s ease;
 }
 
 .sidebar-nav-item:hover {
@@ -546,7 +607,9 @@ a {
   border-radius: 11px;
   color: #66736b;
   text-align: left;
-  transition: background 0.18s ease, color 0.18s ease;
+  transition:
+    background 0.18s ease,
+    color 0.18s ease;
 }
 
 .kb-nav-item:hover,
@@ -555,10 +618,23 @@ a {
   background: #f1f4f2;
 }
 
-.kb-nav-row { position: relative; }
-.kb-nav-row .kb-nav-item { width: 100%; padding-right: 38px; }
-.kb-nav-row .kb-more { position: absolute; right: 7px; top: 8px; }
-.kb-nav-row:hover .kb-more, .kb-nav-row:focus-within .kb-more, .kb-nav-row.active .kb-more { opacity: 1; }
+.kb-nav-row {
+  position: relative;
+}
+.kb-nav-row .kb-nav-item {
+  width: 100%;
+  padding-right: 38px;
+}
+.kb-nav-row .kb-more {
+  position: absolute;
+  right: 7px;
+  top: 8px;
+}
+.kb-nav-row:hover .kb-more,
+.kb-nav-row:focus-within .kb-more,
+.kb-nav-row.active .kb-more {
+  opacity: 1;
+}
 
 .kb-nav-item.active {
   font-weight: 700;
@@ -607,7 +683,9 @@ a {
   place-items: center;
   border-radius: 7px;
   color: #849087;
-  transition: opacity 0.18s ease, background 0.18s ease;
+  transition:
+    opacity 0.18s ease,
+    background 0.18s ease;
 }
 
 .kb-nav-item:hover .kb-more,
@@ -892,7 +970,9 @@ a {
   color: var(--ink);
   background: rgba(255, 255, 255, 0.68);
   text-align: left;
-  transition: transform 0.18s ease, background 0.18s ease;
+  transition:
+    transform 0.18s ease,
+    background 0.18s ease;
 }
 
 .cluster-nodes button:hover {
@@ -1050,7 +1130,9 @@ a {
   border-radius: 19px;
   background: #fff;
   box-shadow: 0 7px 24px rgba(50, 70, 57, 0.04);
-  transition: transform 0.2s ease, box-shadow 0.2s ease;
+  transition:
+    transform 0.2s ease,
+    box-shadow 0.2s ease;
 }
 
 .template-card:hover {
@@ -1581,7 +1663,10 @@ a {
 .insight-grid {
   display: grid;
   margin: 30px 0 48px;
-  grid-template-columns: minmax(180px, 0.65fr) minmax(180px, 0.65fr) minmax(330px, 1.7fr);
+  grid-template-columns: minmax(180px, 0.65fr) minmax(180px, 0.65fr) minmax(
+      330px,
+      1.7fr
+    );
   gap: 14px;
 }
 
@@ -1598,7 +1683,9 @@ a {
   padding: 24px;
   align-items: center;
   gap: 18px;
-  transition: transform 0.22s ease, box-shadow 0.22s ease;
+  transition:
+    transform 0.22s ease,
+    box-shadow 0.22s ease;
 }
 
 .stat-card:hover,
@@ -1657,7 +1744,9 @@ a {
   justify-content: space-between;
   gap: 24px;
   background: #fff;
-  transition: transform 0.22s ease, box-shadow 0.22s ease;
+  transition:
+    transform 0.22s ease,
+    box-shadow 0.22s ease;
 }
 
 .growth-copy {
@@ -1789,7 +1878,10 @@ a {
   background: #fff;
   text-align: left;
   box-shadow: 0 6px 20px rgba(50, 70, 57, 0.035);
-  transition: border-color 0.2s ease, transform 0.22s ease, box-shadow 0.22s ease;
+  transition:
+    border-color 0.2s ease,
+    transform 0.22s ease,
+    box-shadow 0.22s ease;
 }
 
 .content-card::after {
@@ -2158,7 +2250,10 @@ a {
   color: inherit;
   background: #fff;
   text-align: left;
-  transition: transform 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+  transition:
+    transform 0.2s ease,
+    border-color 0.2s ease,
+    box-shadow 0.2s ease;
 }
 
 .result-card:not(:disabled):hover {
@@ -2629,8 +2724,16 @@ a {
   min-height: 100vh;
   padding: 42px 24px 72px;
   background:
-    radial-gradient(circle at 15% 10%, rgba(225, 237, 227, 0.9), transparent 34%),
-    radial-gradient(circle at 90% 80%, rgba(236, 231, 243, 0.75), transparent 32%),
+    radial-gradient(
+      circle at 15% 10%,
+      rgba(225, 237, 227, 0.9),
+      transparent 34%
+    ),
+    radial-gradient(
+      circle at 90% 80%,
+      rgba(236, 231, 243, 0.75),
+      transparent 32%
+    ),
     var(--canvas);
 }
 

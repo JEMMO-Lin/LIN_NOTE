@@ -11,6 +11,7 @@ from app.models.knowledge_base import KnowledgeBase
 from app.models.merge_history import MergeHistory
 from app.models.knowledge_point import KnowledgePoint
 from app.services.ai_service import AIService
+from app.services.point_reconciliation_service import PointReconciliationService
 from app.services.interfaces.search_service import ISearchService
 
 
@@ -143,25 +144,8 @@ class MergeService:
 
         # The target's old slices described the pre-merge material. Rebuild
         # them from the filtered merged text so stale promotions cannot survive.
-        await self.db.execute(
-            delete(KnowledgePoint).where(KnowledgePoint.content_id == target.id)
-        )
         points = await self.ai.extract_knowledge_points(preview["merged_text"])
-        for point in points:
-            try:
-                importance = min(1.0, max(0.0, float(point.get("importance", 0.5))))
-            except (TypeError, ValueError):
-                importance = 0.5
-            self.db.add(
-                KnowledgePoint(
-                    content_id=target.id,
-                    kb_id=target.kb_id,
-                    title=point.get("title", "未命名知识点"),
-                    content=point.get("content", ""),
-                    category=point.get("category", ""),
-                    importance=importance,
-                )
-            )
+        await PointReconciliationService(self.db).reconcile(target, points)
 
         history = MergeHistory(
             user_id=user_id,

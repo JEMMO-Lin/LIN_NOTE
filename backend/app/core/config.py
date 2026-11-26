@@ -24,6 +24,13 @@ class Settings(BaseSettings):
     app_name: str = "KnowFlow"
     app_env: str = "development"
     app_debug: bool = True
+    organization_task_backend: str = "celery"  # explicit local opt-in: background
+    organization_auto_classify: bool = True
+    organization_batch_chars: int = 24000
+    organization_max_generated_nodes: int = 40
+    organization_candidate_limit: int = 20
+    organization_candidate_description_chars: int = 200
+    organization_max_batches: int = 100
     api_v1_prefix: str = "/api/v1"
 
     # ===== 数据库（MVP 默认 SQLite 单文件，无需外部服务）=====

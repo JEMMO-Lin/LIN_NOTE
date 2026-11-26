@@ -25,3 +25,4 @@ celery_app.conf.update(
 
 # 自动发现任务
 celery_app.autodiscover_tasks(["app.workers"])
+celery_app.conf.imports = ("app.workers.tasks", "app.workers.organization_tasks")

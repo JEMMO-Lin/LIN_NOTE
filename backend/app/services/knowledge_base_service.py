@@ -65,6 +65,8 @@ class KnowledgeBaseService:
     async def delete_kb(self, user_id: str, kb_id: str) -> None:
         """删除知识库（级联删除内容与知识点）"""
         kb = await self.get_kb(user_id, kb_id)
+        from app.services.point_reconciliation_service import PointReconciliationService
+        await PointReconciliationService(self.db).touch(kb_id)
         # Clear self-references before the ORM deletes all content in this KB.
         await self.db.execute(
             update(ContentItem)
@@ -94,6 +96,7 @@ class KnowledgeBaseService:
             .join(ContentItem, KnowledgePoint.content_id == ContentItem.id)
             .where(
                 KnowledgePoint.kb_id == kb_id,
+                KnowledgePoint.archived.is_(False),
                 ContentItem.merge_status == "active",
             )
         )

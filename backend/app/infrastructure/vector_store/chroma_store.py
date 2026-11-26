@@ -79,12 +79,13 @@ class ChromaVectorStore:
         query_embedding: list[float],
         kb_id: Optional[str] = None,
         top_k: int = 10,
+        where: dict | None = None,
     ) -> list[dict]:
         """向量近邻检索，可按 kb_id 过滤（chromadb 不可用时返回空）"""
         collection = await self._get_collection(collection_name)
         if collection is None:
             return []
-        where = {"kb_id": kb_id} if kb_id else None
+        where = where or ({"kb_id": kb_id} if kb_id else None)
         result = await collection.query(
             query_embeddings=[query_embedding],
             n_results=top_k,

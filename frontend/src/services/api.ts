@@ -162,6 +162,8 @@ export const contentApi = {
       keyword?: string;
       sort_by?: "newest" | "oldest" | "title";
       include_merged?: boolean;
+      topic_id?: string;
+      unclassified?: boolean;
     },
   ) => {
     const params = new URLSearchParams({
@@ -181,7 +183,8 @@ export const contentApi = {
 
   importText: (payload: {
     kb_id: string;
-    title?: string;
+    title: string;
+    collection_topic_id?: string | null;
     text: string;
     summary_style?: "brief" | "medium" | "detailed";
     template_id?: string;
@@ -191,28 +194,45 @@ export const contentApi = {
       body: JSON.stringify(payload),
     }),
 
-  importUrl: (payload: { kb_id: string; url: string }) =>
+  importUrl: (payload: {
+    kb_id: string;
+    url: string;
+    title: string;
+    collection_topic_id?: string | null;
+  }) =>
     request<ApiResponse<ContentItem>>("/contents/url", {
       method: "POST",
       body: JSON.stringify(payload),
     }),
 
-  importImage: (kbId: string, file: File) => {
+  importImage: (
+    kbId: string,
+    file: File,
+    title: string,
+    topicId?: string | null,
+  ) => {
     const form = new FormData();
     form.append("file", file);
+    form.append("title", title);
+    if (topicId) form.append("collection_topic_id", topicId);
     return request<ApiResponse<ContentItem>>(
       `/contents/image?kb_id=${encodeURIComponent(kbId)}`,
       { method: "POST", body: form },
     );
   },
 
-  importBrowserCapture: (kbId: string, payload: BrowserCapturePayload) =>
+  importBrowserCapture: (
+    kbId: string,
+    payload: BrowserCapturePayload,
+    topicId?: string | null,
+  ) =>
     request<ApiResponse<ContentItem>>("/contents/browser-capture", {
       method: "POST",
       body: JSON.stringify({
         kb_id: kbId,
         url: payload.url,
-        title: payload.title || undefined,
+        title: payload.title.trim(),
+        collection_topic_id: topicId || null,
         text: payload.text,
         page_type: payload.page_type,
         image_urls: payload.image_urls,
@@ -337,7 +357,10 @@ export const knowledgeApi = {
       `/points?${params.toString()}`,
     );
   },
-  updatePoint: (id: string, payload: Partial<KnowledgePoint>) =>
+  updatePoint: (
+    id: string,
+    payload: Partial<KnowledgePoint> & { expected_version: number },
+  ) =>
     request<ApiResponse<KnowledgePoint>>(`/points/${id}`, {
       method: "PATCH",
       body: JSON.stringify(payload),
@@ -346,10 +369,180 @@ export const knowledgeApi = {
     request<ApiResponse<null>>(`/points/${id}`, { method: "DELETE" }),
   tree: (kbId: string) =>
     request<ApiResponse<KnowledgeTree>>(`/points/tree/${kbId}`),
-  ask: (payload: { question: string; kb_id?: string; top_k?: number }) =>
+  ask: (payload: {
+    question: string;
+    kb_id?: string;
+    top_k?: number;
+    topic_id?: string;
+  }) =>
     request<ApiResponse<AskResponse>>("/points/ask", {
       method: "POST",
       body: JSON.stringify(payload),
+    }),
+};
+
+export type TopicNode = {
+  id: string;
+  kb_id: string;
+  parent_id: string | null;
+  name: string;
+  description: string;
+  position: number;
+  origin: string;
+  protected: boolean;
+};
+export type TopicTree = {
+  version: number;
+  nodes: TopicNode[];
+  placements: Array<{
+    point_id: string;
+    topic_id: string;
+    is_primary: boolean;
+    status: string;
+    origin: string;
+  }>;
+};
+export type TopicDetail = {
+  points: KnowledgePoint[];
+  materials: Array<{ id: string; title: string; direct: boolean }>;
+  summary: TopicSummary | null;
+};
+export type TopicSummary = {
+  body: string;
+  version: number;
+  input_version: number;
+  dirty: boolean;
+  unavailable: boolean;
+  sources: Array<{
+    point_id: string;
+    title: string;
+    content_id: string;
+    kb_id: string;
+  }>;
+  created_at: string;
+};
+export type OrganizationJob = {
+  input_version: number;
+  id: string;
+  kind: string;
+  status: string;
+  progress: number;
+  error: string | null;
+  scope: {
+    topic_id?: string | null;
+    applied?: boolean;
+    rejected?: boolean;
+    proposal?: {
+      nodes: Array<{ key: string; name: string; parent_key: string | null }>;
+      placements: Array<{
+        point_id: string;
+        topic_key: string;
+        ambiguous: boolean;
+        reason: string;
+      }>;
+    };
+  };
+};
+export const topicApi = {
+  history: (nodeId: string, page = 1) =>
+    request<
+      ApiResponse<{ versions: TopicSummary[]; total: number; page: number }>
+    >(`/organization/topics/${nodeId}/summaries?page=${page}`),
+  tags: () =>
+    request<
+      ApiResponse<Array<{ id: string; name: string; aliases: string[] }>>
+    >("/organization/tags"),
+  addAlias: (tagId: string, name: string) =>
+    request<ApiResponse<null>>(`/organization/tags/${tagId}/aliases`, {
+      method: "POST",
+      body: JSON.stringify({ name }),
+    }),
+  review: (kbId: string) =>
+    request<ApiResponse<KnowledgePoint[]>>(`/organization/kb/${kbId}/review`),
+  jobs: (kbId: string) =>
+    request<ApiResponse<OrganizationJob[]>>(`/organization/kb/${kbId}/jobs`),
+  job: (id: string) =>
+    request<ApiResponse<OrganizationJob>>(`/organization/jobs/${id}`),
+  start: (
+    kbId: string,
+    kind: "generate" | "classify" | "summary",
+    version: number,
+    topicId?: string,
+  ) =>
+    request<ApiResponse<OrganizationJob>>(`/organization/kb/${kbId}/jobs`, {
+      method: "POST",
+      body: JSON.stringify({
+        kind,
+        expected_version: version,
+        request_key: crypto.randomUUID(),
+        topic_id: topicId || null,
+      }),
+    }),
+  cancel: (id: string) =>
+    request<ApiResponse<OrganizationJob>>(`/organization/jobs/${id}/cancel`, {
+      method: "POST",
+    }),
+  accept: (id: string) =>
+    request<ApiResponse<OrganizationJob>>(`/organization/jobs/${id}/accept`, {
+      method: "POST",
+    }),
+  reject: (id: string) =>
+    request<ApiResponse<OrganizationJob>>(`/organization/jobs/${id}/reject`, {
+      method: "POST",
+    }),
+  tree: (kbId: string) =>
+    request<ApiResponse<TopicTree>>(`/organization/kb/${kbId}/tree`),
+  detail: (id: string) =>
+    request<ApiResponse<TopicDetail>>(`/organization/topics/${id}`),
+  create: (
+    kbId: string,
+    payload: {
+      name: string;
+      description: string;
+      parent_id: string | null;
+      expected_version: number;
+    },
+  ) =>
+    request<ApiResponse<TopicNode>>(`/organization/kb/${kbId}/topics`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  update: (
+    id: string,
+    payload: {
+      name?: string;
+      description?: string;
+      parent_id?: string | null;
+      protected?: boolean;
+      expected_version: number;
+    },
+  ) =>
+    request<ApiResponse<TopicNode>>(`/organization/topics/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  impact: (id: string) =>
+    request<
+      ApiResponse<{
+        children: string[];
+        point_ids: string[];
+        content_ids: string[];
+      }>
+    >(`/organization/topics/${id}/impact`),
+  remove: (id: string, version: number) =>
+    request<ApiResponse<null>>(
+      `/organization/topics/${id}?expected_version=${version}`,
+      { method: "DELETE" },
+    ),
+  merge: (id: string, targetId: string, version: number) =>
+    request<ApiResponse<null>>(`/organization/topics/${id}/merge`, {
+      method: "POST",
+      body: JSON.stringify({ target_id: targetId, expected_version: version }),
+    }),
+  place: (pointId: string, topicId: string | null, version: number) =>
+    request<ApiResponse<null>>(`/organization/points/${pointId}/placement`, {
+      method: "POST",
+      body: JSON.stringify({ topic_id: topicId, expected_version: version }),
     }),
 };
 

@@ -61,7 +61,10 @@ async function mockWorkspace(page: Page, collapsed = false) {
     const method = route.request().method();
     let data: unknown = null;
     let total: number | undefined;
-    if (path === "/kb") data = [kb];
+    if (path.endsWith("/tree") && path.startsWith("/organization/"))
+      data = { version: 0, nodes: [], placements: [] };
+    else if (path.startsWith("/organization/")) data = [];
+    else if (path === "/kb") data = [kb];
     else if (path === "/auth/me") {
       if (method === "PATCH")
         profile = { ...profile, ...route.request().postDataJSON() };
@@ -250,6 +253,28 @@ test("login explains administrator password recovery", async ({ page }) => {
   await page.getByRole("button", { name: "忘记密码？" }).click();
   await expect(page.getByRole("dialog")).toContainText("部署管理员");
   await expect(page.getByRole("dialog")).toContainText("注册邮箱");
+});
+
+test("viewing and switching knowledge modes never starts a model job", async ({
+  page,
+}) => {
+  const mutations: string[] = [];
+  page.on("request", (request) => {
+    if (request.url().includes("/organization/") && request.method() !== "GET")
+      mutations.push(request.url());
+  });
+  await mockWorkspace(page);
+  await page.getByRole("button", { name: "知识脉络", exact: true }).click();
+  await expect(page.getByText("还没有章节，可以手动新建")).toBeVisible();
+  await page.getByText("知识问答", { exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "向知识库提问" }),
+  ).toBeVisible();
+  await page.getByText("知识树", { exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "首次生成主题树" }),
+  ).toBeVisible();
+  expect(mutations).toEqual([]);
 });
 
 test("expired session in settings clears credentials and returns to login", async ({

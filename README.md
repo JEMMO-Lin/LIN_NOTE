@@ -2,6 +2,24 @@
 
 自动生长式个人知识体系工具。当前实现覆盖架构文档的 MVP、一期扩展、知识树、RAG 问答、LLM Wiki，以及可观察、可停止的 AI 内容整理流程。
 
+## 知识组织更新（批次一）
+
+- 材料标题必填；收藏章节与材料标题分离，可向同一章节追加多份材料，原文独立保存。
+- 持久化主题树支持手工创建、移动、合并、删除、保护及知识点主位置/关联位置。删除章节仅重新安置关联。
+- 生成树、增量整理、综述均为显式任务；查看页面不调用模型。建议可预览、接受、拒绝；支持停止、版本冲突和失败反馈。
+- 重新整理精确匹配时保留知识点 ID；未匹配旧知识归档，人工关联进入待复核，不参与检索。标签支持规范名和别名。
+- 问答可限定章节及子树，Wiki 区分范围，内容变化使旧回答失效。综述保留历史，来源删除后不展示失效正文。
+
+生产主题任务使用 Celery + Redis，worker 命令为 `celery -A app.workers.celery_app worker --loglevel=info`。本地无队列时，在 **backend/.env** 明确设置 `ORGANIZATION_TASK_BACKEND=background`；该模式随 API 进程退出而中断。`ORGANIZATION_AUTO_CLASSIFY=true` 在已有章节时为处理完成的材料创建归类任务，新增章节或歧义位置仍需确认。
+
+### 数据迁移与回退
+
+先停止应用写入并备份。SQLite 复制实际数据库到带时间戳的新路径；PostgreSQL 在数据库容器内执行 `pg_dump -Fc -U <用户> -d <库> -f /tmp/knowflow-before-organization.dump`，再用 `docker cp <容器>:/tmp/knowflow-before-organization.dump <备份路径>` 保存。Windows PowerShell 不应以文本重定向写二进制 dump。
+
+在 backend 目录执行 `.\.venv\Scripts\python.exe -m alembic upgrade head`。迁移 `7c3a4d8f457b` 保留原有材料及知识点，初始无主题关联，不将旧标题/category 自动转成章节，不调用模型。确认备份后可回退至 `a13b7c9d025e`；回退删除新增组织数据，保留旧业务实体。恢复应停止服务，SQLite 替换为备份副本，PostgreSQL 使用 `pg_restore` 恢复到新建数据库再切换连接；先验证副本，保留唯一备份。
+
+`scripts/verify_organization_migration.py` 仅接受空的 `knowflow_test` PostgreSQL 库或 `.tmp-organization-verification.db` SQLite 库，验证旧数据升级、回退、重升。开发测试使用确定性模型替身，真实外部模型质量尚未验收。
+
 ## 项目结构
 
 ```text

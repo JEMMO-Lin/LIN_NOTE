@@ -5,6 +5,7 @@
 """
 import logging
 import math
+import heapq
 from collections import Counter
 from typing import Optional
 
@@ -36,10 +37,83 @@ class HybridSearchService(ISearchService):
         llm_router: ILLMRouter,
         db: AsyncSession,
         vector_store: Optional[ChromaVectorStore] = None,
+        user_id: str | None = None,
+        topic_id: str | None = None,
     ):
         self.llm = llm_router
         self.db = db
         self.vector_store = vector_store or get_vector_store()
+        self.user_id = user_id
+        self.topic_id = topic_id
+
+    async def _authorized_search(self, query, kb_id, mode, top_k):
+        from app.models.knowledge_base import KnowledgeBase
+        from app.models.organization import TopicPointLink
+        from app.services.topic_service import TopicService
+        from app.services.knowledge_base_service import KnowledgeBaseService
+        allowed = select(KnowledgeBase.id).where(KnowledgeBase.user_id == self.user_id)
+        if kb_id:
+            await KnowledgeBaseService(self.db).get_kb(self.user_id, kb_id)
+            allowed = allowed.where(KnowledgeBase.id == kb_id)
+        stmt = select(KnowledgePoint).join(ContentItem, KnowledgePoint.content_id == ContentItem.id).where(
+            KnowledgePoint.kb_id.in_(allowed), KnowledgePoint.archived.is_(False),
+            ContentItem.merge_status == "active", ContentItem.distilled_text.is_not(None),
+            ContentItem.distilled_text != "",
+        )
+        if self.topic_id:
+            service = TopicService(self.db)
+            node = await service.owned_node(self.user_id, self.topic_id)
+            if kb_id and str(node.kb_id) != kb_id:
+                from app.core.exceptions import ValidationError
+                raise ValidationError("章节与查询知识库不一致")
+            ids = service.descendants(await service.nodes(self.user_id, str(node.kb_id)), self.topic_id)
+            stmt = stmt.where(KnowledgePoint.id.in_(select(TopicPointLink.point_id).where(
+                TopicPointLink.topic_id.in_(ids), TopicPointLink.status == "confirmed",
+            )))
+        # Authorization, live membership and archive filtering happen before any top-k.
+        eligible = [str(value) for value in await self.db.scalars(stmt.with_only_columns(KnowledgePoint.id))]
+        if not eligible:
+            return []
+        vector_hits = []
+        if mode != "keyword":
+            try:
+                embedding = await self.llm.embed(query)
+                scores = {}
+                for offset in range(0, len(eligible), 1000):
+                    hits = await self.vector_store.query(KNOWLEDGE_POINT_COLLECTION, embedding,
+                        top_k=top_k, where={"point_id": {"$in": eligible[offset:offset + 1000]}})
+                    scores.update({str(hit["id"]): hit["score"] for hit in hits})
+                points = await self.db.scalars(stmt.where(KnowledgePoint.id.in_(scores)))
+                vector_hits = [SearchHit(str(point.id), point.title, point.content, scores[str(point.id)],
+                                         str(point.content_id), str(point.kb_id)) for point in points]
+            except Exception:
+                logger.warning("Scoped vector retrieval unavailable; using authorized database candidates")
+        heap = []
+        query_vector = self._ngrams(query)
+        stream = await self.db.stream_scalars(stmt.order_by(KnowledgePoint.id).execution_options(yield_per=100))
+        index = 0
+        async for point in stream:
+            title_match = query.casefold() in point.title.casefold()
+            text_match = query.casefold() in point.content.casefold()
+            if mode == "keyword" and not (title_match or text_match):
+                continue
+            score = 0.9 if title_match else 0.6 if text_match else self._cosine(query_vector, self._ngrams(f"{point.title} {point.content}"))
+            if score <= 0:
+                continue
+            hit = SearchHit(str(point.id), point.title, point.content, score, str(point.content_id), str(point.kb_id))
+            entry = (score, index, hit)
+            index += 1
+            if len(heap) < top_k:
+                heapq.heappush(heap, entry)
+            else:
+                heapq.heappushpop(heap, entry)
+        local = [entry[2] for entry in sorted(heap, key=lambda entry: (-entry[0], entry[1]))]
+        vector_hits.sort(key=lambda hit: hit.score, reverse=True)
+        if mode == "vector":
+            return vector_hits[:top_k] or local
+        if mode == "keyword":
+            return local
+        return self._fusion_rank(vector_hits, local, top_k) if vector_hits else local
 
     async def search(
         self,
@@ -55,6 +129,8 @@ class HybridSearchService(ISearchService):
         - keyword: 纯关键词检索
         - hybrid: 混合检索（推荐）
         """
+        if self.user_id is not None:
+            return await self._authorized_search(query, kb_id, mode, top_k)
         if mode == "vector":
             return await self._vector_search(query, kb_id, top_k)
         elif mode == "keyword":
@@ -72,6 +148,8 @@ class HybridSearchService(ISearchService):
         top_k: int = 10,
     ) -> list[SearchHit]:
         """RAG retrieval over canonical distilled documents."""
+        if self.user_id is not None:
+            return await self._authorized_search(query, kb_id, mode, top_k)
         if mode == "vector":
             return await self._document_vector_search(query, kb_id, top_k)
         if mode == "keyword":
@@ -205,7 +283,7 @@ class HybridSearchService(ISearchService):
             )
             scores = {str(hit["id"]): hit["score"] for hit in hits}
             result = await self.db.execute(
-                select(KnowledgePoint)
+                select(KnowledgePoint).where(KnowledgePoint.archived.is_(False))
                 .join(ContentItem, KnowledgePoint.content_id == ContentItem.id)
                 .where(
                     KnowledgePoint.id.in_(list(scores)),
@@ -246,7 +324,7 @@ class HybridSearchService(ISearchService):
             ]
             if kb_id:
                 stmt = (
-                    select(KnowledgePoint)
+                    select(KnowledgePoint).where(KnowledgePoint.archived.is_(False))
                     .join(ContentItem, KnowledgePoint.content_id == ContentItem.id)
                     .where(KnowledgePoint.kb_id == kb_id)
                     .where(ContentItem.merge_status == "active")
@@ -256,7 +334,7 @@ class HybridSearchService(ISearchService):
                 )
             else:
                 stmt = (
-                    select(KnowledgePoint)
+                    select(KnowledgePoint).where(KnowledgePoint.archived.is_(False))
                     .join(ContentItem, KnowledgePoint.content_id == ContentItem.id)
                     .where(ContentItem.merge_status == "active")
                     .where(ContentItem.distilled_text.is_not(None))
@@ -331,7 +409,7 @@ class HybridSearchService(ISearchService):
     ) -> list[SearchHit]:
         """无 Embedding/ChromaDB 时用字符 n-gram 余弦相似度本地降级。"""
         stmt = (
-            select(KnowledgePoint)
+            select(KnowledgePoint).where(KnowledgePoint.archived.is_(False))
             .join(ContentItem, KnowledgePoint.content_id == ContentItem.id)
             .where(ContentItem.merge_status == "active")
             .where(ContentItem.distilled_text.is_not(None))

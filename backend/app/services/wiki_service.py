@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
+import json
 import re
 import unicodedata
 
@@ -40,12 +41,12 @@ class WikiService:
         self.publish_threshold = max(1, publish_threshold)
 
     async def record_and_lookup(
-        self, user_id: str, question: str, kb_id: str | None
+        self, user_id: str, question: str, kb_id: str | None, query_scope: dict | None = None
     ) -> WikiLookup:
         """Count this question and return a published exact-normalized match."""
         normalized = normalize_question(question)
         digest = question_hash(normalized)
-        scope_key = kb_id or GLOBAL_SCOPE
+        scope_key = hashlib.sha256(json.dumps(query_scope, sort_keys=True).encode()).hexdigest()[:32] if query_scope else kb_id or GLOBAL_SCOPE
         result = await self.db.execute(
             select(WikiEntry).where(
                 WikiEntry.user_id == user_id,
@@ -59,6 +60,7 @@ class WikiService:
                 user_id=user_id,
                 kb_id=kb_id,
                 scope_key=scope_key,
+                query_scope=query_scope or {},
                 question=question.strip(),
                 normalized_question=normalized,
                 question_hash=digest,

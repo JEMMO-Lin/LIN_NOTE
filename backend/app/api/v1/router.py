@@ -11,6 +11,7 @@ from app.api.v1 import (
     search,
     templates,
     wiki,
+    organization,
 )
 
 api_router = APIRouter()
@@ -23,3 +24,4 @@ api_router.include_router(llm.router, prefix="/llm", tags=["LLM 配置"])
 api_router.include_router(templates.router, prefix="/templates", tags=["总结模板"])
 api_router.include_router(merge.router, prefix="/merge", tags=["内容合并"])
 api_router.include_router(wiki.router, prefix="/wiki", tags=["LLM Wiki"])
+api_router.include_router(organization.router, prefix="/organization", tags=["知识组织"])

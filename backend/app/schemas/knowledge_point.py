@@ -2,12 +2,17 @@
 from typing import Optional
 import uuid
 
-from pydantic import BaseModel, Field, field_serializer
+from pydantic import BaseModel, Field, field_serializer, field_validator
 
 from app.schemas.common import TimestampMixin
 
 
 class KnowledgePointOut(TimestampMixin):
+    version: int = 0
+    tags: list[str] = Field(default_factory=list)
+    archived: bool = False
+    manual_edited: bool = False
+    extraction_source: str = "legacy"
     id: uuid.UUID
     content_id: uuid.UUID
     kb_id: uuid.UUID
@@ -25,11 +30,19 @@ class KnowledgePointOut(TimestampMixin):
 
 
 class KnowledgePointUpdate(BaseModel):
+    expected_version: int = Field(ge=0)
+    tags: list[str] | None = Field(default=None, max_length=8)
     title: Optional[str] = Field(None, min_length=1, max_length=500)
     content: Optional[str] = Field(None, min_length=1)
     importance: Optional[float] = Field(None, ge=0, le=1)
     category: Optional[str] = Field(None, max_length=100)
     related_points: Optional[list[str]] = None
+
+    @field_validator("tags")
+    @classmethod
+    def normalize_tags(cls, value):
+        from app.services.point_reconciliation_service import ExtractedPoint
+        return ExtractedPoint(title="validation", content="validation", tags=value).tags if value is not None else None
 
 
 class SearchResult(BaseModel):
@@ -44,6 +57,7 @@ class SearchResult(BaseModel):
 
 
 class SearchQuery(BaseModel):
+    topic_id: str | None = None
     """检索请求"""
 
     query: str = Field(min_length=1)
@@ -53,6 +67,7 @@ class SearchQuery(BaseModel):
 
 
 class AskRequest(BaseModel):
+    topic_id: str | None = None
     question: str = Field(min_length=1, max_length=1000)
     kb_id: Optional[str] = None
     top_k: int = Field(8, ge=1, le=20)

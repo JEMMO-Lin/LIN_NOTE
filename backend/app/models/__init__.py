@@ -8,6 +8,9 @@ from app.models.knowledge_point import KnowledgePoint
 from app.models.summary_template import SummaryTemplate
 from app.models.merge_history import MergeHistory
 from app.models.wiki_entry import WikiEntry
+from app.models.organization import (
+    TopicNode, TopicPointLink, KnowledgeTag, TagAlias, PointTag, TopicSummary, OrganizationJob,
+)
 
 __all__ = [
     "Base", "GUID", "JSONB", "StringArray",

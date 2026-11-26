@@ -18,6 +18,7 @@ from app.models.knowledge_point import KnowledgePoint
 from app.models.knowledge_base import KnowledgeBase
 from app.models.merge_history import MergeHistory
 from app.schemas.content_item import ContentUpdate
+from app.services.point_reconciliation_service import PointReconciliationService
 from app.services.interfaces.content_parser import ParseResult
 
 logger = logging.getLogger(__name__)
@@ -94,6 +95,20 @@ class ContentService:
         if self.indexer is not None:
             await self.indexer.index_content(item)
 
+        return item
+
+    async def apply_import_metadata(self, item, user_id, title, topic_id=None):
+        from app.services.topic_service import TopicService
+        if not title.strip():
+            raise ValidationError("请填写材料标题")
+        if topic_id:
+            node = await TopicService(self.db).owned_node(user_id, topic_id)
+            if node.kb_id != item.kb_id and str(node.kb_id) != str(item.kb_id):
+                raise ValidationError("收藏章节必须属于材料所在知识库")
+        item.title, item.collection_topic_id = title.strip(), topic_id
+        item.metadata_json = {key: value for key, value in (item.metadata_json or {}).items() if key != "auto_title"}
+        await PointReconciliationService(self.db).touch(item.kb_id)
+        await self.db.flush()
         return item
 
     async def process_with_ai(
@@ -205,23 +220,7 @@ class ContentService:
                 for key, value in (item.metadata_json or {}).items()
                 if key not in {"processing_job_id", "processing_error"}
             }
-            await self.db.execute(
-                delete(KnowledgePoint).where(KnowledgePoint.content_id == item.id)
-            )
-            for point_data in points:
-                try:
-                    importance = min(1.0, max(0.0, float(point_data.get("importance", 0.5))))
-                except (TypeError, ValueError):
-                    importance = 0.5
-                kp = KnowledgePoint(
-                    content_id=item.id,
-                    kb_id=item.kb_id,
-                    title=point_data.get("title", "未命名知识点"),
-                    content=point_data.get("content", ""),
-                    category=point_data.get("category", ""),
-                    importance=importance,
-                )
-                self.db.add(kp)
+            await PointReconciliationService(self.db).reconcile(item, points)
 
             item.status = "processed"
             await self.db.flush()
@@ -258,6 +257,8 @@ class ContentService:
         keyword: Optional[str] = None,
         sort_by: str = "newest",
         include_merged: bool = False,
+        topic_id: str | None = None,
+        unclassified: bool = False,
     ) -> tuple[list[ContentItem], int]:
         """分页列出内容"""
         from sqlalchemy import func
@@ -280,6 +281,22 @@ class ContentService:
             )
         if not include_merged:
             stmt = stmt.where(ContentItem.merge_status == "active")
+        if topic_id:
+            from app.services.topic_service import TopicService
+            from app.models.organization import TopicPointLink
+            topic_service = TopicService(self.db)
+            node = await topic_service.owned_node(user_id, topic_id)
+            if str(node.kb_id) != kb_id:
+                raise ValidationError("筛选章节不属于当前知识库")
+            scope = topic_service.descendants(await topic_service.nodes(user_id, kb_id), topic_id)
+            point_materials = select(KnowledgePoint.content_id).where(
+                KnowledgePoint.archived.is_(False), KnowledgePoint.id.in_(select(TopicPointLink.point_id).where(
+                    TopicPointLink.topic_id.in_(scope), TopicPointLink.status == "confirmed",
+                )),
+            )
+            stmt = stmt.where(or_(ContentItem.collection_topic_id.in_(scope), ContentItem.id.in_(point_materials)))
+        elif unclassified:
+            stmt = stmt.where(ContentItem.collection_topic_id.is_(None))
 
         total = await self.db.scalar(
             select(func.count()).select_from(stmt.subquery())
@@ -304,6 +321,17 @@ class ContentService:
     ) -> ContentItem:
         item = await self.get_content(content_id, user_id)
         data = payload.model_dump(exclude_unset=True)
+        expected_version = data.pop("expected_tree_version", None)
+        if "collection_topic_id" in data:
+            from app.services.topic_service import TopicService
+            if expected_version is None:
+                raise ValidationError("修改收藏章节需要当前知识结构版本")
+            topic_id = data["collection_topic_id"]
+            if topic_id:
+                node = await TopicService(self.db).owned_node(user_id, topic_id)
+                if str(node.kb_id) != str(item.kb_id):
+                    raise ValidationError("收藏章节必须属于当前知识库")
+            await TopicService(self.db).claim_version(user_id, str(item.kb_id), expected_version)
         if "metadata" in data:
             item.metadata_json = data.pop("metadata")
         original_changed = "original_text" in data and data["original_text"] != item.original_text
@@ -314,15 +342,17 @@ class ContentService:
             item.summary = None
             item.extracted_knowledge = None
             item.status = "pending"
-            await self.db.execute(
-                delete(KnowledgePoint).where(KnowledgePoint.content_id == item.id)
-            )
+            await self.db.execute(update(KnowledgePoint).where(
+                KnowledgePoint.content_id == item.id,
+            ).values(archived=True))
+            await PointReconciliationService(self.db).touch(item.kb_id)
         await self.db.flush()
         await self.db.refresh(item)
         return item
 
     async def delete_content(self, content_id: str, user_id: str) -> None:
         item = await self.get_content(content_id, user_id)
+        await PointReconciliationService(self.db).touch(item.kb_id)
         await self.db.execute(
             delete(MergeHistory).where(or_(
                 MergeHistory.target_id == item.id,
