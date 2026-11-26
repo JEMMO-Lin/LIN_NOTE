@@ -59,6 +59,7 @@ export function KnowledgeView({ knowledgeBase, onOpenContent }: Props) {
   };
 
   const ask = async () => {
+    if (asking) return;
     if (!question.trim()) {
       message.info("先输入一个问题");
       return;
@@ -128,7 +129,7 @@ export function KnowledgeView({ knowledgeBase, onOpenContent }: Props) {
               value={question}
               onChange={(event) => setQuestion(event.target.value)}
               onPressEnter={(event) => {
-                if (!event.shiftKey) {
+                if (!event.shiftKey && !event.nativeEvent.isComposing) {
                   event.preventDefault();
                   void ask();
                 }

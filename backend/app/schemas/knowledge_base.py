@@ -1,5 +1,5 @@
 """知识库 Schema"""
-from datetime import datetime
+from datetime import date, datetime
 from typing import Optional
 import uuid
 
@@ -40,6 +40,11 @@ class KnowledgeBaseOut(TimestampMixin):
     model_config = {"from_attributes": True}
 
 
+class DailyGrowth(BaseModel):
+    date: date
+    count: int
+
+
 class KBStats(BaseModel):
     """知识库统计信息"""
 
@@ -47,6 +52,7 @@ class KBStats(BaseModel):
     content_count: int = 0
     knowledge_point_count: int = 0
     last_updated: Optional[datetime] = None
+    daily_growth: list[DailyGrowth] = Field(default_factory=list)
 
     @field_serializer("kb_id")
     def serialize_kb_id(self, v: uuid.UUID) -> str:

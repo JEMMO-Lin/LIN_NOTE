@@ -41,19 +41,20 @@ prometheus.yml               # 后端指标采集
 
 ### 方式一：Docker Compose（推荐）
 
-确保 Docker Desktop 已启动，然后在项目根目录执行：
+确保 Docker Desktop 已启动，复制根目录配置并按实际部署环境填写数据库、MinIO、JWT 和模型参数：
 
 ```powershell
 cd D:\LIN_NOTE
 docker desktop status
-Copy-Item backend\.env.example backend\.env -ErrorAction SilentlyContinue
+Copy-Item .env.example .env
+# 编辑根目录 .env；本机访问时将 CORS_ORIGINS 设为 ["http://localhost"]
 docker compose up -d --build
 ```
 
-首次启动会构建前后端镜像，并启动 PostgreSQL、Redis、ChromaDB、MinIO、Celery、Prometheus、Nginx 和应用服务。之后只修改代码时可直接执行：
+首次启动会构建前后端镜像，并启动 PostgreSQL、Redis、ChromaDB、MinIO、Celery、Prometheus、Nginx 和应用服务。修改代码后需要重新构建镜像：
 
 ```powershell
-docker compose up -d
+docker compose up -d --build
 ```
 
 查看服务状态和日志：
@@ -66,19 +67,15 @@ docker compose logs -f backend
 启动后可访问：
 
 - 应用入口：http://localhost
-- 后端 API：http://localhost:8000
-- API 文档：http://localhost:8000/docs
-- 后端健康检查：http://localhost:8000/health
-- Prometheus 指标：http://localhost:8000/metrics
-- 前端直连：http://localhost:3000
-- MinIO 控制台：http://localhost:9001
+- 后端 API：http://localhost/api/v1
+- 健康检查：http://localhost/health
+
+当前生产编排只向宿主机发布 Nginx 的 80 端口。后端 8000、前端 3000、MinIO 9001 和 Prometheus 9090 属于容器内部端口；本地开发的直连地址见下文。后端文档与指标可在容器内通过 `/docs`、`/metrics` 访问。
 
 Windows 下可用以下命令快速验证健康状态：
 
 ```powershell
 Invoke-WebRequest -UseBasicParsing http://localhost/health
-Invoke-WebRequest -UseBasicParsing http://localhost:8000/health
-Invoke-WebRequest -UseBasicParsing http://localhost:3000
 ```
 
 停止服务（保留数据库和其他数据卷）：
@@ -134,6 +131,34 @@ npm run dev
 
 `NEXT_PUBLIC_API_URL` 默认是 `http://localhost:8000/api/v1`。
 
+## 账号与私有部署密码恢复
+
+登录页的“忘记密码？”提供管理员找回说明。用户向部署管理员提供注册邮箱，管理员核实身份后在后端环境执行重置；此流程无需邮件服务。
+
+本地部署（从项目根目录进入后端）：
+
+```powershell
+cd backend
+.\.venv\Scripts\python.exe -m app.cli reset-password --email user@example.com
+```
+
+Docker Compose 部署（在项目根目录执行）：
+
+```powershell
+docker compose exec backend python -m app.cli reset-password --email user@example.com
+```
+
+命令会隐藏输入新密码并要求再次确认，密码不会作为命令行参数出现。密码至少 6 个字符，UTF-8 编码不超过 72 字节。重置成功后，该账号旧登录会话立即失效。用户登录后可在“设置 → 修改密码”自行修改；修改密码也会使旧会话失效并要求重新登录。
+
+从旧版本升级时，先备份数据库，再执行数据库迁移并重启后端：
+
+```powershell
+cd backend
+.\.venv\Scripts\python.exe -m alembic -c alembic.ini upgrade head
+```
+
+新增迁移 `a13b7c9d025e` 为账号补充会话版本字段，保留原有用户和密码。Docker Compose 后端启动时会自动执行迁移，更新镜像后运行 `docker compose up -d --build` 即可。
+
 ## 浏览器辅助导入
 
 小红书等平台会对服务端匿名读取施加登录、动态签名和风控限制。KnowFlow 提供一个不上传登录 Cookie 的浏览器采集助手：
@@ -172,9 +197,12 @@ cd frontend
 npm run lint
 npm run typecheck
 npm run build
+npm run test:e2e
 ```
 
-当前基线（2026-10-09）：后端 `20 passed`；前端 lint、类型检查和生产构建均通过。测试数量会随功能增长，以本地实际输出为准。
+浏览器回归使用 Playwright，在 3100 端口启动测试前端，并模拟 API 响应；不需要运行真实后端，也不会修改实际用户数据。Windows 默认使用已安装的 Microsoft Edge；其他平台先执行 `npx playwright install chromium`。可通过 `PLAYWRIGHT_CHANNEL` 指定其他已安装的浏览器通道。运行测试前停止占用同一前端构建目录的本地开发服务。
+
+当前验证（2026-11-25）：后端 `31 passed`；浏览器回归 `8 passed`，覆盖桌面与移动侧栏、超过 50 条内容的分页/筛选、Wiki 管理、模型测试/资料同步、密码恢复说明、修改密码和会话失效。前端 lint、类型检查、生产构建及后端编译检查均通过。
 
 ## AI 整理流程
 
@@ -201,6 +229,12 @@ npm run build
 
 在内容详情点击“重新整理”前，界面会说明现有 AI 摘要和自动生成知识点将被替换，原始内容不变。整理中可以点击“停止整理”：同一后端进程会尝试立即取消正在等待的模型协程；跨进程或模型供应商暂不支持立即断开时，任务会在下一个检查点停止。无论哪种情况，已取消任务的未完成结果都不会写入，也不能覆盖之后启动的新任务。
 
+修改原文后会自动启动新的整理任务；整理进行中需先停止任务再修改原文。合并保留各条内容原文，更新目标的提纯正文与摘要；合并后的内容再次整理时会读取关联来源的原文。整理中的内容需完成或停止任务后再合并。
+
+删除合并结果时，其直接来源会恢复为独立内容，并删除与该结果关联的合并记录；删除整个知识库则清理其全部内容、知识点、Wiki 和合并记录。
+
+所有导入入口和重新整理都会应用当前用户的默认总结模板；显式选择的模板和详略设置优先。模板创建和编辑都检查字段名重复。
+
 相关接口：
 
 - `POST /api/v1/contents/{content_id}/process`：启动重新整理；
@@ -222,6 +256,16 @@ npm run build
 
 默认发布阈值为第 5 次提问，可通过 `LLM_WIKI_PUBLISH_THRESHOLD` 调整；可通过 `LLM_WIKI_ENABLED` 总体启停。匹配采用规范化后的精确问题哈希，不会把语义不同的问题错误合并。Wiki 条目保留答案、引用来源、提问次数和发布时间，并支持列表、编辑、发布状态调整与删除。
 
+在侧栏“知识 Wiki”中可查看当前或全部知识库的候选及已发布条目，编辑问题与答案、发布/取消发布、查看来源或删除。同一范围内不能将条目改为已经存在的问题。
+
+## 工作台交互
+
+- 桌面侧栏可折叠与展开，并记住折叠偏好；移动端展开时始终显示完整菜单，可点击关闭按钮、遮罩或按 Escape 关闭。
+- 内容列表通过后端分页，支持关键词、来源、整理状态、时间/标题排序及已合并内容查看，不受前 50 条限制。
+- 内容导入、编辑、删除、整理及合并后刷新列表和统计。近 7 天增长由后端按 UTC 自然日统计全部有效内容，不受当前页和筛选条件影响。
+- 设置中的模型连接状态以实际测试结果显示；默认厂商未配置时会显示当前回退厂商。模型密钥仍由后端环境配置。
+- 保存昵称和头像后同步更新侧栏；合并历史可展开查看全部记录。
+
 ## 主要功能
 
 - 知识库 CRUD、统计、Markdown / JSON 导出
@@ -235,6 +279,8 @@ npm run build
 - 知识树与知识问答
 - LLM Wiki 优先命中、RAG 回退和高频问题自动沉淀
 - 用户资料和模型连接状态
+- 管理员密码重置、用户修改密码与旧会话失效
+- Wiki 可视化管理、完整分页筛选及响应式侧栏
 - 本地降级、后台任务、监控和完整容器编排
 
 详细完成状态见 [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md)。

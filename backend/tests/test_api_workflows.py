@@ -394,6 +394,22 @@ def test_similarity_merge_and_history(client, monkeypatch):
         },
     ).json()["data"]
 
+    # Imports are pending because the test fixture replaces the AI worker.
+    # Merge only completed material, just as the actual UI does.
+    pending_merge = client.post("/api/v1/merge", headers=headers, json={
+        "target_id": first["id"], "source_ids": [second["id"]],
+    })
+    assert pending_merge.status_code == 422
+
+    async def finish_processing():
+        async with async_session_factory() as db:
+            for content in (first, second):
+                item = await db.get(ContentItem, content["id"])
+                item.status = "processed"
+            await db.commit()
+
+    asyncio.run(finish_processing())
+
     similar = client.get(
         f"/api/v1/merge/{first['id']}/similar?threshold=0.5", headers=headers
     )
@@ -427,6 +443,7 @@ def test_similarity_merge_and_history(client, monkeypatch):
     )
     assert merged.status_code == 200, merged.text
     assert merged.json()["data"]["summary"] == "合并后的渐进披露知识"
+    assert merged.json()["data"]["original_text"] == first["original_text"]
 
     history = client.get(
         f"/api/v1/merge/history/list?kb_id={kb['id']}", headers=headers
@@ -436,6 +453,25 @@ def test_similarity_merge_and_history(client, monkeypatch):
 
     active = client.get(f"/api/v1/contents?kb_id={kb['id']}", headers=headers)
     assert active.json()["total"] == 1
+
+    seen = {}
+
+    async def fake_distill(self, text, source_type="text"):
+        seen["text"] = text
+        return {"distilled_text": text, "main_topic": "渐进披露"}
+
+    monkeypatch.setattr(AIService, "distill_content", fake_distill)
+
+    async def reprocess_merged():
+        async with async_session_factory() as db:
+            service = ContentService(db, get_parser_factory(), ai_service=AIService(None, PromptManager()))
+            item = await service.process_with_ai(first["id"])
+            await db.commit()
+            return item.original_text
+
+    assert asyncio.run(reprocess_merged()) == first["original_text"]
+    assert first["original_text"] in seen["text"]
+    assert second["original_text"] in seen["text"]
 
 
 def test_llm_wiki_learns_frequent_questions_and_then_hits(client, monkeypatch):

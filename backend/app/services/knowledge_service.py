@@ -78,6 +78,7 @@ class KnowledgeService:
         for key, value in payload.model_dump(exclude_unset=True).items():
             setattr(point, key, value)
         await self.db.flush()
+        await self.db.refresh(point)
         return point
 
     async def delete_point(self, user_id: str, point_id: str) -> None:

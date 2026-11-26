@@ -1,7 +1,9 @@
 """认证相关 Schema"""
-from pydantic import BaseModel, EmailStr, Field, field_serializer
+from pydantic import BaseModel, EmailStr, Field, field_serializer, field_validator
 from typing import Optional
 import uuid
+
+from app.core.security import BCRYPT_MAX_PASSWORD_LENGTH
 
 
 class UserRegister(BaseModel):
@@ -9,10 +11,22 @@ class UserRegister(BaseModel):
     email: EmailStr
     password: str = Field(min_length=6, max_length=72)
 
+    @field_validator("password")
+    @classmethod
+    def validate_password_bytes(cls, value: str) -> str:
+        if len(value.encode("utf-8")) > BCRYPT_MAX_PASSWORD_LENGTH:
+            raise ValueError("密码的 UTF-8 编码不能超过 72 字节")
+        return value
+
 
 class UserLogin(BaseModel):
     email: EmailStr
     password: str
+
+
+class PasswordChange(BaseModel):
+    current_password: str
+    new_password: str = Field(min_length=6, max_length=72)
 
 
 class TokenResponse(BaseModel):

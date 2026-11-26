@@ -3,11 +3,16 @@
 对应架构文档 3.1 节。
 职责：知识库的创建、管理、权限控制。
 """
-from sqlalchemy import select
+from collections import Counter
+from datetime import datetime, timedelta, timezone
+
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import NotFoundError, PermissionError
 from app.models.knowledge_base import KnowledgeBase
+from app.models.content_item import ContentItem
+from app.models.merge_history import MergeHistory
 from app.schemas.knowledge_base import (
     KBStats,
     KnowledgeBaseCreate,
@@ -60,6 +65,13 @@ class KnowledgeBaseService:
     async def delete_kb(self, user_id: str, kb_id: str) -> None:
         """删除知识库（级联删除内容与知识点）"""
         kb = await self.get_kb(user_id, kb_id)
+        # Clear self-references before the ORM deletes all content in this KB.
+        await self.db.execute(
+            update(ContentItem)
+            .where(ContentItem.kb_id == kb_id)
+            .values(merged_into_id=None)
+        )
+        await self.db.execute(delete(MergeHistory).where(MergeHistory.kb_id == kb_id))
         await self.db.delete(kb)
         await self.db.flush()
 
@@ -67,7 +79,6 @@ class KnowledgeBaseService:
         """获取知识库统计信息"""
         from sqlalchemy import func
 
-        from app.models.content_item import ContentItem
         from app.models.knowledge_point import KnowledgePoint
 
         await self.get_kb(user_id, kb_id)
@@ -89,9 +100,25 @@ class KnowledgeBaseService:
         last_updated = await self.db.scalar(
             select(func.max(ContentItem.updated_at)).where(ContentItem.kb_id == kb_id)
         )
+        today = datetime.now(timezone.utc).date()
+        first_day = today - timedelta(days=6)
+        created_dates = await self.db.scalars(
+            select(ContentItem.created_at).where(
+                ContentItem.kb_id == kb_id,
+                ContentItem.merge_status == "active",
+                ContentItem.created_at >= datetime.combine(
+                    first_day, datetime.min.time(), tzinfo=timezone.utc
+                ),
+            )
+        )
+        counts = Counter(value.date() for value in created_dates)
+        days = [first_day + timedelta(days=offset) for offset in range(7)]
         return KBStats(
             kb_id=kb_id,
             content_count=content_count or 0,
             knowledge_point_count=kp_count or 0,
             last_updated=last_updated,
+            daily_growth=[
+                {"date": day, "count": counts[day]} for day in days
+            ],
         )

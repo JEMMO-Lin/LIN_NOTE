@@ -20,7 +20,7 @@ class ContentImportFromText(BaseModel):
     text: str = Field(min_length=1)
     title: Optional[str] = Field(None, max_length=500)
     kb_id: str
-    summary_style: str = Field("medium", pattern="^(brief|medium|detailed)$")
+    summary_style: Optional[str] = Field(None, pattern="^(brief|medium|detailed)$")
     template_id: Optional[str] = None
 
 
@@ -98,7 +98,7 @@ class ContentUpdate(BaseModel):
 
 
 class ContentProcessRequest(BaseModel):
-    summary_style: str = Field("medium", pattern="^(brief|medium|detailed)$")
+    summary_style: Optional[str] = Field(None, pattern="^(brief|medium|detailed)$")
     template_id: Optional[str] = None
 
 

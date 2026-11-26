@@ -48,6 +48,7 @@ export type KnowledgeBaseStats = {
   content_count: number;
   knowledge_point_count: number;
   last_updated?: string | null;
+  daily_growth: Array<{ date: string; count: number }>;
 };
 
 export type ContentItem = {
@@ -59,7 +60,8 @@ export type ContentItem = {
   original_text: string;
   distilled_text?: string | null;
   summary?: string | null;
-  status: "pending" | "finalizing" | "processed" | "failed" | "cancelled" | string;
+  status:
+    "pending" | "finalizing" | "processed" | "failed" | "cancelled" | string;
   extracted_knowledge?: Record<string, unknown> | null;
   metadata: Record<string, unknown>;
   merge_status: "active" | "merged" | "archived" | string;
@@ -184,4 +186,17 @@ export type AskResponse = {
   ask_count: number;
   wiki_entry_id?: string | null;
   wiki_created: boolean;
+};
+
+export type WikiEntry = {
+  id: string;
+  kb_id: string | null;
+  question: string;
+  answer: string | null;
+  sources: SearchResult[];
+  ask_count: number;
+  is_published: boolean;
+  published_at: string | null;
+  created_at: string;
+  updated_at: string;
 };

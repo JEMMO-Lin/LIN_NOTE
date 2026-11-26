@@ -3,7 +3,6 @@
 /.vscode/
 
 # Local project documents (keep /LIN_NOTE.md tracked)
-/IMPLEMENTATION_STATUS.md
 /产品需求文档-PRD-自动生长式个人知识体系工具.md
 /需求分析文档-自动生长式个人知识体系工具.md
 /系统架构设计文档-自动生长式个人知识体系工具.md
@@ -29,12 +28,16 @@
 /frontend/out/
 /frontend/*.tsbuildinfo
 /frontend/npm-debug.log*
+/frontend/playwright-report/
+/frontend/test-results/
 
 # Local databases and backups
 /backend/knowflow.db
 /backend/knowflow-test.db
 /backend/.tmp-*.db
 /backend/*.db.bak
+/backend/*.db.*.bak
+/knowflow-images.tar
 
 # Operating-system metadata
 .DS_Store

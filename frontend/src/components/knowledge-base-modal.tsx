@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { App, Form, Input, Modal, Select } from "antd";
 
 import { ApiError, knowledgeBaseApi } from "@/services/api";
@@ -22,14 +22,10 @@ const categoryOptions = [
   "其他",
 ].map((value) => ({ value, label: value }));
 
-export function KnowledgeBaseModal({
-  open,
-  editing,
-  onClose,
-  onSaved,
-}: Props) {
+export function KnowledgeBaseModal({ open, editing, onClose, onSaved }: Props) {
   const [form] = Form.useForm<KnowledgeBaseInput>();
   const { message } = App.useApp();
+  const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -42,8 +38,9 @@ export function KnowledgeBaseModal({
   }, [editing, form, open]);
 
   const submit = async () => {
-    const values = await form.validateFields();
     try {
+      const values = await form.validateFields();
+      setSaving(true);
       const result = editing
         ? await knowledgeBaseApi.update(editing.id, values)
         : await knowledgeBaseApi.create(values);
@@ -51,14 +48,17 @@ export function KnowledgeBaseModal({
       onSaved(result.data);
       onClose();
     } catch (error) {
+      if ((error as { errorFields?: unknown }).errorFields) return;
       message.error(error instanceof ApiError ? error.message : "保存失败");
-      throw error;
+    } finally {
+      setSaving(false);
     }
   };
 
   return (
     <Modal
       open={open}
+      confirmLoading={saving}
       title={editing ? "编辑知识库" : "新建知识库"}
       okText={editing ? "保存修改" : "创建知识库"}
       cancelText="取消"

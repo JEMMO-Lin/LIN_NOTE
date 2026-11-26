@@ -1,9 +1,11 @@
 "use client";
 
+import { useEffect } from "react";
 import {
   AppstoreOutlined,
   BulbOutlined,
   BranchesOutlined,
+  DeleteOutlined,
   EditOutlined,
   EllipsisOutlined,
   LogoutOutlined,
@@ -13,22 +15,20 @@ import {
   SearchOutlined,
   SettingOutlined,
   FormOutlined,
+  ReadOutlined,
   SwapOutlined,
 } from "@ant-design/icons";
 import { Avatar, Button, Dropdown, Tooltip } from "antd";
 
-import type { KnowledgeBase } from "@/types";
+import type { KnowledgeBase, User } from "@/types";
 
 export type WorkspaceView =
-  | "overview"
-  | "search"
-  | "knowledge"
-  | "templates"
-  | "settings";
+  "overview" | "search" | "knowledge" | "templates" | "wiki" | "settings";
 
 type Props = {
   collapsed: boolean;
   mobileOpen: boolean;
+  user: User | null;
   activeView: WorkspaceView;
   knowledgeBases: KnowledgeBase[];
   activeKnowledgeBaseId: string | null;
@@ -43,10 +43,28 @@ type Props = {
 };
 
 const colorClasses = ["sage", "sky", "peach", "lilac", "butter"];
+const navigation = [
+  { view: "overview", label: "我的空间", icon: <AppstoreOutlined /> },
+  {
+    view: "search",
+    label: "搜索知识",
+    icon: <SearchOutlined />,
+    shortcut: "Ctrl / ⌘ K",
+  },
+  { view: "knowledge", label: "知识脉络", icon: <BranchesOutlined /> },
+  { view: "wiki", label: "知识 Wiki", icon: <ReadOutlined /> },
+  { view: "templates", label: "总结模板", icon: <FormOutlined /> },
+] satisfies Array<{
+  view: WorkspaceView;
+  label: string;
+  icon: React.ReactNode;
+  shortcut?: string;
+}>;
 
 export function Sidebar({
-  collapsed,
+  collapsed: desktopCollapsed,
   mobileOpen,
+  user,
   activeView,
   knowledgeBases,
   activeKnowledgeBaseId,
@@ -59,6 +77,22 @@ export function Sidebar({
   onDeleteKnowledgeBase,
   onSignOut,
 }: Props) {
+  const collapsed = desktopCollapsed && !mobileOpen;
+
+  useEffect(() => {
+    if (!mobileOpen) return;
+    const overflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onCloseMobile();
+    };
+    window.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.body.style.overflow = overflow;
+      window.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [mobileOpen, onCloseMobile]);
+
   const changeView = (view: WorkspaceView) => {
     onViewChange(view);
     onCloseMobile();
@@ -66,8 +100,16 @@ export function Sidebar({
 
   return (
     <>
-      {mobileOpen && <button className="sidebar-scrim" onClick={onCloseMobile} />}
+      {mobileOpen && (
+        <button
+          aria-label="关闭侧栏遮罩"
+          className="sidebar-scrim"
+          onClick={onCloseMobile}
+        />
+      )}
       <aside
+        id="workspace-sidebar"
+        aria-label="工作区导航"
         className={[
           "workspace-sidebar",
           collapsed ? "is-collapsed" : "",
@@ -76,86 +118,79 @@ export function Sidebar({
       >
         <div className="sidebar-brand-row">
           <div className="sidebar-brand">
-            <span className="brand-mark"><BulbOutlined /></span>
+            <span className="brand-mark">
+              <BulbOutlined />
+            </span>
             {!collapsed && <span>KnowFlow</span>}
           </div>
-          <Tooltip title={collapsed ? "展开侧栏" : "收起侧栏"} placement="right">
+          <Tooltip
+            title={
+              mobileOpen ? "关闭侧栏" : collapsed ? "展开侧栏" : "收起侧栏"
+            }
+            placement="right"
+          >
             <Button
               type="text"
               className="collapse-button"
+              aria-label={
+                mobileOpen ? "关闭侧栏" : collapsed ? "展开侧栏" : "收起侧栏"
+              }
+              aria-expanded={!collapsed}
               icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
-              onClick={onCollapse}
+              onClick={mobileOpen ? onCloseMobile : onCollapse}
             />
           </Tooltip>
         </div>
-
         <nav className="main-nav">
-          <SidebarNavItem
-            collapsed={collapsed}
-            active={activeView === "overview"}
-            icon={<AppstoreOutlined />}
-            label="我的空间"
-            onClick={() => changeView("overview")}
-          />
-          <SidebarNavItem
-            collapsed={collapsed}
-            active={activeView === "search"}
-            icon={<SearchOutlined />}
-            label="搜索知识"
-            shortcut="⌘ K"
-            onClick={() => changeView("search")}
-          />
-          <SidebarNavItem
-            collapsed={collapsed}
-            active={activeView === "knowledge"}
-            icon={<BranchesOutlined />}
-            label="知识脉络"
-            onClick={() => changeView("knowledge")}
-          />
-          <SidebarNavItem
-            collapsed={collapsed}
-            active={activeView === "templates"}
-            icon={<FormOutlined />}
-            label="总结模板"
-            onClick={() => changeView("templates")}
-          />
+          {navigation.map((item) => (
+            <SidebarNavItem
+              key={item.view}
+              collapsed={collapsed}
+              active={activeView === item.view}
+              icon={item.icon}
+              label={item.label}
+              shortcut={item.shortcut}
+              onClick={() => changeView(item.view)}
+            />
+          ))}
         </nav>
-
         <div className="sidebar-divider" />
-
         <div className="kb-nav-section">
-          {!collapsed && (
+          {!collapsed ? (
             <div className="sidebar-section-title">
               <span>知识库</span>
               <Tooltip title="新建知识库">
                 <Button
                   type="text"
                   size="small"
+                  aria-label="新建知识库"
                   icon={<PlusOutlined />}
-                  onClick={onCreateKnowledgeBase}
+                  onClick={() => {
+                    onCloseMobile();
+                    onCreateKnowledgeBase();
+                  }}
                 />
               </Tooltip>
             </div>
-          )}
-          {collapsed && (
+          ) : (
             <Tooltip title="新建知识库" placement="right">
               <Button
                 type="text"
                 className="collapsed-add"
+                aria-label="新建知识库"
                 icon={<PlusOutlined />}
                 onClick={onCreateKnowledgeBase}
               />
             </Tooltip>
           )}
-
           <div className="kb-list">
             {knowledgeBases.map((kb, index) => {
               const active =
                 activeView === "overview" && kb.id === activeKnowledgeBaseId;
-              const item = (
+              const button = (
                 <button
-                  key={kb.id}
                   className={`kb-nav-item ${active ? "active" : ""}`}
+                  aria-label={kb.name}
                   onClick={() => {
                     onKnowledgeBaseChange(kb.id);
                     changeView("overview");
@@ -164,52 +199,62 @@ export function Sidebar({
                   <span
                     className={`kb-color-dot ${colorClasses[index % colorClasses.length]}`}
                   />
-                  {!collapsed && (
-                    <>
-                      <span className="kb-nav-name">{kb.name}</span>
-                      <Dropdown
-                        trigger={["click"]}
-                        menu={{
-                          items: [
-                            {
-                              key: "edit",
-                              label: "编辑",
-                              icon: <EditOutlined />,
-                              onClick: () => onEditKnowledgeBase(kb),
-                            },
-                            {
-                              key: "delete",
-                              label: "删除",
-                              icon: <LogoutOutlined />,
-                              danger: true,
-                              onClick: () => onDeleteKnowledgeBase(kb),
-                            },
-                          ],
-                        }}
-                      >
-                        <span
-                          role="button"
-                          tabIndex={0}
-                          className="kb-more"
-                          onClick={(event) => event.stopPropagation()}
-                          onKeyDown={(event) => event.stopPropagation()}
-                        >
-                          <EllipsisOutlined />
-                        </span>
-                      </Dropdown>
-                    </>
-                  )}
+                  {!collapsed && <span className="kb-nav-name">{kb.name}</span>}
                 </button>
               );
-              return collapsed ? (
-                <Tooltip key={kb.id} title={kb.name} placement="right">
-                  {item}
-                </Tooltip>
-              ) : item;
+              return (
+                <div
+                  className={`kb-nav-row ${active ? "active" : ""}`}
+                  key={kb.id}
+                >
+                  {collapsed ? (
+                    <Tooltip title={kb.name} placement="right">
+                      {button}
+                    </Tooltip>
+                  ) : (
+                    button
+                  )}
+                  {!collapsed && (
+                    <Dropdown
+                      trigger={["click"]}
+                      menu={{
+                        items: [
+                          {
+                            key: "edit",
+                            label: "编辑",
+                            icon: <EditOutlined />,
+                            onClick: () => {
+                              onCloseMobile();
+                              onEditKnowledgeBase(kb);
+                            },
+                          },
+                          {
+                            key: "delete",
+                            label: "删除",
+                            icon: <DeleteOutlined />,
+                            danger: true,
+                            onClick: () => {
+                              onCloseMobile();
+                              onDeleteKnowledgeBase(kb);
+                            },
+                          },
+                        ],
+                      }}
+                    >
+                      <Button
+                        type="text"
+                        size="small"
+                        className="kb-more"
+                        aria-label={`管理知识库 ${kb.name}`}
+                        icon={<EllipsisOutlined />}
+                      />
+                    </Dropdown>
+                  )}
+                </div>
+              );
             })}
           </div>
         </div>
-
         <div className="sidebar-bottom">
           <SidebarNavItem
             collapsed={collapsed}
@@ -237,11 +282,16 @@ export function Sidebar({
               ],
             }}
           >
-            <button className="sidebar-profile">
-              <Avatar className="profile-avatar">K</Avatar>
+            <button className="sidebar-profile" aria-label="账户菜单">
+              <Avatar
+                className="profile-avatar"
+                src={user?.avatar || undefined}
+              >
+                {user?.username?.[0] || "K"}
+              </Avatar>
               {!collapsed && (
                 <span className="profile-copy">
-                  <strong>我的知识空间</strong>
+                  <strong>{user?.username || "我的知识空间"}</strong>
                   <small>本地私有空间</small>
                 </span>
               )}
@@ -269,7 +319,12 @@ function SidebarNavItem({
   onClick: () => void;
 }) {
   const button = (
-    <button className={`sidebar-nav-item ${active ? "active" : ""}`} onClick={onClick}>
+    <button
+      aria-label={label}
+      aria-current={active ? "page" : undefined}
+      className={`sidebar-nav-item ${active ? "active" : ""}`}
+      onClick={onClick}
+    >
       <span className="nav-icon">{icon}</span>
       {!collapsed && (
         <>
@@ -283,5 +338,7 @@ function SidebarNavItem({
     <Tooltip title={label} placement="right">
       {button}
     </Tooltip>
-  ) : button;
+  ) : (
+    button
+  );
 }

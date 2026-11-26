@@ -355,6 +355,16 @@ a {
 }
 
 /* App shell */
+.password-recovery-link { display: block; margin: -12px 0 14px auto; padding-right: 0; }
+.content-toolbar { flex-wrap: wrap; }
+.wiki-view { max-width: 1120px; margin: 0 auto; }
+.wiki-list { display: grid; gap: 18px; margin-top: 24px; }
+.wiki-entry { display: block; }
+.wiki-entry-heading, .wiki-actions, .wiki-sources { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.wiki-entry-heading h4 { flex: 1; margin: 0; }
+.wiki-answer { white-space: pre-wrap; margin-top: 16px; }
+.wiki-actions { margin-top: 16px; }
+.connection-result { margin-top: 12px; overflow-wrap: anywhere; }
 
 .workspace {
   min-height: 100vh;
@@ -411,7 +421,7 @@ a {
 }
 
 .workspace-sidebar.is-collapsed .collapse-button {
-  display: none;
+  display: inline-flex;
 }
 
 .collapse-button {
@@ -544,6 +554,11 @@ a {
   color: var(--ink);
   background: #f1f4f2;
 }
+
+.kb-nav-row { position: relative; }
+.kb-nav-row .kb-nav-item { width: 100%; padding-right: 38px; }
+.kb-nav-row .kb-more { position: absolute; right: 7px; top: 8px; }
+.kb-nav-row:hover .kb-more, .kb-nav-row:focus-within .kb-more, .kb-nav-row.active .kb-more { opacity: 1; }
 
 .kb-nav-item.active {
   font-weight: 700;
@@ -3114,11 +3129,13 @@ a {
     width: var(--sidebar-width);
     align-items: stretch;
     transform: translateX(-105%);
+    visibility: hidden;
     box-shadow: 20px 0 60px rgba(39, 57, 46, 0.12);
   }
 
   .workspace-sidebar.is-mobile-open {
     transform: translateX(0);
+    visibility: visible;
   }
 
   .workspace-sidebar.is-collapsed .sidebar-brand-row {

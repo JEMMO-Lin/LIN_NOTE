@@ -64,13 +64,14 @@ async def import_from_url(
     llm_router: ILLMRouter = Depends(get_llm_router),
 ):
     service = _get_content_service(db, llm_router)
+    style, fields = await TemplateService(db).resolve_processing_options(user_id)
     item = await service.import_from_url(payload.url, payload.kb_id, user_id)
     job_id = _prepare_processing(item)
     # BackgroundTasks runs with a separate database session.  Commit the new
     # row before enqueueing the task so that session can read it.
     await db.commit()
     await db.refresh(item)
-    background_tasks.add_task(process_content_with_ai, item.id, "medium", None, job_id)
+    background_tasks.add_task(process_content_with_ai, item.id, style, fields, job_id)
     return DataResponse(data=ContentOut.model_validate(item))
 
 
@@ -82,10 +83,9 @@ async def import_from_text(
     db: AsyncSession = Depends(get_db),
     llm_router: ILLMRouter = Depends(get_llm_router),
 ):
-    template_fields = None
-    if payload.template_id:
-        template = await TemplateService(db).get_template(user_id, payload.template_id)
-        template_fields = template.fields
+    style, template_fields = await TemplateService(db).resolve_processing_options(
+        user_id, payload.template_id, payload.summary_style
+    )
     service = _get_content_service(db, llm_router)
     item = await service.import_from_text(
         payload.text, payload.kb_id, user_id, payload.title
@@ -98,7 +98,7 @@ async def import_from_text(
     background_tasks.add_task(
         process_content_with_ai,
         item.id,
-        payload.summary_style,
+        style,
         template_fields,
         job_id,
     )
@@ -115,11 +115,12 @@ async def import_from_image(
     llm_router: ILLMRouter = Depends(get_llm_router),
 ):
     service = _get_content_service(db, llm_router)
+    style, fields = await TemplateService(db).resolve_processing_options(user_id)
     item = await service.import_from_image(await file.read(), kb_id, user_id)
     job_id = _prepare_processing(item)
     await db.commit()
     await db.refresh(item)
-    background_tasks.add_task(process_content_with_ai, item.id, "medium", None, job_id)
+    background_tasks.add_task(process_content_with_ai, item.id, style, fields, job_id)
     return DataResponse(data=ContentOut.model_validate(item))
 
 
@@ -133,6 +134,7 @@ async def import_from_browser_capture(
 ):
     """Receive user-reviewed content from the browser capture helper."""
     service = _get_content_service(db, llm_router)
+    style, fields = await TemplateService(db).resolve_processing_options(user_id)
     capture = payload.model_dump(exclude={"kb_id"})
     item = await service.import_from_browser_capture(
         capture, payload.kb_id, user_id
@@ -141,7 +143,7 @@ async def import_from_browser_capture(
     await db.commit()
     await db.refresh(item)
     background_tasks.add_task(
-        process_content_with_ai, item.id, "medium", None, job_id
+        process_content_with_ai, item.id, style, fields, job_id
     )
     return DataResponse(data=ContentOut.model_validate(item))
 
@@ -155,10 +157,9 @@ async def process_content(
     db: AsyncSession = Depends(get_db),
     llm_router: ILLMRouter = Depends(get_llm_router),
 ):
-    template_fields = None
-    if payload.template_id:
-        template = await TemplateService(db).get_template(user_id, payload.template_id)
-        template_fields = template.fields
+    style, template_fields = await TemplateService(db).resolve_processing_options(
+        user_id, payload.template_id, payload.summary_style
+    )
     service = _get_content_service(db, llm_router)
     item = await service.get_content(content_id, user_id)
     if item.status in {"pending", "finalizing"}:
@@ -175,7 +176,7 @@ async def process_content(
     background_tasks.add_task(
         process_content_with_ai,
         content_id,
-        payload.summary_style,
+        style,
         template_fields,
         job_id,
     )
@@ -274,12 +275,25 @@ async def get_content(
 async def update_content(
     content_id: str,
     payload: ContentUpdate,
+    background_tasks: BackgroundTasks,
     user_id: str = Depends(get_current_user_id),
     db: AsyncSession = Depends(get_db),
 ):
-    item = await ContentService(
-        db=db, parser_factory=get_parser_factory()
-    ).update_content(content_id, user_id, payload)
+    service = ContentService(db=db, parser_factory=get_parser_factory())
+    previous = await service.get_content(content_id, user_id)
+    original_changed = (
+        payload.original_text is not None
+        and payload.original_text != previous.original_text
+    )
+    if original_changed and previous.status in {"pending", "finalizing"}:
+        raise ValidationError("请先停止当前整理，再修改原文")
+    item = await service.update_content(content_id, user_id, payload)
+    if original_changed:
+        style, fields = await TemplateService(db).resolve_processing_options(user_id)
+        job_id = _prepare_processing(item)
+        await db.commit()
+        await db.refresh(item)
+        background_tasks.add_task(process_content_with_ai, item.id, style, fields, job_id)
     return DataResponse(data=ContentOut.model_validate(item), message="已保存")
 
 

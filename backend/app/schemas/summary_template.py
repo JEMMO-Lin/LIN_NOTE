@@ -36,6 +36,11 @@ class SummaryTemplateUpdate(BaseModel):
     default_style: Optional[str] = Field(None, pattern="^(brief|medium|detailed)$")
     is_default: Optional[bool] = None
 
+    @field_validator("fields")
+    @classmethod
+    def unique_field_names(cls, value):
+        return SummaryTemplateCreate.unique_field_names(value) if value is not None else value
+
 
 class SummaryTemplateOut(BaseModel):
     id: uuid.UUID

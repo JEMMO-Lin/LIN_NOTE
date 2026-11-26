@@ -49,6 +49,7 @@ export function SearchView({
   }, []);
 
   const search = async () => {
+    if (loading) return;
     if (!query.trim()) {
       message.info("输入想找的知识或问题");
       inputRef.current?.focus();
@@ -90,7 +91,7 @@ export function SearchView({
           prefix={<SearchOutlined />}
           placeholder="例如：我收藏过哪些关于用户访谈的方法？"
           suffix={
-            <Button type="primary" icon={<ArrowRightOutlined />} onClick={search}>
+            <Button type="primary" loading={loading} icon={<ArrowRightOutlined />} onClick={search}>
               搜索
             </Button>
           }

@@ -13,6 +13,7 @@ class User(Base, UUIDPrimaryKey, TimestampMixin):
     username: Mapped[str] = mapped_column(String(50), unique=True, nullable=False)
     email: Mapped[str] = mapped_column(String(255), unique=True, nullable=False)
     hashed_password: Mapped[str] = mapped_column(String(255), nullable=False)
+    token_version: Mapped[int] = mapped_column(default=0, server_default="0", nullable=False)
     avatar: Mapped[str | None] = mapped_column(String(500), nullable=True)
     is_active: Mapped[bool] = mapped_column(default=True, nullable=False)
     settings: Mapped[dict] = mapped_column(JSONB(), server_default="{}", nullable=False)

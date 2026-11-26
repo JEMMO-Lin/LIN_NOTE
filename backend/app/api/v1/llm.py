@@ -82,10 +82,10 @@ async def get_llm_config(
         default_provider=settings.llm_default_provider,
         current_provider=current.provider_name,
         available_providers=providers_data,
-        model_fast=settings.llm_model_fast or PROVIDER_DEFAULT_MODELS.get(current.provider_name, {}).get("fast", ""),
-        model_balanced=settings.llm_model_balanced or PROVIDER_DEFAULT_MODELS.get(current.provider_name, {}).get("balanced", ""),
-        model_quality=settings.llm_model_quality or PROVIDER_DEFAULT_MODELS.get(current.provider_name, {}).get("quality", ""),
-        embedding_model=settings.llm_embedding_model,
+        model_fast=registry.get_model_name(current.provider_name, "fast"),
+        model_balanced=registry.get_model_name(current.provider_name, "balanced"),
+        model_quality=registry.get_model_name(current.provider_name, "quality"),
+        embedding_model=registry.get_model_name(current.provider_name, "embedding"),
     ))
 
 

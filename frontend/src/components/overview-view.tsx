@@ -13,6 +13,8 @@ import {
 } from "@ant-design/icons";
 import {
   Button,
+  Alert,
+  Checkbox,
   Empty,
   Input,
   Pagination,
@@ -21,26 +23,16 @@ import {
   Tag,
   Typography,
 } from "antd";
-import { useMemo, useState } from "react";
+import { useEffect, useState } from "react";
+import { ApiError, contentApi } from "@/services/api";
 
-import type {
-  ContentItem,
-  KnowledgeBase,
-  KnowledgeBaseStats,
-} from "@/types";
-import {
-  formatRelativeDate,
-  parseApiDate,
-  sourceMeta,
-  truncate,
-} from "@/utils/format";
+import type { ContentItem, KnowledgeBase, KnowledgeBaseStats } from "@/types";
+import { formatRelativeDate, sourceMeta, truncate } from "@/utils/format";
 
 type Props = {
   knowledgeBase: KnowledgeBase | null;
   stats: KnowledgeBaseStats | null;
-  contents: ContentItem[];
-  total: number;
-  loading: boolean;
+  refreshKey: number;
   onImport: () => void;
   onCreateKnowledgeBase: () => void;
   onOpenContent: (id: string) => void;
@@ -52,33 +44,89 @@ const PAGE_SIZE = 8;
 export function OverviewView({
   knowledgeBase,
   stats,
-  contents,
-  total,
-  loading,
+  refreshKey,
   onImport,
   onCreateKnowledgeBase,
   onOpenContent,
   onRefresh,
 }: Props) {
+  const [contents, setContents] = useState<ContentItem[]>([]);
+  const [total, setTotal] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
   const [keyword, setKeyword] = useState("");
   const [source, setSource] = useState("all");
+  const [status, setStatus] = useState("all");
+  const [sort, setSort] = useState<"newest" | "oldest" | "title">("newest");
+  const [includeMerged, setIncludeMerged] = useState(false);
   const [page, setPage] = useState(1);
 
-  const filtered = useMemo(() => {
-    const query = keyword.trim().toLowerCase();
-    return contents.filter((item) => {
-      const matchesSource = source === "all" || item.source_type === source;
-      const matchesKeyword =
-        !query ||
-        item.title.toLowerCase().includes(query) ||
-        item.summary?.toLowerCase().includes(query) ||
-        item.original_text.toLowerCase().includes(query);
-      return matchesSource && matchesKeyword;
-    });
-  }, [contents, keyword, source]);
+  useEffect(() => {
+    if (!knowledgeBase) return;
+    let active = true;
+    const timer = window.setTimeout(
+      async () => {
+        setLoading(true);
+        setLoadError("");
+        try {
+          const result = await contentApi.list(
+            knowledgeBase.id,
+            page,
+            PAGE_SIZE,
+            {
+              keyword: keyword.trim(),
+              source_type: source === "all" ? undefined : source,
+              status: status === "all" ? undefined : status,
+              sort_by: sort,
+              include_merged: includeMerged,
+            },
+          );
+          if (!active) return;
+          const lastPage = Math.max(1, Math.ceil(result.total / PAGE_SIZE));
+          if (page > lastPage) {
+            setPage(lastPage);
+            return;
+          }
+          setContents(result.data);
+          setTotal(result.total);
+        } catch (error) {
+          if (active)
+            setLoadError(
+              error instanceof ApiError ? error.message : "内容加载失败",
+            );
+        } finally {
+          if (active) setLoading(false);
+        }
+      },
+      keyword ? 250 : 0,
+    );
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [
+    includeMerged,
+    keyword,
+    knowledgeBase,
+    page,
+    refreshKey,
+    sort,
+    source,
+    status,
+  ]);
 
-  const visible = filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
-  const growth = useMemo(() => buildGrowthData(contents), [contents]);
+  useEffect(() => {
+    if (
+      !contents.some(
+        (item) => item.status === "pending" || item.status === "finalizing",
+      )
+    )
+      return;
+    const timer = window.setTimeout(onRefresh, 1500);
+    return () => window.clearTimeout(timer);
+  }, [contents, onRefresh]);
+
+  const growth = buildGrowthData(stats?.daily_growth || []);
 
   if (!knowledgeBase) {
     return (
@@ -92,7 +140,12 @@ export function OverviewView({
         <Typography.Paragraph type="secondary">
           为你正在学习、研究或热爱的主题创建一个空间，从第一条内容开始积累。
         </Typography.Paragraph>
-        <Button type="primary" size="large" icon={<PlusOutlined />} onClick={onCreateKnowledgeBase}>
+        <Button
+          type="primary"
+          size="large"
+          icon={<PlusOutlined />}
+          onClick={onCreateKnowledgeBase}
+        >
           新建知识库
         </Button>
       </div>
@@ -111,12 +164,15 @@ export function OverviewView({
             <span className="title-spark">✦</span>
           </Typography.Title>
           <Typography.Paragraph>
-            {knowledgeBase.description || "把新发现收进来，让它们在这里慢慢连接、生长。"}
+            {knowledgeBase.description ||
+              "把新发现收进来，让它们在这里慢慢连接、生长。"}
           </Typography.Paragraph>
           {knowledgeBase.tags.length > 0 && (
             <div className="hero-tags">
               {knowledgeBase.tags.map((tag) => (
-                <Tag bordered={false} key={tag}>{tag}</Tag>
+                <Tag bordered={false} key={tag}>
+                  {tag}
+                </Tag>
               ))}
             </div>
           )}
@@ -134,7 +190,9 @@ export function OverviewView({
 
       <section className="insight-grid">
         <article className="stat-card stat-card-sage">
-          <div className="stat-icon"><BookOutlined /></div>
+          <div className="stat-icon">
+            <BookOutlined />
+          </div>
           <div>
             <span>收藏内容</span>
             <strong>{stats?.content_count ?? total}</strong>
@@ -142,7 +200,9 @@ export function OverviewView({
           </div>
         </article>
         <article className="stat-card stat-card-sky">
-          <div className="stat-icon"><StarOutlined /></div>
+          <div className="stat-icon">
+            <StarOutlined />
+          </div>
           <div>
             <span>知识点</span>
             <strong>{stats?.knowledge_point_count ?? 0}</strong>
@@ -177,7 +237,7 @@ export function OverviewView({
           <div>
             <Typography.Title level={3}>最近内容</Typography.Title>
             <Typography.Text type="secondary">
-              共 {filtered.length} 条，继续回看会产生新的连接。
+              共 {total} 条，继续回看会产生新的连接。
             </Typography.Text>
           </div>
           <Button type="text" icon={<ReloadOutlined />} onClick={onRefresh}>
@@ -190,6 +250,7 @@ export function OverviewView({
             allowClear
             prefix={<SearchOutlined />}
             placeholder="在当前知识库中筛选"
+            aria-label="在当前知识库中筛选"
             value={keyword}
             onChange={(event) => {
               setKeyword(event.target.value);
@@ -197,6 +258,7 @@ export function OverviewView({
             }}
           />
           <Select
+            aria-label="内容来源"
             value={source}
             onChange={(value) => {
               setSource(value);
@@ -209,9 +271,54 @@ export function OverviewView({
               { value: "image", label: "图片" },
             ]}
           />
+          <Select
+            aria-label="整理状态"
+            value={status}
+            onChange={(value) => {
+              setStatus(value);
+              setPage(1);
+            }}
+            options={[
+              { value: "all", label: "全部状态" },
+              { value: "pending", label: "整理中" },
+              { value: "finalizing", label: "正在写入" },
+              { value: "processed", label: "已整理" },
+              { value: "failed", label: "整理失败" },
+              { value: "cancelled", label: "已停止" },
+            ]}
+          />
+          <Select
+            aria-label="内容排序"
+            value={sort}
+            onChange={(value) => {
+              setSort(value);
+              setPage(1);
+            }}
+            options={[
+              { value: "newest", label: "最新优先" },
+              { value: "oldest", label: "最早优先" },
+              { value: "title", label: "按标题排序" },
+            ]}
+          />
+          <Checkbox
+            checked={includeMerged}
+            onChange={(event) => {
+              setIncludeMerged(event.target.checked);
+              setPage(1);
+            }}
+          >
+            显示已合并内容
+          </Checkbox>
         </div>
 
-        {loading ? (
+        {loadError ? (
+          <Alert
+            type="error"
+            showIcon
+            message={loadError}
+            action={<Button onClick={onRefresh}>重试</Button>}
+          />
+        ) : loading ? (
           <div className="content-grid">
             {[1, 2, 3, 4].map((item) => (
               <div className="content-card skeleton-card" key={item}>
@@ -219,18 +326,18 @@ export function OverviewView({
               </div>
             ))}
           </div>
-        ) : visible.length ? (
+        ) : contents.length ? (
           <>
             <div className="content-grid">
-              {visible.map((item) => (
+              {contents.map((item) => (
                 <ContentCard key={item.id} item={item} onOpen={onOpenContent} />
               ))}
             </div>
-            {filtered.length > PAGE_SIZE && (
+            {total > PAGE_SIZE && (
               <Pagination
                 current={page}
                 pageSize={PAGE_SIZE}
-                total={filtered.length}
+                total={total}
                 showSizeChanger={false}
                 onChange={setPage}
                 className="content-pagination"
@@ -241,10 +348,18 @@ export function OverviewView({
           <div className="content-empty">
             <Empty
               image={Empty.PRESENTED_IMAGE_SIMPLE}
-              description={keyword || source !== "all" ? "没有符合筛选的内容" : "这里还空着，收进第一条内容吧"}
+              description={
+                keyword || source !== "all" || status !== "all"
+                  ? "没有符合筛选的内容"
+                  : "这里还空着，收进第一条内容吧"
+              }
             >
-              {!keyword && source === "all" && (
-                <Button type="primary" icon={<PlusOutlined />} onClick={onImport}>
+              {!keyword && source === "all" && status === "all" && (
+                <Button
+                  type="primary"
+                  icon={<PlusOutlined />}
+                  onClick={onImport}
+                >
                   添加内容
                 </Button>
               )}
@@ -277,13 +392,17 @@ function ContentCard({
     <button className="content-card" onClick={() => onOpen(item.id)}>
       <div className="content-card-top">
         <span className={`content-source-icon ${meta.className}`}>{icon}</span>
-        <span className="content-date">{formatRelativeDate(item.created_at)}</span>
+        <span className="content-date">
+          {formatRelativeDate(item.created_at)}
+        </span>
       </div>
       <h3>{item.title}</h3>
       {item.summary ? (
         <p>{truncate(item.summary, 100)}</p>
       ) : (
-        <div className={`processing-line ${item.status === "failed" || item.status === "cancelled" ? "is-failed" : ""}`}>
+        <div
+          className={`processing-line ${item.status === "failed" || item.status === "cancelled" ? "is-failed" : ""}`}
+        >
           <span />
           {item.status === "failed"
             ? "AI 整理未完成"
@@ -291,7 +410,9 @@ function ContentCard({
               ? "AI 整理已停止"
               : item.status === "finalizing"
                 ? "正在写入结果…"
-                : "AI 正在提炼…"}
+                : item.status === "processed"
+                  ? "暂无摘要，打开查看内容"
+                  : "AI 正在提炼…"}
         </div>
       )}
       <div className="content-card-footer">
@@ -304,26 +425,22 @@ function ContentCard({
   );
 }
 
-function buildGrowthData(contents: ContentItem[]) {
-  const days = Array.from({ length: 7 }, (_, index) => {
-    const date = new Date();
-    date.setHours(0, 0, 0, 0);
-    date.setDate(date.getDate() - (6 - index));
+function buildGrowthData(growth: KnowledgeBaseStats["daily_growth"]) {
+  const days = growth.map((day) => {
+    const date = new Date(`${day.date}T12:00:00Z`);
     return {
-      key: date.toISOString().slice(0, 10),
-      label: new Intl.DateTimeFormat("zh-CN", { weekday: "short" })
+      key: day.date,
+      label: new Intl.DateTimeFormat("zh-CN", {
+        weekday: "short",
+        timeZone: "UTC",
+      })
         .format(date)
         .replace("周", ""),
-      value: 0,
+      value: day.count,
       height: 0,
     };
   });
 
-  contents.forEach((item) => {
-    const key = parseApiDate(item.created_at).toISOString().slice(0, 10);
-    const day = days.find((entry) => entry.key === key);
-    if (day) day.value += 1;
-  });
   const max = Math.max(...days.map((day) => day.value), 1);
   return days.map((day) => ({
     ...day,

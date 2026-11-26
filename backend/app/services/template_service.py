@@ -11,6 +11,21 @@ class TemplateService:
     def __init__(self, db: AsyncSession):
         self.db = db
 
+    async def resolve_processing_options(
+        self, user_id: str, template_id: str | None = None, style: str | None = None
+    ) -> tuple[str, list[dict] | None]:
+        """显式模板优先，否则使用用户默认模板；显式详略优先于模板默认值。"""
+        if template_id:
+            template = await self.get_template(user_id, template_id)
+        else:
+            template = await self.db.scalar(select(SummaryTemplate).where(
+                SummaryTemplate.user_id == user_id, SummaryTemplate.is_default.is_(True)
+            ))
+        return (
+            style or (template.default_style if template else "medium"),
+            template.fields if template else None,
+        )
+
     async def list_templates(self, user_id: str) -> list[SummaryTemplate]:
         result = await self.db.execute(
             select(SummaryTemplate)

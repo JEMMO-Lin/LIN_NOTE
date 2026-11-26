@@ -20,23 +20,18 @@ import { SearchView } from "@/components/search-view";
 import { SettingsView } from "@/components/settings-view";
 import { Sidebar, type WorkspaceView } from "@/components/sidebar";
 import { TemplatesView } from "@/components/templates-view";
-import {
-  ApiError,
-  contentApi,
-  knowledgeBaseApi,
-} from "@/services/api";
+import { WikiView } from "@/components/wiki-view";
+import { ApiError, authApi, knowledgeBaseApi } from "@/services/api";
 import { useAppStore } from "@/stores/app-store";
-import type {
-  ContentItem,
-  KnowledgeBase,
-  KnowledgeBaseStats,
-} from "@/types";
+import type { KnowledgeBase, KnowledgeBaseStats } from "@/types";
 
 export function Workspace() {
   const router = useRouter();
   const { message, modal } = App.useApp();
   const hydrated = useAppStore((state) => state.hydrated);
   const token = useAppStore((state) => state.token);
+  const user = useAppStore((state) => state.user);
+  const setUser = useAppStore((state) => state.setUser);
   const knowledgeBases = useAppStore((state) => state.knowledgeBases);
   const activeKnowledgeBaseId = useAppStore(
     (state) => state.activeKnowledgeBaseId,
@@ -47,17 +42,18 @@ export function Workspace() {
   const setActiveKnowledgeBaseId = useAppStore(
     (state) => state.setActiveKnowledgeBaseId,
   );
-  const setSidebarCollapsed = useAppStore(
-    (state) => state.setSidebarCollapsed,
-  );
+  const setSidebarCollapsed = useAppStore((state) => state.setSidebarCollapsed);
 
   const [view, setView] = useState<WorkspaceView>("overview");
   const [loadingShell, setLoadingShell] = useState(true);
-  const [loadingContents, setLoadingContents] = useState(false);
-  const [contents, setContents] = useState<ContentItem[]>([]);
-  const [contentTotal, setContentTotal] = useState(0);
   const [stats, setStats] = useState<KnowledgeBaseStats | null>(null);
+  const [refreshKey, setRefreshKey] = useState(0);
+  const refreshData = useCallback(
+    () => setRefreshKey((value) => value + 1),
+    [],
+  );
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const closeMobileSidebar = useCallback(() => setMobileSidebarOpen(false), []);
   const [kbModalOpen, setKbModalOpen] = useState(false);
   const [editingKb, setEditingKb] = useState<KnowledgeBase | null>(null);
   const [importOpen, setImportOpen] = useState(false);
@@ -87,8 +83,12 @@ export function Workspace() {
 
   const loadKnowledgeBases = useCallback(async () => {
     try {
-      const result = await knowledgeBaseApi.list();
+      const [result, profile] = await Promise.all([
+        knowledgeBaseApi.list(),
+        authApi.me(),
+      ]);
       setKnowledgeBases(result.data);
+      setUser(profile.data);
     } catch (error) {
       if (!handleSessionError(error)) {
         message.error(
@@ -98,34 +98,7 @@ export function Workspace() {
     } finally {
       setLoadingShell(false);
     }
-  }, [handleSessionError, message, setKnowledgeBases]);
-
-  const loadActiveKnowledgeBase = useCallback(async () => {
-    if (!activeKnowledgeBaseId) {
-      setContents([]);
-      setContentTotal(0);
-      setStats(null);
-      return;
-    }
-    setLoadingContents(true);
-    try {
-      const [contentResult, statsResult] = await Promise.all([
-        contentApi.list(activeKnowledgeBaseId),
-        knowledgeBaseApi.stats(activeKnowledgeBaseId),
-      ]);
-      setContents(contentResult.data);
-      setContentTotal(contentResult.total);
-      setStats(statsResult.data);
-    } catch (error) {
-      if (!handleSessionError(error)) {
-        message.error(
-          error instanceof ApiError ? error.message : "内容加载失败",
-        );
-      }
-    } finally {
-      setLoadingContents(false);
-    }
-  }, [activeKnowledgeBaseId, handleSessionError, message]);
+  }, [handleSessionError, message, setKnowledgeBases, setUser]);
 
   useEffect(() => {
     if (!hydrated) return;
@@ -137,21 +110,48 @@ export function Workspace() {
   }, [hydrated, loadKnowledgeBases, router, token]);
 
   useEffect(() => {
-    if (!token || loadingShell) return;
-    const task = window.setTimeout(() => void loadActiveKnowledgeBase(), 0);
-    return () => window.clearTimeout(task);
-  }, [activeKnowledgeBaseId, loadActiveKnowledgeBase, loadingShell, token]);
+    if (!token || loadingShell || !activeKnowledgeBaseId) return;
+    let active = true;
+    knowledgeBaseApi
+      .stats(activeKnowledgeBaseId)
+      .then((result) => {
+        if (active) setStats(result.data);
+      })
+      .catch((error) => {
+        if (active && !handleSessionError(error)) message.error("统计加载失败");
+      });
+    return () => {
+      active = false;
+    };
+  }, [
+    activeKnowledgeBaseId,
+    handleSessionError,
+    loadingShell,
+    message,
+    refreshKey,
+    token,
+  ]);
+
+  useEffect(() => {
+    const media = window.matchMedia("(max-width: 820px)");
+    const closeOnDesktop = () => {
+      if (!media.matches) closeMobileSidebar();
+    };
+    media.addEventListener("change", closeOnDesktop);
+    return () => media.removeEventListener("change", closeOnDesktop);
+  }, [closeMobileSidebar]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
         event.preventDefault();
+        closeMobileSidebar();
         setView("search");
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [closeMobileSidebar]);
 
   useEffect(() => {
     if (!hydrated || !token) return;
@@ -186,8 +186,7 @@ export function Workspace() {
   const deleteKnowledgeBase = (item: KnowledgeBase) => {
     modal.confirm({
       title: `删除「${item.name}」？`,
-      content:
-        "知识库里的内容和知识点也会一起删除，这个操作无法撤销。",
+      content: "知识库里的内容和知识点也会一起删除，这个操作无法撤销。",
       okText: "确认删除",
       cancelText: "保留",
       okButtonProps: { danger: true },
@@ -233,15 +232,18 @@ export function Workspace() {
   if (!token) return null;
 
   return (
-    <main className={`workspace ${sidebarCollapsed ? "sidebar-collapsed" : ""}`}>
+    <main
+      className={`workspace ${sidebarCollapsed ? "sidebar-collapsed" : ""}`}
+    >
       <Sidebar
+        user={user}
         collapsed={sidebarCollapsed}
         mobileOpen={mobileSidebarOpen}
         activeView={view}
         knowledgeBases={knowledgeBases}
         activeKnowledgeBaseId={activeKnowledgeBaseId}
         onCollapse={() => setSidebarCollapsed(!sidebarCollapsed)}
-        onCloseMobile={() => setMobileSidebarOpen(false)}
+        onCloseMobile={closeMobileSidebar}
         onViewChange={changeView}
         onKnowledgeBaseChange={setActiveKnowledgeBaseId}
         onCreateKnowledgeBase={openCreateKb}
@@ -254,6 +256,9 @@ export function Workspace() {
         <header className="mobile-header">
           <Button
             type="text"
+            aria-label="打开侧栏"
+            aria-expanded={mobileSidebarOpen}
+            aria-controls="workspace-sidebar"
             icon={<MenuOutlined />}
             onClick={() => setMobileSidebarOpen(true)}
           />
@@ -278,19 +283,19 @@ export function Workspace() {
         <div className="workspace-scroll">
           {view === "overview" && (
             <OverviewView
+              key={activeKnowledgeBaseId}
               knowledgeBase={activeKnowledgeBase}
-              stats={stats}
-              contents={contents}
-              total={contentTotal}
-              loading={loadingContents}
+              stats={stats?.kb_id === activeKnowledgeBaseId ? stats : null}
+              refreshKey={refreshKey}
               onImport={() => setImportOpen(true)}
               onCreateKnowledgeBase={openCreateKb}
               onOpenContent={setSelectedContentId}
-              onRefresh={loadActiveKnowledgeBase}
+              onRefresh={refreshData}
             />
           )}
           {view === "search" && (
             <SearchView
+              key={activeKnowledgeBaseId}
               knowledgeBases={knowledgeBases}
               activeKnowledgeBaseId={activeKnowledgeBaseId}
               onOpenContent={setSelectedContentId}
@@ -298,11 +303,19 @@ export function Workspace() {
           )}
           {view === "knowledge" && (
             <KnowledgeView
+              key={activeKnowledgeBaseId}
               knowledgeBase={activeKnowledgeBase}
               onOpenContent={setSelectedContentId}
             />
           )}
           {view === "templates" && <TemplatesView />}
+          {view === "wiki" && (
+            <WikiView
+              key={activeKnowledgeBaseId}
+              knowledgeBase={activeKnowledgeBase}
+              onOpenContent={setSelectedContentId}
+            />
+          )}
           {view === "settings" && (
             <SettingsView
               onSignOut={logout}
@@ -322,37 +335,14 @@ export function Workspace() {
         open={importOpen}
         knowledgeBase={activeKnowledgeBase}
         onClose={() => setImportOpen(false)}
-        onImported={(item) => {
-          setContents((current) => [item, ...current]);
-          setContentTotal((current) => current + 1);
-          setStats((current) =>
-            current
-              ? { ...current, content_count: current.content_count + 1 }
-              : current,
-          );
-          window.setTimeout(() => void loadActiveKnowledgeBase(), 1800);
-        }}
+        onImported={refreshData}
       />
       <ContentDetailDrawer
+        key={selectedContentId}
         contentId={selectedContentId}
         onClose={() => setSelectedContentId(null)}
-        onDeleted={(id) => {
-          setContents((current) => current.filter((item) => item.id !== id));
-          setContentTotal((current) => Math.max(0, current - 1));
-          setStats((current) =>
-            current
-              ? {
-                  ...current,
-                  content_count: Math.max(0, current.content_count - 1),
-                }
-              : current,
-          );
-        }}
-        onUpdated={(updated) => {
-          setContents((current) =>
-            current.map((item) => (item.id === updated.id ? updated : item)),
-          );
-        }}
+        onDeleted={refreshData}
+        onUpdated={refreshData}
       />
       <Modal
         open={onboardingOpen}
@@ -363,13 +353,31 @@ export function Workspace() {
         width={680}
         className="onboarding-modal"
       >
-        <span className="onboarding-mark"><BulbOutlined /></span>
+        <span className="onboarding-mark">
+          <BulbOutlined />
+        </span>
         <h2>欢迎来到 KnowFlow</h2>
         <p>用三步把零散内容变成会持续生长的知识体系。</p>
         <div className="onboarding-steps">
-          <article><strong>01</strong><span><b>创建知识库</b>为一个长期关注的主题留出空间。</span></article>
-          <article><strong>02</strong><span><b>收进内容</b>粘贴文本、链接，或上传一张截图。</span></article>
-          <article><strong>03</strong><span><b>建立连接</b><BranchesOutlined /> 浏览知识树，或直接向资料提问。</span></article>
+          <article>
+            <strong>01</strong>
+            <span>
+              <b>创建知识库</b>为一个长期关注的主题留出空间。
+            </span>
+          </article>
+          <article>
+            <strong>02</strong>
+            <span>
+              <b>收进内容</b>粘贴文本、链接，或上传一张截图。
+            </span>
+          </article>
+          <article>
+            <strong>03</strong>
+            <span>
+              <b>建立连接</b>
+              <BranchesOutlined /> 浏览知识树，或直接向资料提问。
+            </span>
+          </article>
         </div>
         <Button
           type="primary"

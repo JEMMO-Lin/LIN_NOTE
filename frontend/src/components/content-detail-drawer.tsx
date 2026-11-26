@@ -323,6 +323,7 @@ export function ContentDetailDrawer({
         current.map((point) => (point.id === pointId ? result.data : point)),
       );
       setEditingPointId(null);
+      if (item) onUpdated?.(item);
       message.success("知识点已更新");
     } catch (error) {
       message.error(error instanceof ApiError ? error.message : "知识点保存失败");
@@ -333,6 +334,7 @@ export function ContentDetailDrawer({
     try {
       await knowledgeApi.removePoint(pointId);
       setPoints((current) => current.filter((point) => point.id !== pointId));
+      if (item) onUpdated?.(item);
       message.success("知识点已删除");
     } catch (error) {
       message.error(error instanceof ApiError ? error.message : "知识点删除失败");
@@ -471,7 +473,11 @@ export function ContentDetailDrawer({
                   )}
                   <Popconfirm
                     title="删除这条内容？"
-                    description="关联的知识点也会一起删除，此操作无法撤销。"
+                    description={
+                      Array.isArray(item.metadata.merged_from) && item.metadata.merged_from.length
+                        ? "关联知识点与此结果的合并记录会删除，合并来源恢复为独立内容。此操作无法撤销。"
+                        : "关联的知识点也会一起删除，此操作无法撤销。"
+                    }
                     okText="删除"
                     cancelText="保留"
                     okButtonProps={{ danger: true }}

@@ -156,14 +156,25 @@ class WikiService:
         self, user_id: str, entry_id: str, payload: WikiEntryUpdate
     ) -> WikiEntry:
         entry = await self.get_entry(user_id, entry_id)
-        values = payload.model_dump(exclude_unset=True)
+        values = payload.model_dump(exclude_unset=True, exclude_none=True)
         if "question" in values:
             normalized = normalize_question(values["question"])
+            if not normalized:
+                raise ValidationError("问题不能为空")
+            digest = question_hash(normalized)
+            duplicate = await self.db.scalar(select(WikiEntry.id).where(
+                WikiEntry.user_id == user_id, WikiEntry.scope_key == entry.scope_key,
+                WikiEntry.question_hash == digest, WikiEntry.id != entry.id,
+            ))
+            if duplicate is not None:
+                raise ValidationError("当前范围已存在相同问题的 Wiki 条目")
             entry.question = values["question"].strip()
             entry.normalized_question = normalized
-            entry.question_hash = question_hash(normalized)
+            entry.question_hash = digest
         if "answer" in values:
-            entry.answer = values["answer"]
+            if not values["answer"].strip():
+                raise ValidationError("答案不能为空")
+            entry.answer = values["answer"].strip()
         if "is_published" in values:
             if values["is_published"] and not entry.answer:
                 raise ValidationError("没有答案的候选条目不能发布到 Wiki")
@@ -172,6 +183,7 @@ class WikiService:
                 datetime.now(timezone.utc) if values["is_published"] else None
             )
         await self.db.flush()
+        await self.db.refresh(entry)
         return entry
 
     async def delete_entry(self, user_id: str, entry_id: str) -> None:

@@ -31,21 +31,23 @@ def verify_password(plain: str, hashed: str) -> bool:
         return False
 
 
-def create_access_token(subject: str, expires_minutes: Optional[int] = None) -> str:
+def create_access_token(
+    subject: str, expires_minutes: Optional[int] = None, token_version: int = 0
+) -> str:
     """生成 JWT 访问令牌"""
     expire = datetime.now(timezone.utc) + timedelta(
         minutes=expires_minutes or settings.jwt_access_token_expire_minutes
     )
-    payload = {"sub": subject, "exp": expire, "type": "access"}
+    payload = {"sub": subject, "exp": expire, "type": "access", "ver": token_version}
     return jwt.encode(payload, settings.jwt_secret_key, algorithm=settings.jwt_algorithm)
 
 
-def decode_token(token: str) -> Optional[str]:
-    """解码并校验 JWT，返回用户标识；失败返回 None"""
+def decode_token(token: str) -> Optional[dict]:
+    """解码访问令牌，返回用于用户与会话校验的载荷。"""
     try:
         payload = jwt.decode(
             token, settings.jwt_secret_key, algorithms=[settings.jwt_algorithm]
         )
-        return payload.get("sub")
+        return payload if payload.get("type") == "access" else None
     except jwt.InvalidTokenError:
         return None

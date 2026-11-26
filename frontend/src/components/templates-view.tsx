@@ -32,6 +32,7 @@ export function TemplatesView() {
   const [loaded, setLoaded] = useState(false);
   const [loading, setLoading] = useState(false);
   const [open, setOpen] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [editing, setEditing] = useState<SummaryTemplate | null>(null);
   const [form] = Form.useForm();
 
@@ -57,8 +58,18 @@ export function TemplatesView() {
         default_style: "medium",
         is_default: false,
         fields: [
-          { name: "summary", label: "内容摘要", required: true, max_length: 300 },
-          { name: "points", label: "核心知识点", required: true, max_length: 800 },
+          {
+            name: "summary",
+            label: "内容摘要",
+            required: true,
+            max_length: 300,
+          },
+          {
+            name: "points",
+            label: "核心知识点",
+            required: true,
+            max_length: 800,
+          },
         ],
       },
     );
@@ -66,8 +77,9 @@ export function TemplatesView() {
   };
 
   const save = async () => {
-    const values = await form.validateFields();
     try {
+      const values = await form.validateFields();
+      setSaving(true);
       const result = editing
         ? await templateApi.update(editing.id, values)
         : await templateApi.create(values);
@@ -84,8 +96,10 @@ export function TemplatesView() {
       message.success(editing ? "模板已更新" : "模板已保存");
       setOpen(false);
     } catch (error) {
+      if ((error as { errorFields?: unknown }).errorFields) return;
       message.error(error instanceof ApiError ? error.message : "保存失败");
-      throw error;
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -117,38 +131,54 @@ export function TemplatesView() {
             定义 AI 每次应该提取哪些字段，以及内容需要多详细。
           </Typography.Paragraph>
         </div>
-        <Button type="primary" icon={<PlusOutlined />} onClick={() => openEditor()}>
+        <Button
+          type="primary"
+          icon={<PlusOutlined />}
+          onClick={() => openEditor()}
+        >
           新建模板
         </Button>
       </div>
 
       {loading ? (
         <div className="template-grid">
-          {[1, 2, 3].map((value) => <div className="template-card" key={value}><Skeleton active /></div>)}
+          {[1, 2, 3].map((value) => (
+            <div className="template-card" key={value}>
+              <Skeleton active />
+            </div>
+          ))}
         </div>
       ) : items.length ? (
         <div className="template-grid">
           {items.map((item) => (
             <article className="template-card" key={item.id}>
               <div className="template-card-top">
-                <span className="template-mark">{item.is_default ? <StarFilled /> : "✦"}</span>
+                <span className="template-mark">
+                  {item.is_default ? <StarFilled /> : "✦"}
+                </span>
                 {item.is_default && <Tag bordered={false}>默认</Tag>}
               </div>
               <h3>{item.name}</h3>
               <p>{item.description || "自定义知识整理字段"}</p>
               <div className="template-fields">
-                {item.fields.map((field) => <span key={field.name}>{field.label}</span>)}
+                {item.fields.map((field) => (
+                  <span key={field.name}>{field.label}</span>
+                ))}
               </div>
               <div className="template-footer">
                 <Tag bordered={false}>
                   {item.default_style === "brief"
                     ? "简明"
                     : item.default_style === "detailed"
-                    ? "详细"
-                    : "中等"}
+                      ? "详细"
+                      : "中等"}
                 </Tag>
                 <span>
-                  <Button type="text" icon={<EditOutlined />} onClick={() => openEditor(item)} />
+                  <Button
+                    type="text"
+                    icon={<EditOutlined />}
+                    onClick={() => openEditor(item)}
+                  />
                   <Popconfirm
                     title="删除这个模板？"
                     okText="删除"
@@ -165,12 +195,15 @@ export function TemplatesView() {
       ) : (
         <div className="content-empty">
           <Empty description="还没有自定义模板">
-            <Button type="primary" onClick={() => openEditor()}>创建第一个模板</Button>
+            <Button type="primary" onClick={() => openEditor()}>
+              创建第一个模板
+            </Button>
           </Empty>
         </div>
       )}
 
       <Modal
+        confirmLoading={saving}
         open={open}
         title={editing ? "编辑总结模板" : "新建总结模板"}
         okText="保存模板"
@@ -183,7 +216,11 @@ export function TemplatesView() {
       >
         <Form form={form} layout="vertical" requiredMark={false}>
           <div className="template-form-grid">
-            <Form.Item name="name" label="模板名称" rules={[{ required: true }]}>
+            <Form.Item
+              name="name"
+              label="模板名称"
+              rules={[{ required: true }]}
+            >
               <Input placeholder="例如：技术学习模板" />
             </Form.Item>
             <Form.Item name="default_style" label="默认详略">
@@ -204,39 +241,59 @@ export function TemplatesView() {
               <div className="field-builder">
                 <div className="field-builder-heading">
                   <strong>提取字段</strong>
-                  <Button type="dashed" size="small" icon={<PlusOutlined />} onClick={() => add({ required: true })}>
+                  <Button
+                    type="dashed"
+                    size="small"
+                    icon={<PlusOutlined />}
+                    onClick={() => add({ required: true })}
+                  >
                     添加字段
                   </Button>
                 </div>
                 {fields.map((field) => {
                   const { key, ...fieldProps } = field;
                   return (
-                  <div className="field-row" key={key}>
-                    <Form.Item
-                      {...fieldProps}
-                      name={[fieldProps.name, "label"]}
-                      rules={[{ required: true, message: "填写显示名称" }]}
-                    >
-                      <Input placeholder="显示名称" />
-                    </Form.Item>
-                    <Form.Item
-                      {...fieldProps}
-                      name={[fieldProps.name, "name"]}
-                      rules={[
-                        { required: true, message: "填写字段名" },
-                        { pattern: /^[a-zA-Z][a-zA-Z0-9_]*$/, message: "使用英文和下划线" },
-                      ]}
-                    >
-                      <Input placeholder="field_name" />
-                    </Form.Item>
-                    <Form.Item {...fieldProps} name={[fieldProps.name, "max_length"]}>
-                      <InputNumber placeholder="字数" min={20} max={5000} />
-                    </Form.Item>
-                    <Form.Item {...fieldProps} name={[fieldProps.name, "required"]} valuePropName="checked">
-                      <Checkbox>必填</Checkbox>
-                    </Form.Item>
-                    <Button danger type="text" icon={<DeleteOutlined />} onClick={() => removeField(fieldProps.name)} />
-                  </div>
+                    <div className="field-row" key={key}>
+                      <Form.Item
+                        {...fieldProps}
+                        name={[fieldProps.name, "label"]}
+                        rules={[{ required: true, message: "填写显示名称" }]}
+                      >
+                        <Input placeholder="显示名称" />
+                      </Form.Item>
+                      <Form.Item
+                        {...fieldProps}
+                        name={[fieldProps.name, "name"]}
+                        rules={[
+                          { required: true, message: "填写字段名" },
+                          {
+                            pattern: /^[a-zA-Z][a-zA-Z0-9_]*$/,
+                            message: "使用英文和下划线",
+                          },
+                        ]}
+                      >
+                        <Input placeholder="field_name" />
+                      </Form.Item>
+                      <Form.Item
+                        {...fieldProps}
+                        name={[fieldProps.name, "max_length"]}
+                      >
+                        <InputNumber placeholder="字数" min={20} max={5000} />
+                      </Form.Item>
+                      <Form.Item
+                        {...fieldProps}
+                        name={[fieldProps.name, "required"]}
+                        valuePropName="checked"
+                      >
+                        <Checkbox>必填</Checkbox>
+                      </Form.Item>
+                      <Button
+                        danger
+                        type="text"
+                        icon={<DeleteOutlined />}
+                        onClick={() => removeField(fieldProps.name)}
+                      />
+                    </div>
                   );
                 })}
               </div>

@@ -12,6 +12,7 @@ type AppState = {
   activeKnowledgeBaseId: string | null;
   sidebarCollapsed: boolean;
   setHydrated: (hydrated: boolean) => void;
+  setUser: (user: User) => void;
   signIn: (token: string, user?: User | null) => void;
   signOut: () => void;
   setKnowledgeBases: (items: KnowledgeBase[]) => void;
@@ -30,6 +31,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   sidebarCollapsed: false,
 
   setHydrated: (hydrated) => set({ hydrated }),
+  setUser: (user) => set({ user }),
 
   signIn: (token, user = null) => {
     window.localStorage.setItem("knowflow-token", token);
@@ -59,6 +61,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       items[0]?.id ||
       null;
     if (nextId) window.localStorage.setItem(ACTIVE_KB_KEY, nextId);
+    else window.localStorage.removeItem(ACTIVE_KB_KEY);
     set({ knowledgeBases: items, activeKnowledgeBaseId: nextId });
   },
 
@@ -68,7 +71,13 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ activeKnowledgeBaseId: id });
   },
 
-  setSidebarCollapsed: (collapsed) => set({ sidebarCollapsed: collapsed }),
+  setSidebarCollapsed: (collapsed) => {
+    window.localStorage.setItem(
+      "knowflow-sidebar-collapsed",
+      String(collapsed),
+    );
+    set({ sidebarCollapsed: collapsed });
+  },
 }));
 
 export function hydrateAppStore() {
@@ -77,6 +86,8 @@ export function hydrateAppStore() {
   useAppStore.setState({
     token,
     activeKnowledgeBaseId,
+    sidebarCollapsed:
+      window.localStorage.getItem("knowflow-sidebar-collapsed") === "true",
     hydrated: true,
   });
 }

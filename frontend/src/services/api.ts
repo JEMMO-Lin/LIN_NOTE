@@ -18,7 +18,9 @@ import type {
   SummaryTemplate,
   TemplateField,
   User,
+  WikiEntry,
 } from "@/types";
+import { useAppStore } from "@/stores/app-store";
 import type { BrowserCapturePayload } from "@/utils/browser-capture";
 
 const API_BASE =
@@ -64,13 +66,21 @@ async function request<T>(
       cache: "no-store",
     });
   } catch {
-    throw new ApiError("暂时连接不到服务，请确认后端已启动", 0, "NETWORK_ERROR");
+    throw new ApiError(
+      "暂时连接不到服务，请确认后端已启动",
+      0,
+      "NETWORK_ERROR",
+    );
   }
 
   const body = await response.json().catch(() => null);
   if (!response.ok || (body?.code && body.code !== "OK")) {
-    if (response.status === 401 && typeof window !== "undefined") {
-      window.localStorage.removeItem("knowflow-token");
+    if (
+      authenticated &&
+      response.status === 401 &&
+      typeof window !== "undefined"
+    ) {
+      useAppStore.getState().signOut();
     }
     throw new ApiError(
       body?.message || body?.detail?.[0]?.msg || "请求没有成功，请稍后重试",
@@ -89,11 +99,7 @@ export const authApi = {
       false,
     ),
 
-  register: (payload: {
-    username: string;
-    email: string;
-    password: string;
-  }) =>
+  register: (payload: { username: string; email: string; password: string }) =>
     request<ApiResponse<User>>(
       "/auth/register",
       { method: "POST", body: JSON.stringify(payload) },
@@ -102,7 +108,18 @@ export const authApi = {
 
   me: () => request<ApiResponse<User>>("/auth/me"),
 
-  updateMe: (payload: Partial<Pick<User, "username" | "avatar" | "settings">>) =>
+  changePassword: (payload: {
+    current_password: string;
+    new_password: string;
+  }) =>
+    request<ApiResponse<null>>("/auth/password", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  updateMe: (
+    payload: Partial<Pick<User, "username" | "avatar" | "settings">>,
+  ) =>
     request<ApiResponse<User>>("/auth/me", {
       method: "PATCH",
       body: JSON.stringify(payload),
@@ -155,15 +172,12 @@ export const contentApi = {
     Object.entries(filters || {}).forEach(([key, value]) => {
       if (value !== undefined && value !== "") params.set(key, String(value));
     });
-    return (
-    request<PaginatedResponse<ContentItem>>(
+    return request<PaginatedResponse<ContentItem>>(
       `/contents?${params.toString()}`,
-    )
     );
   },
 
-  detail: (id: string) =>
-    request<ApiResponse<ContentItem>>(`/contents/${id}`),
+  detail: (id: string) => request<ApiResponse<ContentItem>>(`/contents/${id}`),
 
   importText: (payload: {
     kb_id: string;
@@ -234,7 +248,11 @@ export const contentApi = {
     payload: Partial<
       Pick<
         ContentItem,
-        "title" | "original_text" | "summary" | "extracted_knowledge" | "metadata"
+        | "title"
+        | "original_text"
+        | "summary"
+        | "extracted_knowledge"
+        | "metadata"
       >
     >,
   ) =>
@@ -262,6 +280,31 @@ export const searchApi = {
 
 export const llmApi = {
   config: () => request<ApiResponse<LLMConfig>>("/llm/config"),
+  test: () =>
+    request<ApiResponse<{ provider: string; model: string; content: string }>>(
+      "/llm/test",
+      {
+        method: "POST",
+        body: JSON.stringify({}),
+      },
+    ),
+};
+
+export const wikiApi = {
+  list: (kbId?: string) =>
+    request<PaginatedResponse<WikiEntry>>(
+      `/wiki?published_only=false${kbId ? `&kb_id=${encodeURIComponent(kbId)}` : ""}`,
+    ),
+  update: (
+    id: string,
+    payload: { question?: string; answer?: string; is_published?: boolean },
+  ) =>
+    request<ApiResponse<WikiEntry>>(`/wiki/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  remove: (id: string) =>
+    request<ApiResponse<null>>(`/wiki/${id}`, { method: "DELETE" }),
 };
 
 export const templateApi = {

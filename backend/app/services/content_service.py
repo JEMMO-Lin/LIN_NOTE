@@ -16,6 +16,7 @@ from app.core.exceptions import NotFoundError, PermissionError, ValidationError
 from app.models.content_item import ContentItem
 from app.models.knowledge_point import KnowledgePoint
 from app.models.knowledge_base import KnowledgeBase
+from app.models.merge_history import MergeHistory
 from app.schemas.content_item import ContentUpdate
 from app.services.interfaces.content_parser import ParseResult
 
@@ -110,6 +111,19 @@ class ContentService:
             return item
 
         original_text = item.original_text
+        merged_ids = (item.metadata_json or {}).get("merged_from", [])
+        if merged_ids:
+            sources = await self.db.scalars(
+                select(ContentItem).where(
+                    ContentItem.id.in_(merged_ids), ContentItem.kb_id == item.kb_id,
+                )
+            )
+            source_texts = {str(source.id): source.original_text for source in sources}
+            original_parts = [original_text]
+            for source_id in merged_ids:
+                if source_id in source_texts:
+                    original_parts.append(source_texts[source_id])
+            original_text = "\n\n".join(original_parts)
         source_type = item.source_type
         # Do not keep a database read transaction open during slow provider
         # calls. This is especially important for SQLite: the cancel endpoint
@@ -276,7 +290,8 @@ class ContentService:
                 if sort_by == "oldest"
                 else ContentItem.title.asc()
                 if sort_by == "title"
-                else ContentItem.created_at.desc()
+                else ContentItem.created_at.desc(),
+                ContentItem.id.asc(),
             )
             .offset((page - 1) * page_size)
             .limit(page_size)
@@ -308,6 +323,17 @@ class ContentService:
 
     async def delete_content(self, content_id: str, user_id: str) -> None:
         item = await self.get_content(content_id, user_id)
+        await self.db.execute(
+            delete(MergeHistory).where(or_(
+                MergeHistory.target_id == item.id,
+                MergeHistory.merged_result_id == item.id,
+            ))
+        )
+        await self.db.execute(
+            update(ContentItem)
+            .where(ContentItem.merged_into_id == item.id)
+            .values(merged_into_id=None, merge_status="active")
+        )
         await self.db.delete(item)
         await self.db.flush()
 

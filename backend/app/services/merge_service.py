@@ -118,7 +118,6 @@ class MergeService:
         items = await self._load_merge_items(user_id, target_content_id, source_content_ids)
         target, sources = items[0], items[1:]
         preview = await self.preview(user_id, target_content_id, source_content_ids)
-        target.original_text = preview["merged_text"]
         target.distilled_text = preview["merged_text"]
         target.summary = preview["merged_summary"]
         target.extracted_knowledge = {
@@ -130,9 +129,13 @@ class MergeService:
             },
         }
         target.status = "processed"
+        merged_ids = list((target.metadata_json or {}).get("merged_from", []))
+        for source in sources:
+            merged_ids.append(str(source.id))
+            merged_ids.extend((source.metadata_json or {}).get("merged_from", []))
         target.metadata_json = {
             **(target.metadata_json or {}),
-            "merged_from": [str(item.id) for item in sources],
+            "merged_from": list(dict.fromkeys(merged_ids)),
         }
         for source in sources:
             source.merge_status = "merged"
@@ -199,6 +202,8 @@ class MergeService:
             raise ValidationError("只能合并同一知识库中的内容")
         if any(item.merge_status != "active" for item in items):
             raise ValidationError("已被合并或归档的内容不能再次合并")
+        if any(item.status in {"pending", "finalizing"} for item in items):
+            raise ValidationError("内容正在整理，请完成或停止整理后再合并")
         return items
 
     @staticmethod

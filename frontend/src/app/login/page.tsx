@@ -10,7 +10,7 @@ import {
   MailOutlined,
   UserOutlined,
 } from "@ant-design/icons";
-import { App, Button, Form, Input, Segmented, Typography } from "antd";
+import { App, Button, Form, Input, Modal, Segmented, Typography } from "antd";
 
 import { ApiError, authApi } from "@/services/api";
 import { useAppStore } from "@/stores/app-store";
@@ -26,6 +26,7 @@ export default function LoginPage() {
   const { message } = App.useApp();
   const [mode, setMode] = useState<"login" | "register">("login");
   const [loading, setLoading] = useState(false);
+  const [recoveryOpen, setRecoveryOpen] = useState(false);
   const hydrated = useAppStore((state) => state.hydrated);
   const token = useAppStore((state) => state.token);
   const signIn = useAppStore((state) => state.signIn);
@@ -49,7 +50,9 @@ export default function LoginPage() {
         password: values.password,
       });
       signIn(result.data.access_token);
-      message.success(mode === "register" ? "空间创建好了，开始生长吧" : "欢迎回来");
+      message.success(
+        mode === "register" ? "空间创建好了，开始生长吧" : "欢迎回来",
+      );
       router.replace("/");
     } catch (error) {
       message.error(
@@ -71,32 +74,49 @@ export default function LoginPage() {
         </div>
         <div className="story-copy">
           <span className="eyebrow">A SPACE FOR GROWING IDEAS</span>
-          <Typography.Title>让零散的灵感，长成自己的知识体系。</Typography.Title>
+          <Typography.Title>
+            让零散的灵感，长成自己的知识体系。
+          </Typography.Title>
           <Typography.Paragraph>
-            收藏不再是终点。KnowFlow 会帮你提炼、连接和回看，让每一次记录都成为下一次思考的起点。
+            收藏不再是终点。KnowFlow
+            会帮你提炼、连接和回看，让每一次记录都成为下一次思考的起点。
           </Typography.Paragraph>
           <div className="story-points">
-            <span><CheckCircleFilled /> 多种内容，随手收进来</span>
-            <span><CheckCircleFilled /> AI 自动提炼成知识点</span>
-            <span><CheckCircleFilled /> 越用越懂你的知识空间</span>
+            <span>
+              <CheckCircleFilled /> 多种内容，随手收进来
+            </span>
+            <span>
+              <CheckCircleFilled /> AI 自动提炼成知识点
+            </span>
+            <span>
+              <CheckCircleFilled /> 越用越懂你的知识空间
+            </span>
           </div>
         </div>
         <div className="auth-orbit auth-orbit-one" />
         <div className="auth-orbit auth-orbit-two" />
         <div className="floating-note floating-note-one">
           <span className="floating-dot mint" />
-          <div><strong>设计灵感</strong><small>刚刚长出 3 个知识点</small></div>
+          <div>
+            <strong>设计灵感</strong>
+            <small>刚刚长出 3 个知识点</small>
+          </div>
         </div>
         <div className="floating-note floating-note-two">
           <span className="floating-dot butter" />
-          <div><strong>本周回顾</strong><small>12 条新连接</small></div>
+          <div>
+            <strong>本周回顾</strong>
+            <small>12 条新连接</small>
+          </div>
         </div>
       </section>
 
       <section className="auth-form-wrap">
         <div className="auth-form-card">
           <div className="mobile-brand">
-            <span className="brand-mark"><BulbOutlined /></span>
+            <span className="brand-mark">
+              <BulbOutlined />
+            </span>
             <span>KnowFlow</span>
           </div>
           <Segmented
@@ -158,10 +178,21 @@ export default function LoginPage() {
                 placeholder="至少 6 位"
               />
             </Form.Item>
+            {mode === "login" && (
+              <Button
+                type="link"
+                disabled={!hydrated}
+                className="password-recovery-link"
+                onClick={() => setRecoveryOpen(true)}
+              >
+                忘记密码？
+              </Button>
+            )}
             <Button
               type="primary"
               htmlType="submit"
               loading={loading}
+              disabled={!hydrated}
               block
               size="large"
               iconPosition="end"
@@ -176,6 +207,23 @@ export default function LoginPage() {
           </Typography.Text>
         </div>
       </section>
+      <Modal
+        open={recoveryOpen}
+        title="找回登录密码"
+        onCancel={() => setRecoveryOpen(false)}
+        footer={
+          <Button type="primary" onClick={() => setRecoveryOpen(false)}>
+            知道了
+          </Button>
+        }
+      >
+        <Typography.Paragraph>
+          此空间采用私有部署。请联系该服务的部署管理员，提供你的注册邮箱，由管理员核实身份后重置密码。
+        </Typography.Paragraph>
+        <Typography.Paragraph>
+          获取新密码后重新登录，再进入「设置 → 修改密码」设置自己的密码。
+        </Typography.Paragraph>
+      </Modal>
     </main>
   );
 }
