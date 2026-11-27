@@ -154,6 +154,8 @@ if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 
 编辑 **backend/.env**，确认本地模式使用：
 
+`.env.example` 是配置模板，不会自动合并到已有 `.env`。升级前创建的 backend/.env 可能缺少新增参数，需要手动补齐；两个参数在 backend/.env.example 中也有示例（任务模式位于文件前部，主密钥位于末尾）。按下方命令从 backend 目录启动时读取 backend/.env；根目录 .env.example/.env 用于 Docker Compose，修改根目录模板不会更新本地后端配置。实际密钥只放在实际 `.env` 中，不填入或提交模板。
+
 ```dotenv
 ORGANIZATION_TASK_BACKEND=background
 ```
