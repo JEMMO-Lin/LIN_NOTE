@@ -1,17 +1,12 @@
 ﻿"use client";
 
 import { useEffect, useState } from "react";
-import {
-  BranchesOutlined,
-  MessageOutlined,
-  SendOutlined,
-} from "@ant-design/icons";
+import { SendOutlined } from "@ant-design/icons";
 import {
   App,
   Button,
   Empty,
   Input,
-  Segmented,
   Select,
   Skeleton,
   Tag,
@@ -35,18 +30,17 @@ import type { AskResponse, KnowledgeBase } from "@/types";
 type Props = {
   knowledgeBase: KnowledgeBase | null;
   onOpenContent: (id: string) => void;
-  initialMode?: "tree" | "ask";
+  mode: "tree" | "ask";
   knowledgeBases?: KnowledgeBase[];
 };
 
 export function KnowledgeView({
   knowledgeBase,
   onOpenContent,
-  initialMode = "tree",
+  mode,
   knowledgeBases = [],
 }: Props) {
   const { message } = App.useApp();
-  const [mode, setMode] = useState<"tree" | "ask">(initialMode);
   const [question, setQuestion] = useState("");
   const [answer, setAnswer] = useState<AskResponse | null>(null);
   const [asking, setAsking] = useState(false);
@@ -101,14 +95,6 @@ export function KnowledgeView({
             浏览「{knowledgeBase.name}」的持久化章节，或向自己的资料提问。
           </Typography.Paragraph>
         </div>
-        <Segmented
-          value={mode}
-          onChange={(value) => setMode(value as "tree" | "ask")}
-          options={[
-            { label: "知识树", value: "tree", icon: <BranchesOutlined /> },
-            { label: "知识问答", value: "ask", icon: <MessageOutlined /> },
-          ]}
-        />
       </div>
       <ModelSourceNotice />
       {mode === "tree" ? (

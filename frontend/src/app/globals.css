@@ -441,11 +441,18 @@ a {
   width: var(--sidebar-width);
   padding: 20px 14px 16px;
   flex-direction: column;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  scrollbar-width: thin;
   border-right: 1px solid var(--line);
   background: #fbfcfb;
   transition:
     width 0.25s ease,
     transform 0.25s ease;
+}
+
+.workspace-sidebar > * {
+  flex-shrink: 0;
 }
 
 .workspace-sidebar.is-collapsed {
@@ -561,8 +568,7 @@ a {
 
 .kb-nav-section {
   display: flex;
-  min-height: 0;
-  flex: 1;
+  flex: 1 0 auto;
   flex-direction: column;
 }
 
@@ -592,10 +598,8 @@ a {
 .kb-list {
   display: flex;
   padding-top: 6px;
-  overflow: auto;
   flex-direction: column;
   gap: 3px;
-  scrollbar-width: thin;
 }
 
 .kb-nav-item {
@@ -852,13 +856,6 @@ a {
   margin: 0;
   color: var(--muted);
   line-height: 1.75;
-}
-
-.knowledge-heading .ant-segmented {
-  flex: 0 0 auto;
-  padding: 4px;
-  border-radius: 14px;
-  background: #e9eeea;
 }
 
 .tree-panel,
@@ -3487,10 +3484,6 @@ a {
   .tree-panel,
   .ask-panel {
     padding: 16px;
-  }
-
-  .knowledge-heading .ant-segmented {
-    width: 100%;
   }
 
   .template-form-grid,

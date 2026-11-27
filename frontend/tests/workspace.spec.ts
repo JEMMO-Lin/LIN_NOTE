@@ -161,6 +161,92 @@ test("desktop sidebar can be collapsed, expanded and restored after reload", asy
   });
 });
 
+test("sidebar wheel scrolls its own content without moving the page at either boundary", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 600 });
+  await mockWorkspace(page);
+  await page.route("**/api/v1/kb", (route) =>
+    route.fulfill({
+      json: {
+        code: "OK",
+        data: Array.from({ length: 20 }, (_, index) => ({
+          ...kb,
+          id: index === 0 ? kb.id : `kb-${index}`,
+          name: `滚动测试知识库 ${index}`,
+        })),
+      },
+    }),
+  );
+  await page.reload();
+  const sidebar = page.getByRole("complementary", { name: "工作区导航" });
+  await expect(
+    sidebar.getByRole("button", { name: "滚动测试知识库 19", exact: true }),
+  ).toBeAttached();
+  await page.getByRole("button", { name: "设置", exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "测试连接", exact: true }),
+  ).toBeVisible();
+  await page.evaluate(() => window.scrollTo(0, 150));
+  const pageScroll = await page.evaluate(() => window.scrollY);
+  expect(pageScroll).toBeGreaterThan(0);
+  await sidebar.evaluate((element) => {
+    element.scrollTop = 0;
+  });
+  await page.mouse.move(100, 100);
+  await page.mouse.wheel(0, 350);
+  await expect
+    .poll(() => sidebar.evaluate((element) => element.scrollTop))
+    .toBeGreaterThan(0);
+  expect(await page.evaluate(() => window.scrollY)).toBe(pageScroll);
+
+  await sidebar.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+  });
+  await page.mouse.wheel(0, 500);
+  await page.waitForTimeout(200);
+  expect(await page.evaluate(() => window.scrollY)).toBe(pageScroll);
+  await sidebar.evaluate((element) => {
+    element.scrollTop = 0;
+  });
+  await page.mouse.wheel(0, -500);
+  await page.waitForTimeout(200);
+  expect(await page.evaluate(() => window.scrollY)).toBe(pageScroll);
+});
+
+test("sidebar wheel never scrolls the page when expanded or collapsed content fits", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 1200 });
+  await mockWorkspace(page);
+  await page.getByRole("button", { name: "设置", exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "测试连接", exact: true }),
+  ).toBeVisible();
+  const sidebar = page.getByRole("complementary", { name: "工作区导航" });
+  for (const collapsed of [false, true]) {
+    if (collapsed)
+      await page.getByRole("button", { name: "收起侧栏", exact: true }).click();
+    await expect
+      .poll(() =>
+        sidebar.evaluate(
+          (element) => element.scrollHeight - element.clientHeight,
+        ),
+      )
+      .toBe(0);
+    await page.evaluate(() => window.scrollTo(0, 150));
+    const pageScroll = await page.evaluate(() => window.scrollY);
+    expect(pageScroll).toBeGreaterThan(0);
+    await page.mouse.move(35, 200);
+    await page.mouse.wheel(0, 300);
+    await page.waitForTimeout(200);
+    expect(await page.evaluate(() => window.scrollY)).toBe(pageScroll);
+    await page.mouse.wheel(0, -300);
+    await page.waitForTimeout(200);
+    expect(await page.evaluate(() => window.scrollY)).toBe(pageScroll);
+  }
+});
+
 test("mobile sidebar shows labels despite desktop collapse and closes correctly", async ({
   page,
 }, testInfo) => {
@@ -259,7 +345,7 @@ test("login explains administrator password recovery", async ({ page }) => {
   await expect(page.getByRole("dialog")).toContainText("注册邮箱");
 });
 
-test("viewing and switching knowledge modes never starts a model job", async ({
+test("sidebar knowledge navigation has no duplicate mode switch and never starts a model job", async ({
   page,
 }) => {
   const mutations: string[] = [];
@@ -270,14 +356,23 @@ test("viewing and switching knowledge modes never starts a model job", async ({
   await mockWorkspace(page);
   await page.getByRole("button", { name: "知识脉络", exact: true }).click();
   await expect(page.getByText("还没有章节，可以手动新建")).toBeVisible();
-  await page
-    .locator(".ant-segmented")
-    .getByText("知识问答", { exact: true })
-    .click();
+  await expect(page.locator(".knowledge-heading .ant-segmented")).toHaveCount(
+    0,
+  );
+  await expect(page.getByRole("button", { name: "向知识库提问" })).toHaveCount(
+    0,
+  );
+  await page.getByRole("button", { name: "知识问答", exact: true }).click();
   await expect(
     page.getByRole("button", { name: "向知识库提问" }),
   ).toBeVisible();
-  await page.getByText("知识树", { exact: true }).click();
+  await expect(page.locator(".knowledge-heading .ant-segmented")).toHaveCount(
+    0,
+  );
+  await expect(
+    page.getByRole("button", { name: "首次生成主题树" }),
+  ).toHaveCount(0);
+  await page.getByRole("button", { name: "知识脉络", exact: true }).click();
   await expect(
     page.getByRole("button", { name: "首次生成主题树" }),
   ).toBeVisible();

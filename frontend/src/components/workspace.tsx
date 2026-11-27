@@ -319,7 +319,7 @@ export function Workspace() {
               key={`${activeKnowledgeBaseId}-${view}`}
               knowledgeBase={activeKnowledgeBase}
               knowledgeBases={knowledgeBases}
-              initialMode={view === "ask" ? "ask" : "tree"}
+              mode={view === "ask" ? "ask" : "tree"}
               onOpenContent={setSelectedContentId}
             />
           )}
