@@ -162,6 +162,14 @@ ORGANIZATION_TASK_BACKEND=background
 
 这一步对已有配置也需要检查：旧 `.env` 可能仍为 celery，未运行队列时会导致主题树、增量归类和综述任务入队失败。background 模式无需 Redis/Celery，但任务随 API 进程退出而中断，关闭后端前应等待任务结束。
 
+同时确认 backend/.env 的跨域允许列表与前端地址一致。本地模板允许以下两个地址：
+
+```dotenv
+CORS_ORIGINS=["http://localhost:3000","http://localhost:3001"]
+```
+
+Next.js 在 3000 被占用时可能自动改用 3001；端口属于 origin 的一部分，3001 不会自动继承 3000 的许可。若使用其他端口或 `127.0.0.1` 打开前端，需将地址栏中的准确 origin 加入此列表，并重启后端。
+
 若需要保存个人 API Key，且尚未设置主密钥，在 backend 目录执行一次：
 
 ```powershell
@@ -187,7 +195,7 @@ if (-not (Test-Path .env.local)) { Copy-Item .env.example .env.local }
 npm.cmd ci
 ```
 
-确认 frontend/.env.local 中 `NEXT_PUBLIC_API_URL=http://localhost:8000/api/v1`；已有依赖且锁文件未更新时，无需重复安装。
+确认 frontend/.env.local 中 `NEXT_PUBLIC_API_URL=http://127.0.0.1:8000/api/v1`；已有依赖且锁文件未更新时，无需重复安装。本地后端绑定 IPv4 的 127.0.0.1，因此 API 地址也明确使用该地址，避免 localhost 经 IPv6 命中 Docker/WSL 的另一套同端口服务。此修改仅用于本地开发；Compose 构建仍使用 `/api/v1`。
 
 #### 2. 日常启动：两个终端
 
@@ -198,7 +206,7 @@ cd D:\LIN_NOTE\backend
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-先不加 `--reload`，减少额外进程；需要自动重载时可自行增加。API 文档：http://localhost:8000/docs ，健康检查：http://localhost:8000/health 。
+先不加 `--reload`，减少额外进程；需要自动重载时可自行增加。API 文档：http://127.0.0.1:8000/docs ，健康检查：http://127.0.0.1:8000/health 。
 
 终端二启动前端：
 
@@ -211,6 +219,8 @@ npm.cmd run dev
 
 访问：http://localhost:3000
 
+若终端显示 3000 已被占用并改用 3001，访问 http://localhost:3001 ，并核对上面的 CORS 配置。
+
 不要同时运行 `dev`、生产 `build` 和浏览器测试。上述堆限制与单 worker 配置用于降低资源占用，不代表系统总内存限制。
 
 已有 `backend/start.ps1` 仍可用于自动安装依赖、创建缺失配置、迁移和启动，但需先检查 `.env`；脚本不会自动为旧 `.env` 切换任务模式或生成加密主密钥，并默认以 `--reload` 启动。需要较低进程占用时使用上方手动命令。
@@ -222,6 +232,12 @@ npm.cmd run dev
 **配置 `.env` 中的部署模型不等于已经为账号选择模型来源。** 未选择时，普通内容整理可能使用标注的本地降级，而主题树生成、综述和模板真实试生成会提示模型配置错误。修改 backend/.env 后需重启后端；修改前端 API 地址后需重启前端。
 
 未启动 ChromaDB 或部署 embedding 不可用时，检索使用标注的本地文本匹配，仍可提供知识作为问答上下文。生产持久队列与向量索引请使用完整服务配置。图片 OCR 另需本机安装 Tesseract；Docker 镜像已包含英文和简体中文语言包。
+
+#### 4. 前端提示“暂时连接不到服务”时
+
+先访问本地后端 http://127.0.0.1:8000/health ，应返回 `status: ok`；然后核对前端实际 origin 是否包含在 backend/.env 的 CORS_ORIGINS 中。健康检查能访问但浏览器请求失败，仍可能是跨域许可不匹配。
+
+若同时运行 Docker 与本地服务，localhost:8000 可能走 IPv6 到 Docker 后端，而 127.0.0.1:8000 才是本地 Python 后端。检查 frontend/.env.local 指向 `http://127.0.0.1:8000/api/v1`，修改配置后重启相应服务并刷新页面。不要仅凭另一个同端口服务的健康检查判断本地服务正常。
 
 ## 账号与私有部署密码恢复
 
