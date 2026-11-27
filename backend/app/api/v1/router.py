@@ -12,6 +12,7 @@ from app.api.v1 import (
     templates,
     wiki,
     organization,
+    exports,
 )
 
 api_router = APIRouter()
@@ -25,3 +26,4 @@ api_router.include_router(templates.router, prefix="/templates", tags=["总结�
 api_router.include_router(merge.router, prefix="/merge", tags=["内容合并"])
 api_router.include_router(wiki.router, prefix="/wiki", tags=["LLM Wiki"])
 api_router.include_router(organization.router, prefix="/organization", tags=["知识组织"])
+api_router.include_router(exports.router, prefix="/exports", tags=["数据导出"])

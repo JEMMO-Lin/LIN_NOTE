@@ -66,10 +66,12 @@ class AIService:
         llm_router: ILLMRouter,
         prompt_manager,
         cache=None,
+        strict=False,
     ):
         self.llm = llm_router
         self.prompts = prompt_manager
         self.cache = cache
+        self.strict = strict
 
     async def distill_content(self, text: str, source_type: str = "text") -> dict:
         """Turn parsed source material into the canonical knowledge text."""
@@ -168,6 +170,9 @@ class AIService:
                 return result
             return {"summary": str(result)}
         except Exception as exc:
+            if self.strict:
+                from app.core.exceptions import AppException
+                raise AppException("LLM_ERROR", "模型摘要生成失败，请检查配置后重试", 502) from None
             logger.warning("LLM 总结不可用，启用本地降级: %s", exc)
             return self._fallback_summary(text, fields)
 
@@ -327,7 +332,7 @@ class AIService:
         sentences = self._sentences(clean_content_locally(text))
         return [
             {
-                "title": sentence[:28].rstrip("，。；:：") or f"知识点 {index + 1}",
+                "title": f"材料要点 {index + 1}",
                 "content": sentence[:300],
                 "category": "自动提取",
                 "importance": 0.5,

@@ -17,13 +17,25 @@ import {
   FormOutlined,
   ReadOutlined,
   SwapOutlined,
+  DownloadOutlined,
+  MessageOutlined,
+  FileTextOutlined,
 } from "@ant-design/icons";
 import { Avatar, Button, Dropdown, Tooltip } from "antd";
 
 import type { KnowledgeBase, User } from "@/types";
 
 export type WorkspaceView =
-  "overview" | "search" | "knowledge" | "templates" | "wiki" | "settings";
+  | "libraries"
+  | "overview"
+  | "materials"
+  | "search"
+  | "knowledge"
+  | "ask"
+  | "templates"
+  | "wiki"
+  | "settings"
+  | "export";
 
 type Props = {
   collapsed: boolean;
@@ -44,16 +56,15 @@ type Props = {
 
 const colorClasses = ["sage", "sky", "peach", "lilac", "butter"];
 const navigation = [
-  { view: "overview", label: "我的空间", icon: <AppstoreOutlined /> },
+  { view: "libraries", label: "我的空间", icon: <AppstoreOutlined /> },
   {
     view: "search",
     label: "搜索知识",
     icon: <SearchOutlined />,
     shortcut: "Ctrl / ⌘ K",
   },
-  { view: "knowledge", label: "知识脉络", icon: <BranchesOutlined /> },
-  { view: "wiki", label: "知识 Wiki", icon: <ReadOutlined /> },
   { view: "templates", label: "总结模板", icon: <FormOutlined /> },
+  { view: "export", label: "数据导出", icon: <DownloadOutlined /> },
 ] satisfies Array<{
   view: WorkspaceView;
   label: string;
@@ -150,6 +161,41 @@ export function Sidebar({
               icon={item.icon}
               label={item.label}
               shortcut={item.shortcut}
+              onClick={() => changeView(item.view)}
+            />
+          ))}
+        </nav>
+        {!collapsed && (
+          <div className="sidebar-section-title">
+            当前库 ·{" "}
+            {knowledgeBases.find((kb) => kb.id === activeKnowledgeBaseId)
+              ?.name || "未选择"}
+          </div>
+        )}
+        <nav className="main-nav" aria-label="当前库功能">
+          {(
+            [
+              { view: "overview", label: "概览", icon: <AppstoreOutlined /> },
+              {
+                view: "materials",
+                label: "章节与材料",
+                icon: <FileTextOutlined />,
+              },
+              {
+                view: "knowledge",
+                label: "知识脉络",
+                icon: <BranchesOutlined />,
+              },
+              { view: "ask", label: "知识问答", icon: <MessageOutlined /> },
+              { view: "wiki", label: "知识 Wiki", icon: <ReadOutlined /> },
+            ] as const
+          ).map((item) => (
+            <SidebarNavItem
+              key={item.view}
+              collapsed={collapsed}
+              active={activeView === item.view}
+              icon={item.icon}
+              label={item.label}
               onClick={() => changeView(item.view)}
             />
           ))}

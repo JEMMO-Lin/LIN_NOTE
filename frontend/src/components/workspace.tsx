@@ -21,6 +21,7 @@ import { SettingsView } from "@/components/settings-view";
 import { Sidebar, type WorkspaceView } from "@/components/sidebar";
 import { TemplatesView } from "@/components/templates-view";
 import { WikiView } from "@/components/wiki-view";
+import { ExportView } from "@/components/export-view";
 import { ApiError, authApi, knowledgeBaseApi } from "@/services/api";
 import { useAppStore } from "@/stores/app-store";
 import type { KnowledgeBase, KnowledgeBaseStats } from "@/types";
@@ -281,7 +282,30 @@ export function Workspace() {
         </header>
 
         <div className="workspace-scroll">
-          {view === "overview" && (
+          {view === "libraries" && (
+            <section className="templates-view view-enter">
+              <h1>我的知识库</h1>
+              <p>全局空间 · 未分组知识库</p>
+              <Button onClick={openCreateKb}>新建知识库</Button>
+              <div className="template-grid">
+                {knowledgeBases.map((kb) => (
+                  <article key={kb.id} className="template-card">
+                    <h2>{kb.name}</h2>
+                    <p>{kb.description || "持续积累主题知识"}</p>
+                    <Button
+                      onClick={() => {
+                        setActiveKnowledgeBaseId(kb.id);
+                        setView("overview");
+                      }}
+                    >
+                      进入知识库
+                    </Button>
+                  </article>
+                ))}
+              </div>
+            </section>
+          )}
+          {(view === "overview" || view === "materials") && (
             <OverviewView
               key={activeKnowledgeBaseId}
               knowledgeBase={activeKnowledgeBase}
@@ -301,14 +325,18 @@ export function Workspace() {
               onOpenContent={setSelectedContentId}
             />
           )}
-          {view === "knowledge" && (
+          {(view === "knowledge" || view === "ask") && (
             <KnowledgeView
-              key={activeKnowledgeBaseId}
+              key={`${activeKnowledgeBaseId}-${view}`}
               knowledgeBase={activeKnowledgeBase}
+              initialMode={view === "ask" ? "ask" : "tree"}
               onOpenContent={setSelectedContentId}
             />
           )}
-          {view === "templates" && <TemplatesView />}
+          {view === "templates" && (
+            <TemplatesView knowledgeBases={knowledgeBases} />
+          )}
+          {view === "export" && <ExportView knowledgeBases={knowledgeBases} />}
           {view === "wiki" && (
             <WikiView
               key={activeKnowledgeBaseId}

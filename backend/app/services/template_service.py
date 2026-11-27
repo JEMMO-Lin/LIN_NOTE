@@ -11,6 +11,21 @@ class TemplateService:
     def __init__(self, db: AsyncSession):
         self.db = db
 
+    async def preview(self, user_id, payload, ai):
+        from app.models.content_item import ContentItem
+        from app.services.knowledge_base_service import KnowledgeBaseService
+        from app.core.exceptions import ValidationError
+        item = await self.db.get(ContentItem, payload.content_id)
+        if item is None:
+            raise NotFoundError("材料不存在")
+        await KnowledgeBaseService(self.db).get_kb(user_id, str(item.kb_id))
+        if item.merge_status != "active" or not (item.distilled_text or "").strip():
+            raise ValidationError("请选择已完成提纯的有效材料")
+        result = await ai.summarize(item.distilled_text, payload.default_style, [field.model_dump() for field in payload.fields])
+        if not isinstance(result, dict) or any(field.required and not result.get(field.name) for field in payload.fields):
+            raise ValidationError("模型未返回必填字段，请调整模板或重试")
+        return {"result": result, "content_title": item.title, "saved_to_material": False, "configuration_source": "deployment"}
+
     async def resolve_processing_options(
         self, user_id: str, template_id: str | None = None, style: str | None = None
     ) -> tuple[str, list[dict] | None]:

@@ -3623,3 +3623,37 @@ a {
     transition-duration: 0.01ms !important;
   }
 }
+.template-editor-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+  gap: 24px;
+}
+.template-editor-layout .field-row {
+  display: flex;
+  flex-wrap: wrap;
+}
+.template-editor-layout .field-row .ant-form-item {
+  flex: 1 1 120px;
+  min-width: 0;
+}
+.template-preview {
+  padding: 16px;
+  background: #f5f7f5;
+  border-radius: 12px;
+}
+.template-preview > .ant-select {
+  width: 100%;
+  margin: 12px 0;
+}
+.export-options {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  max-width: 650px;
+  margin-top: 24px;
+}
+@media (max-width: 820px) {
+  .template-editor-layout {
+    grid-template-columns: 1fr;
+  }
+}

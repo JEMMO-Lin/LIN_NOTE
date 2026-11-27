@@ -64,6 +64,7 @@ async function mockWorkspace(page: Page, collapsed = false) {
     if (path.endsWith("/tree") && path.startsWith("/organization/"))
       data = { version: 0, nodes: [], placements: [] };
     else if (path.startsWith("/organization/")) data = [];
+    else if (path === "/templates") data = [];
     else if (path === "/kb") data = [kb];
     else if (path === "/auth/me") {
       if (method === "PATCH")
@@ -266,7 +267,10 @@ test("viewing and switching knowledge modes never starts a model job", async ({
   await mockWorkspace(page);
   await page.getByRole("button", { name: "知识脉络", exact: true }).click();
   await expect(page.getByText("还没有章节，可以手动新建")).toBeVisible();
-  await page.getByText("知识问答", { exact: true }).click();
+  await page
+    .locator(".ant-segmented")
+    .getByText("知识问答", { exact: true })
+    .click();
   await expect(
     page.getByRole("button", { name: "向知识库提问" }),
   ).toBeVisible();
@@ -317,4 +321,101 @@ test("password confirmation prevents mistakes and successful change signs out", 
     new_password: "new-secret123",
   });
   await expect(page).toHaveURL(/\/login$/);
+});
+
+test("template preview reacts to field edits and only calls models explicitly", async ({
+  page,
+}, testInfo) => {
+  await mockWorkspace(page);
+  let modelCalls = 0;
+  await page.route("**/api/v1/templates/preview", async (route) => {
+    modelCalls += 1;
+    await route.fulfill({
+      json: {
+        code: "OK",
+        data: {
+          result: { summary: "实际生成摘要", points: "保留证据" },
+          content_title: "知识内容 00",
+        },
+      },
+    });
+  });
+  await page.getByRole("button", { name: "总结模板", exact: true }).click();
+  await page.getByRole("button", { name: "新建模板", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.locator("#name").fill("学习模板");
+  await dialog.locator("#fields_0_label").fill("今日所得");
+  await expect(dialog.locator(".template-preview")).toContainText("今日所得");
+  await dialog.getByRole("button", { name: "下移字段 1" }).click();
+  expect(modelCalls).toBe(0);
+  await dialog.getByRole("combobox", { name: "试用材料", exact: true }).click();
+  await page.getByTitle("知识内容 00", { exact: true }).click();
+  await dialog.getByRole("button", { name: "使用真实材料试生成" }).click();
+  await expect(dialog.getByText("实际生成摘要", { exact: true })).toBeVisible();
+  expect(modelCalls).toBe(1);
+  await dialog.locator("#fields_0_label").fill("调整后的字段");
+  await expect(
+    dialog.getByText("模板已修改，实际预览已过期，请重新生成"),
+  ).toBeVisible();
+  await page.screenshot({
+    path: testInfo.outputPath("template-preview.png"),
+    fullPage: true,
+  });
+});
+
+test("export selects owned libraries and downloads only on request", async ({
+  page,
+}) => {
+  await mockWorkspace(page);
+  let payload: unknown;
+  await page.route("**/api/v1/exports", async (route) => {
+    payload = route.request().postDataJSON();
+    await route.fulfill({
+      contentType: "application/zip",
+      headers: {
+        "Content-Disposition": 'attachment; filename="knowflow-export.zip"',
+      },
+      body: Buffer.from("PK-test-export"),
+    });
+  });
+  await page.getByRole("button", { name: "数据导出", exact: true }).click();
+  const downloadButton = page.getByRole("button", { name: "下载所选知识库" });
+  await expect(downloadButton).toBeDisabled();
+  await page.getByRole("combobox", { name: "选择导出知识库" }).click();
+  await page.getByTitle(kb.name, { exact: true }).click();
+  await page.keyboard.press("Escape");
+  const download = page.waitForEvent("download");
+  await downloadButton.click();
+  expect((await download).suggestedFilename()).toBe("knowflow-export.zip");
+  expect(payload).toEqual({
+    kb_ids: [kb.id],
+    format: "json",
+    include_original: false,
+    include_history: false,
+  });
+});
+
+test("mobile template editor stacks its preview without horizontal overflow", async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await mockWorkspace(page);
+  await page.getByRole("button", { name: "打开侧栏" }).click();
+  await page.getByRole("button", { name: "总结模板", exact: true }).click();
+  await page.getByRole("button", { name: "新建模板", exact: true }).click();
+  const layout = page.locator(".template-editor-layout");
+  const form = await layout.locator("form").boundingBox();
+  const preview = await layout.locator(".template-preview").boundingBox();
+  expect(form).toBeTruthy();
+  expect(preview).toBeTruthy();
+  expect(preview!.y).toBeGreaterThan(form!.y + form!.height - 1);
+  expect(
+    await page
+      .getByRole("dialog")
+      .evaluate((element) => element.scrollWidth <= element.clientWidth + 1),
+  ).toBe(true);
+  await page.screenshot({
+    path: testInfo.outputPath("mobile-template.png"),
+    fullPage: true,
+  });
 });

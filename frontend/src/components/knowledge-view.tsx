@@ -29,11 +29,16 @@ import type { AskResponse, KnowledgeBase } from "@/types";
 type Props = {
   knowledgeBase: KnowledgeBase | null;
   onOpenContent: (id: string) => void;
+  initialMode?: "tree" | "ask";
 };
 
-export function KnowledgeView({ knowledgeBase, onOpenContent }: Props) {
+export function KnowledgeView({
+  knowledgeBase,
+  onOpenContent,
+  initialMode = "tree",
+}: Props) {
   const { message } = App.useApp();
-  const [mode, setMode] = useState<"tree" | "ask">("tree");
+  const [mode, setMode] = useState<"tree" | "ask">(initialMode);
   const [question, setQuestion] = useState("");
   const [answer, setAnswer] = useState<AskResponse | null>(null);
   const [asking, setAsking] = useState(false);

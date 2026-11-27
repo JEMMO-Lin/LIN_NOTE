@@ -1,4 +1,6 @@
 "use client";
+
+import { SummaryRenderer } from "@/components/summary-renderer";
 import { TopicPicker } from "@/components/topic-picker";
 
 import { useEffect, useRef, useState } from "react";
@@ -650,7 +652,12 @@ export function ContentDetailDrawer({
                     <StarOutlined /> AI 摘要
                   </div>
                   {item.summary ? (
-                    <Typography.Paragraph>{item.summary}</Typography.Paragraph>
+                    <SummaryRenderer
+                      result={{ summary: item.summary }}
+                      fields={[
+                        { name: "summary", label: "内容摘要", required: true },
+                      ]}
+                    />
                   ) : item.status === "failed" ||
                     item.status === "cancelled" ? (
                     <Empty

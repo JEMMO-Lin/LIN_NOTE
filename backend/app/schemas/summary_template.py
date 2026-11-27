@@ -12,6 +12,13 @@ class TemplateField(BaseModel):
     required: bool = True
     max_length: Optional[int] = Field(None, ge=20, le=5000)
 
+    @field_validator("label")
+    @classmethod
+    def nonblank(cls, value):
+        if not value.strip():
+            raise ValueError("字段显示名称不能为空")
+        return value.strip()
+
 
 class SummaryTemplateCreate(BaseModel):
     name: str = Field(min_length=1, max_length=100)
@@ -19,6 +26,13 @@ class SummaryTemplateCreate(BaseModel):
     fields: list[TemplateField] = Field(min_length=1, max_length=12)
     default_style: str = Field("medium", pattern="^(brief|medium|detailed)$")
     is_default: bool = False
+
+    @field_validator("name")
+    @classmethod
+    def nonblank(cls, value):
+        if not value.strip():
+            raise ValueError("模板名称不能为空")
+        return value.strip()
 
     @field_validator("fields")
     @classmethod
@@ -35,6 +49,11 @@ class SummaryTemplateUpdate(BaseModel):
     fields: Optional[list[TemplateField]] = Field(None, min_length=1, max_length=12)
     default_style: Optional[str] = Field(None, pattern="^(brief|medium|detailed)$")
     is_default: Optional[bool] = None
+
+    @field_validator("name")
+    @classmethod
+    def nonblank(cls, value):
+        return SummaryTemplateCreate.nonblank(value) if value is not None else value
 
     @field_validator("fields")
     @classmethod
@@ -58,3 +77,7 @@ class SummaryTemplateOut(BaseModel):
         return str(value)
 
     model_config = {"from_attributes": True}
+
+
+class TemplatePreviewRequest(SummaryTemplateCreate):
+    content_id: str

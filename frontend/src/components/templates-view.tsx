@@ -24,9 +24,14 @@ import {
 } from "antd";
 
 import { ApiError, templateApi } from "@/services/api";
-import type { SummaryTemplate } from "@/types";
+import type { KnowledgeBase, SummaryTemplate } from "@/types";
+import { TemplatePreview } from "@/components/template-preview";
 
-export function TemplatesView() {
+export function TemplatesView({
+  knowledgeBases = [],
+}: {
+  knowledgeBases?: KnowledgeBase[];
+}) {
   const { message } = App.useApp();
   const [items, setItems] = useState<SummaryTemplate[]>([]);
   const [loaded, setLoaded] = useState(false);
@@ -132,6 +137,7 @@ export function TemplatesView() {
           </Typography.Paragraph>
         </div>
         <Button
+          aria-label="新建模板"
           type="primary"
           icon={<PlusOutlined />}
           onClick={() => openEditor()}
@@ -210,99 +216,127 @@ export function TemplatesView() {
         cancelText="取消"
         onCancel={() => setOpen(false)}
         onOk={save}
-        width={680}
+        width={1100}
         destroyOnHidden
         forceRender
       >
-        <Form form={form} layout="vertical" requiredMark={false}>
-          <div className="template-form-grid">
-            <Form.Item
-              name="name"
-              label="模板名称"
-              rules={[{ required: true }]}
-            >
-              <Input placeholder="例如：技术学习模板" />
+        <div className="template-editor-layout">
+          <Form form={form} layout="vertical" requiredMark={false}>
+            <div className="template-form-grid">
+              <Form.Item
+                name="name"
+                label="模板名称"
+                rules={[{ required: true }]}
+              >
+                <Input placeholder="例如：技术学习模板" />
+              </Form.Item>
+              <Form.Item name="default_style" label="默认详略">
+                <Select
+                  options={[
+                    { value: "brief", label: "简明" },
+                    { value: "medium", label: "中等" },
+                    { value: "detailed", label: "详细" },
+                  ]}
+                />
+              </Form.Item>
+            </div>
+            <Form.Item name="description" label="使用说明">
+              <Input.TextArea placeholder="这个模板适合整理什么内容？" />
             </Form.Item>
-            <Form.Item name="default_style" label="默认详略">
-              <Select
-                options={[
-                  { value: "brief", label: "简明" },
-                  { value: "medium", label: "中等" },
-                  { value: "detailed", label: "详细" },
-                ]}
-              />
-            </Form.Item>
-          </div>
-          <Form.Item name="description" label="使用说明">
-            <Input.TextArea placeholder="这个模板适合整理什么内容？" />
-          </Form.Item>
-          <Form.List name="fields">
-            {(fields, { add, remove: removeField }) => (
-              <div className="field-builder">
-                <div className="field-builder-heading">
-                  <strong>提取字段</strong>
-                  <Button
-                    type="dashed"
-                    size="small"
-                    icon={<PlusOutlined />}
-                    onClick={() => add({ required: true })}
-                  >
-                    添加字段
-                  </Button>
+            <Form.List name="fields">
+              {(fields, { add, move, remove: removeField }) => (
+                <div className="field-builder">
+                  <div className="field-builder-heading">
+                    <strong>提取字段</strong>
+                    <Button
+                      type="dashed"
+                      size="small"
+                      icon={<PlusOutlined />}
+                      onClick={() => add({ required: true })}
+                    >
+                      添加字段
+                    </Button>
+                  </div>
+                  {fields.map((field) => {
+                    const { key, ...fieldProps } = field;
+                    return (
+                      <div className="field-row" key={key}>
+                        <Form.Item
+                          {...fieldProps}
+                          name={[fieldProps.name, "label"]}
+                          rules={[{ required: true, message: "填写显示名称" }]}
+                        >
+                          <Input placeholder="显示名称" />
+                        </Form.Item>
+                        <Form.Item
+                          {...fieldProps}
+                          name={[fieldProps.name, "name"]}
+                          rules={[
+                            { required: true, message: "填写字段名" },
+                            {
+                              pattern: /^[a-zA-Z][a-zA-Z0-9_]*$/,
+                              message: "使用英文和下划线",
+                            },
+                          ]}
+                        >
+                          <Input placeholder="field_name" />
+                        </Form.Item>
+                        <Form.Item
+                          {...fieldProps}
+                          name={[fieldProps.name, "max_length"]}
+                        >
+                          <InputNumber placeholder="字数" min={20} max={5000} />
+                        </Form.Item>
+                        <Form.Item
+                          {...fieldProps}
+                          name={[fieldProps.name, "required"]}
+                          valuePropName="checked"
+                        >
+                          <Checkbox>必填</Checkbox>
+                        </Form.Item>
+                        <Button
+                          aria-label={`上移字段 ${fieldProps.name + 1}`}
+                          disabled={fieldProps.name === 0}
+                          onClick={() =>
+                            move(fieldProps.name, fieldProps.name - 1)
+                          }
+                        >
+                          ↑
+                        </Button>
+                        <Button
+                          aria-label={`下移字段 ${fieldProps.name + 1}`}
+                          disabled={fieldProps.name === fields.length - 1}
+                          onClick={() =>
+                            move(fieldProps.name, fieldProps.name + 1)
+                          }
+                        >
+                          ↓
+                        </Button>
+                        <Button
+                          aria-label={`删除字段 ${fieldProps.name + 1}`}
+                          danger
+                          type="text"
+                          icon={<DeleteOutlined />}
+                          onClick={() => removeField(fieldProps.name)}
+                        />
+                      </div>
+                    );
+                  })}
                 </div>
-                {fields.map((field) => {
-                  const { key, ...fieldProps } = field;
-                  return (
-                    <div className="field-row" key={key}>
-                      <Form.Item
-                        {...fieldProps}
-                        name={[fieldProps.name, "label"]}
-                        rules={[{ required: true, message: "填写显示名称" }]}
-                      >
-                        <Input placeholder="显示名称" />
-                      </Form.Item>
-                      <Form.Item
-                        {...fieldProps}
-                        name={[fieldProps.name, "name"]}
-                        rules={[
-                          { required: true, message: "填写字段名" },
-                          {
-                            pattern: /^[a-zA-Z][a-zA-Z0-9_]*$/,
-                            message: "使用英文和下划线",
-                          },
-                        ]}
-                      >
-                        <Input placeholder="field_name" />
-                      </Form.Item>
-                      <Form.Item
-                        {...fieldProps}
-                        name={[fieldProps.name, "max_length"]}
-                      >
-                        <InputNumber placeholder="字数" min={20} max={5000} />
-                      </Form.Item>
-                      <Form.Item
-                        {...fieldProps}
-                        name={[fieldProps.name, "required"]}
-                        valuePropName="checked"
-                      >
-                        <Checkbox>必填</Checkbox>
-                      </Form.Item>
-                      <Button
-                        danger
-                        type="text"
-                        icon={<DeleteOutlined />}
-                        onClick={() => removeField(fieldProps.name)}
-                      />
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </Form.List>
-          <Form.Item name="is_default" valuePropName="checked">
-            <Checkbox>设为默认模板</Checkbox>
-          </Form.Item>
-        </Form>
+              )}
+            </Form.List>
+            <Form.Item name="is_default" valuePropName="checked">
+              <Checkbox>设为默认模板</Checkbox>
+            </Form.Item>
+          </Form>
+          {open && (
+            <TemplatePreview
+              key={editing?.id || "new"}
+              form={form}
+              knowledgeBases={knowledgeBases}
+            />
+          )}
+        </div>
       </Modal>
     </div>
   );

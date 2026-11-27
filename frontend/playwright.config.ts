@@ -2,8 +2,8 @@ import { defineConfig, devices } from "@playwright/test";
 
 export default defineConfig({
   testDir: "./tests",
-  fullyParallel: true,
-  workers: 2,
+  fullyParallel: false,
+  workers: 1,
   use: {
     baseURL: "http://127.0.0.1:3100",
     trace: "retain-on-failure",
@@ -17,7 +17,11 @@ export default defineConfig({
       "node node_modules/next/dist/bin/next dev --hostname 127.0.0.1 --port 3100",
     url: "http://127.0.0.1:3100/login",
     reuseExistingServer: !process.env.CI,
-    env: { NEXT_PUBLIC_API_URL: "http://127.0.0.1:8000/api/v1" },
+    env: {
+      NEXT_PUBLIC_API_URL: "http://127.0.0.1:8000/api/v1",
+      NODE_OPTIONS: "--max-old-space-size=2048",
+      RAYON_NUM_THREADS: "1",
+    },
     timeout: 120000,
   },
 });

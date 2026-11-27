@@ -328,6 +328,15 @@ export const wikiApi = {
 };
 
 export const templateApi = {
+  preview: (payload: {
+    name: string;
+    fields: TemplateField[];
+    default_style: string;
+    content_id: string;
+  }) =>
+    request<
+      ApiResponse<{ result: Record<string, unknown>; content_title: string }>
+    >("/templates/preview", { method: "POST", body: JSON.stringify(payload) }),
   list: () => request<PaginatedResponse<SummaryTemplate>>("/templates"),
   create: (payload: {
     name: string;
@@ -584,3 +593,32 @@ export async function downloadAuthenticatedFile(
   anchor.click();
   URL.revokeObjectURL(objectUrl);
 }
+
+export const exportApi = {
+  download: async (payload: {
+    kb_ids: string[];
+    format: string;
+    include_original: boolean;
+    include_history: boolean;
+  }) => {
+    const response = await fetch(`${API_BASE}/exports`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${getToken()}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(payload),
+    });
+    if (!response.ok) {
+      if (response.status === 401) useAppStore.getState().signOut();
+      const body = await response.json().catch(() => null);
+      throw new ApiError(body?.message || "导出失败", response.status);
+    }
+    const url = URL.createObjectURL(await response.blob());
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = "knowflow-export.zip";
+    anchor.click();
+    URL.revokeObjectURL(url);
+  },
+};
