@@ -85,7 +85,7 @@ prometheus.yml               # 后端指标采集
 
 ## 启动方式
 
-项目支持两种启动方式。日常联调推荐使用 Docker Compose；只修改后端或前端代码时，也可以分别启动本地服务。
+项目支持两种启动方式。本机日常使用及内存有限时，推荐下方“方式二”：沿用 SQLite，分别启动前后端，以 background 模式执行组织任务，无需启动整套 Docker 服务。需要 PostgreSQL、持久任务队列和向量服务时使用 Docker Compose。两种方式的数据存储彼此独立，启动方式切换不会自动搬迁已有数据。
 
 ### 方式一：Docker Compose（推荐）
 
@@ -94,8 +94,9 @@ prometheus.yml               # 后端指标采集
 ```powershell
 cd D:\LIN_NOTE
 docker desktop status
-Copy-Item .env.example .env
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 # 编辑根目录 .env；本机访问时将 CORS_ORIGINS 设为 ["http://localhost"]
+# 保留 ORGANIZATION_TASK_BACKEND=celery，使用个人 Key 时填写固定 USER_MODEL_MASTER_KEY
 docker compose up -d --build
 ```
 
@@ -134,50 +135,91 @@ docker compose down
 
 ### 方式二：本地开发启动
 
-#### 1. 后端
+#### 1. 首次安装或更新后的准备
 
-Windows 可直接运行：
+先在运行前后端的终端按 `Ctrl+C` 停止服务。下面命令按默认 SQLite 文件 `backend/knowflow.db` 备份；如果已有 `.env` 配置了其他数据库，请沿用其连接并按“数据迁移与回退”中的方法备份，不要切换数据库或覆盖原有配置。
 
 ```powershell
-cd backend
-.\start.ps1
+cd D:\LIN_NOTE\backend
+
+if (Test-Path .\knowflow.db) {
+    $backupStamp = Get-Date -Format "yyyyMMdd-HHmmss"
+    Copy-Item .\knowflow.db ".\knowflow.db.pre-upgrade-$backupStamp.bak"
+}
+
+if (-not (Test-Path .\.venv\Scripts\python.exe)) { python -m venv .venv }
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 ```
 
-脚本会检查并重建失效的虚拟环境、安装依赖、生成 `.env`、执行迁移并启动 API。
+编辑 **backend/.env**，确认本地模式使用：
 
-手动启动：
-
-```powershell
-cd backend
-Copy-Item .env.example .env
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-alembic -c alembic.ini upgrade head
-uvicorn app.main:app --reload
+```dotenv
+ORGANIZATION_TASK_BACKEND=background
 ```
 
-- API：http://localhost:8000
-- API 文档：http://localhost:8000/docs
-- 健康检查：http://localhost:8000/health
-- Prometheus 指标：http://localhost:8000/metrics
+这一步对已有配置也需要检查：旧 `.env` 可能仍为 celery，未运行队列时会导致主题树、增量归类和综述任务入队失败。background 模式无需 Redis/Celery，但任务随 API 进程退出而中断，关闭后端前应等待任务结束。
 
-未配置 LLM 或 ChromaDB 时，内容提纯、摘要、知识点、合并和语义搜索会使用本地降级逻辑，基础流程仍可运行。LLM 提纯的语义筛选能力强于本地规则，正式使用时建议配置可用模型。
-
-图片 OCR 需要系统安装 Tesseract；Docker 镜像已包含英文和简体中文语言包。
-
-#### 2. 前端
+若需要保存个人 API Key，且尚未设置主密钥，在 backend 目录执行一次：
 
 ```powershell
-cd frontend
-Copy-Item .env.example .env.local
-npm install
-npm run dev
+.\.venv\Scripts\python.exe -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+```
+
+将输出填写到 backend/.env 的 `USER_MODEL_MASTER_KEY=` 后并妥善保存。**以后启动保留同一个值，不要每次重新生成**；未配置时个人密钥保存被禁用，使用部署默认聊天模型则不要求保存个人密钥。
+
+每次更新代码和依赖后，启动 API 前执行迁移：
+
+```powershell
+.\.venv\Scripts\python.exe -m alembic upgrade head
+.\.venv\Scripts\python.exe -m alembic current
+```
+
+三批更新完成后的迁移版本应为 `885f8642c463`。迁移成功后再启动服务。
+
+前端首次安装或依赖锁文件更新后，在另一个终端执行：
+
+```powershell
+cd D:\LIN_NOTE\frontend
+if (-not (Test-Path .env.local)) { Copy-Item .env.example .env.local }
+npm.cmd ci
+```
+
+确认 frontend/.env.local 中 `NEXT_PUBLIC_API_URL=http://localhost:8000/api/v1`；已有依赖且锁文件未更新时，无需重复安装。
+
+#### 2. 日常启动：两个终端
+
+终端一启动后端：
+
+```powershell
+cd D:\LIN_NOTE\backend
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+先不加 `--reload`，减少额外进程；需要自动重载时可自行增加。API 文档：http://localhost:8000/docs ，健康检查：http://localhost:8000/health 。
+
+终端二启动前端：
+
+```powershell
+cd D:\LIN_NOTE\frontend
+$env:NODE_OPTIONS="--max-old-space-size=1024"
+$env:RAYON_NUM_THREADS="1"
+npm.cmd run dev
 ```
 
 访问：http://localhost:3000
 
-`NEXT_PUBLIC_API_URL` 默认是 `http://localhost:8000/api/v1`。
+不要同时运行 `dev`、生产 `build` 和浏览器测试。上述堆限制与单 worker 配置用于降低资源占用，不代表系统总内存限制。
+
+已有 `backend/start.ps1` 仍可用于自动安装依赖、创建缺失配置、迁移和启动，但需先检查 `.env`；脚本不会自动为旧 `.env` 切换任务模式或生成加密主密钥，并默认以 `--reload` 启动。需要较低进程占用时使用上方手动命令。
+
+#### 3. 登录后选择模型来源
+
+进入 **设置 → 个人模型配置**，新增个人配置、填写模型及密钥并设为默认；或者明确选择“部署默认模型”，使用 backend/.env 中配置的聊天服务。建议先测试连接。
+
+**配置 `.env` 中的部署模型不等于已经为账号选择模型来源。** 未选择时，普通内容整理可能使用标注的本地降级，而主题树生成、综述和模板真实试生成会提示模型配置错误。修改 backend/.env 后需重启后端；修改前端 API 地址后需重启前端。
+
+未启动 ChromaDB 或部署 embedding 不可用时，检索使用标注的本地文本匹配，仍可提供知识作为问答上下文。生产持久队列与向量索引请使用完整服务配置。图片 OCR 另需本机安装 Tesseract；Docker 镜像已包含英文和简体中文语言包。
 
 ## 账号与私有部署密码恢复
 
