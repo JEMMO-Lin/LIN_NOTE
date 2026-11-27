@@ -12,7 +12,7 @@ from sqlalchemy import update
 
 from app.core.database import async_session_factory
 from app.infrastructure.llm.prompt_manager import get_prompt_manager
-from app.infrastructure.llm.router import get_llm_router
+from app.services.user_model_service import get_content_llm_router
 from app.infrastructure.parsers.factory import get_parser_factory
 from app.models.content_item import ContentItem
 from app.services.ai_service import AIService
@@ -98,7 +98,7 @@ async def process_content_with_ai(
         _active_processing_tasks[content_id] = (job_id, current_task)
     try:
         async with async_session_factory() as db:
-            llm_router = get_llm_router()
+            llm_router = await get_content_llm_router(db, content_id)
             ai_service = AIService(
                 llm_router=llm_router,
                 prompt_manager=get_prompt_manager(),
@@ -152,7 +152,7 @@ async def process_content_with_ai_quiet(content_id: str) -> Optional[str]:
     """后台任务：静默处理（失败不抛出异常，返回错误信息）"""
     async with async_session_factory() as db:
         try:
-            llm_router = get_llm_router()
+            llm_router = await get_content_llm_router(db, content_id)
             ai_service = AIService(
                 llm_router=llm_router,
                 prompt_manager=get_prompt_manager(),

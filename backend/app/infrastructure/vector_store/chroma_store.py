@@ -45,6 +45,7 @@ class ChromaVectorStore:
             logger.warning("chromadb 未安装，向量检索功能不可用")
         except Exception as e:
             self._available = False
+            self._client = None
             logger.warning("ChromaDB 连接失败，向量检索降级: %s", e)
         return self._client
 
@@ -106,6 +107,13 @@ class ChromaVectorStore:
         if collection is None:
             return
         await collection.delete(where=where)
+
+    async def clear_knowledge_index(self, collection_name: str) -> None:
+        """Only for an explicitly requested full rebuild, including orphan cleanup."""
+        collection = await self._get_collection(collection_name)
+        if collection is None:
+            raise RuntimeError("向量服务不可用，无法执行索引重建")
+        await collection.delete(where={"kb_id": {"$ne": ""}})
 
     @staticmethod
     def _format_result(result: dict) -> list[dict]:

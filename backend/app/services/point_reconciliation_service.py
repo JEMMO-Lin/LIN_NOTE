@@ -48,11 +48,12 @@ class PointReconciliationService:
 
     async def touch(self, kb_id):
         kb = await self.db.get(KnowledgeBase, kb_id)
-        await self.db.execute(update(KnowledgeBase).where(KnowledgeBase.id == kb_id).values(
+        affected = {str(kb_id)} | {str(value) for value in await self.db.scalars(select(TopicNode.kb_id).join(TopicPointLink, TopicPointLink.topic_id == TopicNode.id).join(KnowledgePoint, TopicPointLink.point_id == KnowledgePoint.id).where(KnowledgePoint.kb_id == kb_id))}
+        await self.db.execute(update(KnowledgeBase).where(KnowledgeBase.id.in_(affected)).values(
             tree_version=KnowledgeBase.tree_version + 1,
         ))
         await self.db.execute(update(TopicSummary).where(TopicSummary.topic_id.in_(
-            select(TopicNode.id).where(TopicNode.kb_id == kb_id),
+            select(TopicNode.id).where(TopicNode.kb_id.in_(affected)),
         )).values(dirty=True))
         # Preserve question history but never serve answers from stale knowledge.
         await self.db.execute(update(WikiEntry).where(

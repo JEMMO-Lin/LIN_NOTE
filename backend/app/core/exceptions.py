@@ -7,6 +7,7 @@ from typing import Any, Optional
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
+from fastapi.exceptions import RequestValidationError
 
 
 class AppException(Exception):
@@ -50,6 +51,12 @@ def _error_body(code: str, message: str, detail: Optional[Any] = None) -> dict:
 def register_exception_handlers(app: FastAPI) -> None:
     """注册全局异常处理器"""
 
+    @app.exception_handler(RequestValidationError)
+    async def request_validation_handler(_: Request, exc: RequestValidationError) -> JSONResponse:
+        return JSONResponse(status_code=422, content=_error_body("VALIDATION_ERROR", "请求字段校验失败", [
+            {"loc": list(error["loc"]), "msg": error["msg"], "type": error["type"]} for error in exc.errors()
+        ]))
+
     @app.exception_handler(AppException)
     async def app_exception_handler(_: Request, exc: AppException) -> JSONResponse:
         return JSONResponse(
@@ -61,5 +68,5 @@ def register_exception_handlers(app: FastAPI) -> None:
     async def unhandled_exception_handler(_: Request, exc: Exception) -> JSONResponse:
         return JSONResponse(
             status_code=500,
-            content=_error_body("INTERNAL_ERROR", "服务器内部错误", str(exc)),
+            content=_error_body("INTERNAL_ERROR", "服务器内部错误"),
         )

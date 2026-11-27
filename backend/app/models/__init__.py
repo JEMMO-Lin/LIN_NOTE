@@ -2,6 +2,8 @@
 
 from app.models.base import Base, GUID, JSONB, StringArray
 from app.models.user import User
+from app.models.user_model_config import UserModelConfig
+from app.models.folder import Folder
 from app.models.knowledge_base import KnowledgeBase
 from app.models.content_item import ContentItem
 from app.models.knowledge_point import KnowledgePoint

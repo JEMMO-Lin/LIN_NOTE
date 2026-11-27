@@ -19,9 +19,9 @@ router = APIRouter()
 @router.post("/preview", response_model=DataResponse)
 async def preview_template(payload: TemplatePreviewRequest, user_id: str = Depends(get_current_user_id), db: AsyncSession = Depends(get_db)):
     from app.services.ai_service import AIService
-    from app.infrastructure.llm.router import get_llm_router
+    from app.services.user_model_service import get_user_llm_router
     from app.infrastructure.llm.prompt_manager import get_prompt_manager
-    ai = AIService(get_llm_router(), get_prompt_manager(), strict=True)
+    ai = AIService(await get_user_llm_router(db, user_id), get_prompt_manager(), strict=True)
     return DataResponse(data=await TemplateService(db).preview(user_id, payload, ai))
 
 

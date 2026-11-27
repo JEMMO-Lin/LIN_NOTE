@@ -32,9 +32,14 @@ import {
   type TopicTree,
 } from "@/services/api";
 import { TagManager } from "@/components/tag-manager";
-import type { KnowledgePoint } from "@/types";
+import type { KnowledgePoint, KnowledgeBase } from "@/types";
+import { CrossLibraryLinker } from "@/components/cross-library-linker";
 
-type Props = { kbId: string; onOpenContent: (id: string) => void };
+type Props = {
+  kbId: string;
+  onOpenContent: (id: string) => void;
+  knowledgeBases?: KnowledgeBase[];
+};
 type Editor = {
   name: string;
   description: string;
@@ -56,7 +61,11 @@ function treeData(
     }));
 }
 
-export function TopicTreePanel({ kbId, onOpenContent }: Props) {
+export function TopicTreePanel({
+  kbId,
+  onOpenContent,
+  knowledgeBases = [],
+}: Props) {
   const { message, modal } = App.useApp();
   const [tree, setTree] = useState<TopicTree | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
@@ -320,6 +329,11 @@ export function TopicTreePanel({ kbId, onOpenContent }: Props) {
   return (
     <section>
       <div className="topic-toolbar">
+        <CrossLibraryLinker
+          kbId={kbId}
+          knowledgeBases={knowledgeBases}
+          onChanged={refresh}
+        />
         <Button
           loading={starting}
           disabled={
@@ -480,6 +494,11 @@ export function TopicTreePanel({ kbId, onOpenContent }: Props) {
                           <Typography.Text strong>
                             {point.title}
                           </Typography.Text>
+                          <Tag>
+                            来源库：
+                            {knowledgeBases.find((kb) => kb.id === point.kb_id)
+                              ?.name || point.kb_id}
+                          </Tag>
                           <Typography.Paragraph>
                             {point.content}
                           </Typography.Paragraph>
@@ -636,7 +655,18 @@ export function TopicTreePanel({ kbId, onOpenContent }: Props) {
               (node) => node.key === item.topic_key,
             )?.name ||
               tree.nodes.find((node) => node.id === item.topic_key)?.name ||
+              job.scope.destinations?.[item.topic_key]?.name ||
               item.topic_key}
+            {job.scope.destinations?.[item.topic_key]?.kb_id !== kbId &&
+              job.scope.destinations?.[item.topic_key] && (
+                <Tag>
+                  关联库：
+                  {knowledgeBases.find(
+                    (kb) =>
+                      kb.id === job.scope.destinations?.[item.topic_key]?.kb_id,
+                  )?.name || job.scope.destinations?.[item.topic_key]?.kb_id}
+                </Tag>
+              )}
           </Typography.Paragraph>
         ))}
         <Button danger onClick={() => applyProposal(false)}>

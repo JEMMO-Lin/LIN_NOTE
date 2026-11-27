@@ -27,6 +27,7 @@ celery[redis]==5.4.0
 # ===== 认证 =====
 bcrypt==5.0.0
 PyJWT[crypto]==2.13.0
+cryptography>=43,<47
 
 # ===== HTTP 客户端 (Jina / LLM 调用) =====
 httpx==0.27.2

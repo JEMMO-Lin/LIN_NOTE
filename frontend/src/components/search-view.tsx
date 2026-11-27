@@ -12,7 +12,6 @@ import {
   Button,
   Empty,
   Input,
-  Segmented,
   Select,
   Skeleton,
   Tag,
@@ -22,6 +21,11 @@ import {
 import { ApiError, searchApi } from "@/services/api";
 import type { KnowledgeBase, SearchMode, SearchResult } from "@/types";
 import { truncate } from "@/utils/format";
+import {
+  QueryScopePicker,
+  scopePayload,
+  type QueryScope,
+} from "@/components/query-scope-picker";
 
 type Props = {
   knowledgeBases: KnowledgeBase[];
@@ -37,7 +41,7 @@ export function SearchView({
   const { message } = App.useApp();
   const inputRef = useRef<import("antd").InputRef>(null);
   const [query, setQuery] = useState("");
-  const [scope, setScope] = useState<"current" | "all">("current");
+  const [scope, setScope] = useState<QueryScope>({ kind: "current" });
   const [kbId, setKbId] = useState(activeKnowledgeBaseId);
   const [mode, setMode] = useState<SearchMode>("hybrid");
   const [results, setResults] = useState<SearchResult[]>([]);
@@ -60,7 +64,7 @@ export function SearchView({
     try {
       const result = await searchApi.search({
         query: query.trim(),
-        kb_id: scope === "current" ? kbId || undefined : undefined,
+        ...scopePayload(scope, kbId),
         mode,
         top_k: 20,
       });
@@ -91,21 +95,27 @@ export function SearchView({
           prefix={<SearchOutlined />}
           placeholder="例如：我收藏过哪些关于用户访谈的方法？"
           suffix={
-            <Button type="primary" loading={loading} icon={<ArrowRightOutlined />} onClick={search}>
+            <Button
+              type="primary"
+              loading={loading}
+              icon={<ArrowRightOutlined />}
+              onClick={search}
+            >
               搜索
             </Button>
           }
         />
         <div className="search-options">
-          <Segmented
+          <QueryScopePicker
             value={scope}
-            onChange={(value) => setScope(value as "current" | "all")}
-            options={[
-              { label: "当前知识库", value: "current" },
-              { label: "全部知识库", value: "all" },
-            ]}
+            onChange={(value) => {
+              setScope(value);
+              setResults([]);
+              setSearched(false);
+            }}
+            knowledgeBases={knowledgeBases}
           />
-          {scope === "current" && (
+          {scope.kind === "current" && (
             <Select
               value={kbId}
               onChange={setKbId}
@@ -147,7 +157,9 @@ export function SearchView({
             <div>
               <Typography.Title level={3}>搜索结果</Typography.Title>
               <Typography.Text type="secondary">
-                {loading ? "正在理解你的问题…" : `找到 ${results.length} 个相关知识点`}
+                {loading
+                  ? "正在理解你的问题…"
+                  : `找到 ${results.length} 个相关知识点`}
               </Typography.Text>
             </div>
           </div>
@@ -165,18 +177,30 @@ export function SearchView({
                 <button
                   className="result-card"
                   key={`${result.point_id}-${index}`}
-                  onClick={() => result.content_id && onOpenContent(result.content_id)}
+                  onClick={() =>
+                    result.content_id && onOpenContent(result.content_id)
+                  }
                   disabled={!result.content_id}
                 >
-                  <div className="result-rank">{String(index + 1).padStart(2, "0")}</div>
+                  <div className="result-rank">
+                    {String(index + 1).padStart(2, "0")}
+                  </div>
                   <div className="result-copy">
                     <div className="result-title-row">
                       <h3>{result.title}</h3>
+                      {result.retrieval_backend === "local" && (
+                        <Tag>本地关键词 / 文本匹配</Tag>
+                      )}
                       <Tag bordered={false}>
                         相关度 {Math.round(Math.min(1, result.score) * 100)}%
                       </Tag>
                     </div>
                     <p>{truncate(result.content, 180)}</p>
+                    <small>
+                      来源库：
+                      {knowledgeBases.find((kb) => kb.id === result.kb_id)
+                        ?.name || result.kb_id}
+                    </small>
                   </div>
                   <ArrowRightOutlined />
                 </button>

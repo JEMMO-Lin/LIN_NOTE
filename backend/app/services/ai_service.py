@@ -287,7 +287,7 @@ class AIService:
             logger.warning("LLM 问答不可用，启用本地降级: %s", exc)
             excerpt = context[:1200].strip()
             return (
-                f"根据当前知识库中检索到的内容：{excerpt}"
+                f"模型不可用，以下为本地检索摘录（未由模型综合）：{excerpt}"
                 if excerpt
                 else "当前知识库中没有足够的信息回答这个问题。"
             )

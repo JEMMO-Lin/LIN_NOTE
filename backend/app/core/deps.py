@@ -46,3 +46,8 @@ async def get_current_user_with_db(
 ):
     """组合依赖：当前用户 + 数据库会话"""
     return {"user_id": user_id, "db": db}
+
+
+async def get_current_llm_router(user_id: str = Depends(get_current_user_id), db: AsyncSession = Depends(get_db)):
+    from app.services.user_model_service import get_user_llm_router
+    return await get_user_llm_router(db, user_id)

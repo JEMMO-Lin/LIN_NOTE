@@ -118,9 +118,11 @@ class KnowledgeService:
         return result.answer, result.hits
 
     async def answer_with_meta(
-        self, user_id: str, question: str, kb_id: str | None, top_k: int, topic_id: str | None = None
+        self, user_id: str, question: str, kb_id: str | None, top_k: int, topic_id: str | None = None, kb_ids=None, folder_id=None
     ) -> AnswerResult:
-        query_scope = None
+        from app.services.folder_service import FolderService
+        resolved = await FolderService(self.db).resolve_scope(user_id, kb_id, kb_ids, folder_id, topic_id)
+        query_scope = resolved if kb_ids is not None or folder_id else None
         if topic_id:
             from app.services.topic_service import TopicService
             from app.core.exceptions import ValidationError
@@ -153,7 +155,7 @@ class KnowledgeService:
         hits = await self.search.search_documents(
             question, kb_id, mode="hybrid", top_k=top_k
         )
-        if not hits and kb_id and topic_id is None:
+        if not hits and kb_id and topic_id is None and kb_ids is None and folder_id is None:
             # Database fallback is limited to slices generated after distillation.
             result = await self.db.execute(
                 select(KnowledgePoint)

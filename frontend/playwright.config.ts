@@ -19,7 +19,7 @@ export default defineConfig({
     reuseExistingServer: !process.env.CI,
     env: {
       NEXT_PUBLIC_API_URL: "http://127.0.0.1:8000/api/v1",
-      NODE_OPTIONS: "--max-old-space-size=2048",
+      NODE_OPTIONS: process.env.NODE_OPTIONS || "--max-old-space-size=1024",
       RAYON_NUM_THREADS: "1",
     },
     timeout: 120000,

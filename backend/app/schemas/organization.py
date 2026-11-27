@@ -43,6 +43,7 @@ class PointPlacement(BaseModel):
     topic_id: str | None
     is_primary: bool = True
     expected_version: int = Field(ge=0)
+    expected_target_version: int | None = Field(default=None, ge=0)
 
 
 class OrganizationRequest(BaseModel):

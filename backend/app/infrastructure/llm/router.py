@@ -126,33 +126,7 @@ class LLMRouter(ILLMRouter):
         )
 
     async def embed(self, text: str) -> list[float]:
-        """生成文本嵌入向量
-
-        降级策略：
-        1. 使用当前厂商的 embedding 模型
-        2. 若当前厂商不支持，回退到 OpenAI（若可用）
-        """
-        provider = self._get_provider()
-        embedding_model = self.registry.get_model_name(
-            provider.provider_name, "embedding"
-        )
-
-        if not embedding_model:
-            # 回退到 OpenAI embedding
-            openai_provider = self.registry.get_provider("openai")
-            if openai_provider.is_available() and openai_provider.provider_name != provider.provider_name:
-                embedding_model = self.registry.get_model_name("openai", "embedding")
-                if embedding_model:
-                    logger.warning(
-                        "厂商 %s 不支持 Embedding，降级到 OpenAI",
-                        provider.provider_name,
-                    )
-                    return await openai_provider.embedding(embedding_model, text)
-            raise NotImplementedError(
-                f"厂商 {provider.provider_name} 不支持 Embedding，且无可用降级方案"
-            )
-
-        return await provider.embedding(embedding_model, text)
+        return await get_deployment_embedding_router().embed(text)
 
 
 # 全局单例
@@ -169,3 +143,30 @@ def get_llm_router() -> LLMRouter:
 def get_llm_router_with_provider(provider_name: str) -> LLMRouter:
     """创建指定厂商的 LLM 路由器"""
     return LLMRouter(provider_name=provider_name)
+
+
+class DeploymentEmbeddingRouter:
+    async def embed(self, text):
+        registry = get_provider_registry()
+        name = settings.embedding_provider or settings.llm_default_provider
+        provider = registry.get_exact_provider(name)
+        model = registry.get_model_name(name, "embedding")
+        if not model:
+            raise NotImplementedError("固定部署 embedding 未配置")
+        vector = await provider.embedding(model, text)
+        if settings.embedding_dimensions and len(vector) != settings.embedding_dimensions:
+            raise ValueError("embedding 维度与部署配置不一致，请显式重建索引")
+        return vector
+
+
+def get_deployment_embedding_router():
+    return DeploymentEmbeddingRouter()
+
+
+def embedding_profile(dimension):
+    import hashlib
+    registry = get_provider_registry()
+    name = settings.embedding_provider or settings.llm_default_provider
+    provider = registry.get_exact_provider(name)
+    signature = f"{name}|{registry.get_model_name(name, 'embedding')}|{provider.base_url}|{settings.embedding_index_version}|{dimension}"
+    return hashlib.sha256(signature.encode()).hexdigest()[:24]

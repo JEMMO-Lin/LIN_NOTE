@@ -40,6 +40,7 @@ class TopicService:
         points = list(await self.db.scalars(
             select(KnowledgePoint).join(ContentItem, KnowledgePoint.content_id == ContentItem.id)
             .where(KnowledgePoint.archived.is_(False), ContentItem.merge_status == "active",
+                   KnowledgePoint.kb_id.in_(select(KnowledgeBase.id).where(KnowledgeBase.user_id == user_id)),
                    KnowledgePoint.id.in_(select(TopicPointLink.point_id).where(
                        TopicPointLink.topic_id.in_(scope), TopicPointLink.status == "confirmed")))
             .order_by(KnowledgePoint.importance.desc(), KnowledgePoint.id)
@@ -145,7 +146,7 @@ class TopicService:
         await self.db.refresh(node)
         return node
 
-    async def place(self, user_id: str, point_id: str, topic_id: str | None, primary: bool, version: int):
+    async def place(self, user_id: str, point_id: str, topic_id: str | None, primary: bool, version: int, target_version=None):
         point = await self.db.get(KnowledgePoint, point_id)
         if point is None or point.archived:
             raise NotFoundError("知识点不存在或已归档")
@@ -153,8 +154,17 @@ class TopicService:
         if topic_id:
             node = await self.owned_node(user_id, topic_id)
             if node.kb_id != point.kb_id:
-                raise ValidationError("当前批次仅支持来源知识库内归类")
+                if primary:
+                    raise ValidationError("库外位置只能作为关联位置，主要位置必须保留在来源库")
+                if target_version is None:
+                    raise ValidationError("跨库关联需要目标结构版本和显式确认")
+                await self.claim_version(user_id, str(node.kb_id), target_version)
         await self.claim_version(user_id, str(point.kb_id), version)
+        if topic_id is None:
+            old_targets = select(TopicNode.kb_id).join(TopicPointLink, TopicPointLink.topic_id == TopicNode.id).where(TopicPointLink.point_id == point_id, TopicNode.kb_id != point.kb_id)
+            old_ids = list(await self.db.scalars(old_targets))
+            await self.db.execute(update(KnowledgeBase).where(KnowledgeBase.id.in_(old_ids)).values(tree_version=KnowledgeBase.tree_version + 1))
+            await self.db.execute(update(TopicSummary).where(TopicSummary.topic_id.in_(select(TopicNode.id).where(TopicNode.kb_id.in_(old_ids)))).values(dirty=True))
         if primary:
             await self.db.execute(update(TopicPointLink).where(
                 TopicPointLink.point_id == point_id,

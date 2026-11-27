@@ -9,7 +9,7 @@ from app.core.database import get_db
 from app.core.deps import get_current_user_id
 from app.core.exceptions import ValidationError
 from app.infrastructure.llm.prompt_manager import get_prompt_manager
-from app.infrastructure.llm.router import get_llm_router
+from app.core.deps import get_current_llm_router
 from app.infrastructure.parsers.factory import get_parser_factory
 from app.schemas.common import DataResponse, PaginatedResponse
 from app.schemas.content_item import (
@@ -61,7 +61,7 @@ async def import_from_url(
     background_tasks: BackgroundTasks,
     user_id: str = Depends(get_current_user_id),
     db: AsyncSession = Depends(get_db),
-    llm_router: ILLMRouter = Depends(get_llm_router),
+    llm_router: ILLMRouter = Depends(get_current_llm_router),
 ):
     service = _get_content_service(db, llm_router)
     style, fields = await TemplateService(db).resolve_processing_options(user_id)
@@ -82,7 +82,7 @@ async def import_from_text(
     background_tasks: BackgroundTasks,
     user_id: str = Depends(get_current_user_id),
     db: AsyncSession = Depends(get_db),
-    llm_router: ILLMRouter = Depends(get_llm_router),
+    llm_router: ILLMRouter = Depends(get_current_llm_router),
 ):
     style, template_fields = await TemplateService(db).resolve_processing_options(
         user_id, payload.template_id, payload.summary_style
@@ -116,7 +116,7 @@ async def import_from_image(
     collection_topic_id: str | None = Form(default=None),
     user_id: str = Depends(get_current_user_id),
     db: AsyncSession = Depends(get_db),
-    llm_router: ILLMRouter = Depends(get_llm_router),
+    llm_router: ILLMRouter = Depends(get_current_llm_router),
 ):
     if not title.strip():
         raise ValidationError("请填写材料标题")
@@ -137,7 +137,7 @@ async def import_from_browser_capture(
     background_tasks: BackgroundTasks,
     user_id: str = Depends(get_current_user_id),
     db: AsyncSession = Depends(get_db),
-    llm_router: ILLMRouter = Depends(get_llm_router),
+    llm_router: ILLMRouter = Depends(get_current_llm_router),
 ):
     """Receive user-reviewed content from the browser capture helper."""
     service = _get_content_service(db, llm_router)
@@ -163,7 +163,7 @@ async def process_content(
     background_tasks: BackgroundTasks,
     user_id: str = Depends(get_current_user_id),
     db: AsyncSession = Depends(get_db),
-    llm_router: ILLMRouter = Depends(get_llm_router),
+    llm_router: ILLMRouter = Depends(get_current_llm_router),
 ):
     style, template_fields = await TemplateService(db).resolve_processing_options(
         user_id, payload.template_id, payload.summary_style
@@ -312,10 +312,14 @@ async def update_content(
 @router.delete("/{content_id}", response_model=DataResponse)
 async def delete_content(
     content_id: str,
+    background_tasks: BackgroundTasks,
     user_id: str = Depends(get_current_user_id),
     db: AsyncSession = Depends(get_db),
 ):
     await ContentService(
         db=db, parser_factory=get_parser_factory()
     ).delete_content(content_id, user_id)
+    await db.commit()
+    from app.workers.index_maintenance import sync_materials
+    background_tasks.add_task(sync_materials, [content_id])
     return DataResponse(message="已删除")

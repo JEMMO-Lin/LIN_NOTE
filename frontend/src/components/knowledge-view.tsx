@@ -18,6 +18,12 @@ import {
   Typography,
 } from "antd";
 import { TopicTreePanel } from "@/components/topic-tree-panel";
+import { ModelSourceNotice } from "@/components/model-source-notice";
+import {
+  QueryScopePicker,
+  scopePayload,
+  type QueryScope,
+} from "@/components/query-scope-picker";
 import {
   ApiError,
   knowledgeApi,
@@ -30,12 +36,14 @@ type Props = {
   knowledgeBase: KnowledgeBase | null;
   onOpenContent: (id: string) => void;
   initialMode?: "tree" | "ask";
+  knowledgeBases?: KnowledgeBase[];
 };
 
 export function KnowledgeView({
   knowledgeBase,
   onOpenContent,
   initialMode = "tree",
+  knowledgeBases = [],
 }: Props) {
   const { message } = App.useApp();
   const [mode, setMode] = useState<"tree" | "ask">(initialMode);
@@ -44,6 +52,7 @@ export function KnowledgeView({
   const [asking, setAsking] = useState(false);
   const [topicId, setTopicId] = useState<string>();
   const [topics, setTopics] = useState<TopicNode[]>([]);
+  const [scope, setScope] = useState<QueryScope>({ kind: "current" });
   useEffect(() => {
     if (!knowledgeBase || mode !== "ask") return;
     let active = true;
@@ -68,9 +77,9 @@ export function KnowledgeView({
     try {
       const result = await knowledgeApi.ask({
         question: question.trim(),
-        kb_id: knowledgeBase?.id,
+        ...scopePayload(scope, knowledgeBase?.id),
         top_k: 8,
-        topic_id: topicId,
+        topic_id: scope.kind === "current" ? topicId : undefined,
       });
       setAnswer(result.data);
     } catch (error) {
@@ -101,12 +110,27 @@ export function KnowledgeView({
           ]}
         />
       </div>
+      <ModelSourceNotice />
       {mode === "tree" ? (
-        <TopicTreePanel kbId={knowledgeBase.id} onOpenContent={onOpenContent} />
+        <TopicTreePanel
+          kbId={knowledgeBase.id}
+          knowledgeBases={knowledgeBases}
+          onOpenContent={onOpenContent}
+        />
       ) : (
         <section className="ask-panel">
+          <QueryScopePicker
+            value={scope}
+            onChange={(value) => {
+              setScope(value);
+              setTopicId(undefined);
+              setAnswer(null);
+            }}
+            knowledgeBases={knowledgeBases}
+          />
           <Select
             aria-label="问答章节范围"
+            disabled={scope.kind !== "current"}
             allowClear
             value={topicId}
             onChange={(value) => {
@@ -134,6 +158,7 @@ export function KnowledgeView({
               placeholder="例如：这些资料对做好用户访谈有哪些共同建议？"
             />
             <Button
+              aria-label="向知识库提问"
               type="primary"
               icon={<SendOutlined />}
               loading={asking}
@@ -164,6 +189,11 @@ export function KnowledgeView({
                       }
                     >
                       <strong>{source.title}</strong>
+                      <small>
+                        来源库：
+                        {knowledgeBases.find((kb) => kb.id === source.kb_id)
+                          ?.name || source.kb_id}
+                      </small>
                       <Tag>{Math.round(source.score * 100)}%</Tag>
                     </button>
                   ))}

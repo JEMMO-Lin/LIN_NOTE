@@ -1,5 +1,7 @@
 "use client";
 
+import { ModelSourceNotice } from "@/components/model-source-notice";
+
 import { useRef, useState } from "react";
 import {
   CopyOutlined,
@@ -280,6 +282,7 @@ export function ImportDrawer({
       <div className="drawer-heading">
         <span className="eyebrow">ADD TO YOUR SPACE</span>
         <Typography.Title level={2}>收进一条新内容</Typography.Title>
+        {open && <ModelSourceNotice />}
         <Typography.Paragraph>
           将保存到「{knowledgeBase?.name || "尚未选择知识库"}
           」，整理完成后即可搜索和回看。

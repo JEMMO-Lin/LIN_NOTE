@@ -40,6 +40,16 @@ class WikiService:
         self.db = db
         self.publish_threshold = max(1, publish_threshold)
 
+    async def sources_accessible(self, entry):
+        from app.models.knowledge_point import KnowledgePoint
+        from app.models.content_item import ContentItem
+        from app.models.knowledge_base import KnowledgeBase
+        ids = {item.get("point_id") for item in entry.sources if item.get("point_id")}
+        if not ids:
+            return True
+        available = {str(value) for value in await self.db.scalars(select(KnowledgePoint.id).join(ContentItem, KnowledgePoint.content_id == ContentItem.id).join(KnowledgeBase, KnowledgePoint.kb_id == KnowledgeBase.id).where(KnowledgePoint.id.in_(ids), KnowledgeBase.user_id == entry.user_id, KnowledgePoint.archived.is_(False), ContentItem.merge_status == "active"))}
+        return available == ids
+
     async def record_and_lookup(
         self, user_id: str, question: str, kb_id: str | None, query_scope: dict | None = None
     ) -> WikiLookup:
@@ -87,7 +97,7 @@ class WikiService:
 
         return WikiLookup(
             entry=entry,
-            is_hit=bool(entry.is_published and entry.answer),
+            is_hit=bool(entry.is_published and entry.answer and await self.sources_accessible(entry)),
         )
 
     async def learn(
@@ -144,7 +154,7 @@ class WikiService:
         result = await self.db.execute(
             stmt.order_by(WikiEntry.ask_count.desc(), WikiEntry.updated_at.desc())
         )
-        return list(result.scalars().all())
+        return [entry for entry in result.scalars().all() if await self.sources_accessible(entry)]
 
     async def get_entry(self, user_id: str, entry_id: str) -> WikiEntry:
         entry = await self.db.get(WikiEntry, entry_id)
@@ -152,6 +162,8 @@ class WikiService:
             raise NotFoundError("Wiki 条目不存在")
         if str(entry.user_id) != user_id:
             raise PermissionError("无权访问该 Wiki 条目")
+        if not await self.sources_accessible(entry):
+            raise NotFoundError("Wiki 来源已失效，请重新提问")
         return entry
 
     async def update_entry(

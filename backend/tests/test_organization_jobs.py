@@ -45,7 +45,7 @@ def test_job_is_idempotent_and_publishes_only_after_acceptance(client, monkeypat
             assert point_id in prompt and "互补色" in prompt
             return SimpleNamespace(content=json.dumps({"nodes": [{"key": "colors", "name": "配色"}],
                 "placements": [{"point_id": point_id, "topic_key": "colors", "ambiguous": True, "reason": "依据正文主题"}]}))
-    monkeypatch.setattr("app.services.organization_job_service.get_llm_router", lambda: Model())
+    monkeypatch.setattr("app.services.organization_job_service.get_user_llm_router", scoped_router(Model()))
     asyncio.run(execute_organization_job(job["id"]))
     assert tree(client, headers, kb["id"])["nodes"] == []
     finished = client.get(f"/api/v1/organization/jobs/{job['id']}", headers=headers).json()["data"]
@@ -66,7 +66,7 @@ def test_cancelled_or_outdated_jobs_do_not_publish(client, monkeypatch):
         async def complete(self, *args, **kwargs):
             NeverCalled.called = True
             raise AssertionError("stale input must be rejected before a model call")
-    monkeypatch.setattr("app.services.organization_job_service.get_llm_router", lambda: NeverCalled())
+    monkeypatch.setattr("app.services.organization_job_service.get_user_llm_router", scoped_router(NeverCalled()))
     asyncio.run(execute_organization_job(job["id"]))
     assert not NeverCalled.called
     assert client.get(f"/api/v1/organization/jobs/{job['id']}", headers=headers).json()["data"]["status"] == "failed"
@@ -101,7 +101,7 @@ def test_cancel_during_model_call_discards_result(client, monkeypatch):
                 await db.commit()
             return SimpleNamespace(content=json.dumps({"nodes": [{"key": "x", "name": "Discard"}], "placements": []}))
     headers_user_id = client.get("/api/v1/auth/me", headers=headers).json()["data"]["id"]
-    monkeypatch.setattr("app.services.organization_job_service.get_llm_router", lambda: Model())
+    monkeypatch.setattr("app.services.organization_job_service.get_user_llm_router", scoped_router(Model()))
     asyncio.run(execute_organization_job(job["id"]))
     result = client.get(f"/api/v1/organization/jobs/{job['id']}", headers=headers).json()["data"]
     assert result["status"] == "cancelled" and "proposal" not in result["scope"]
@@ -116,7 +116,7 @@ def test_summary_versions_failure_and_deleted_source_redaction(client, monkeypat
     class Model:
         async def complete(self, *args, **kwargs):
             return SimpleNamespace(content=json.dumps({"body": f"互补色搭配 [{point_id}]", "cited_point_ids": [point_id]}))
-    monkeypatch.setattr("app.services.organization_job_service.get_llm_router", lambda: Model())
+    monkeypatch.setattr("app.services.organization_job_service.get_user_llm_router", scoped_router(Model()))
     def new_summary(key):
         return client.post(f"/api/v1/organization/kb/{kb['id']}/jobs", headers=headers, json={
             "kind": "summary", "request_key": key, "topic_id": topic["id"],
@@ -129,7 +129,7 @@ def test_summary_versions_failure_and_deleted_source_redaction(client, monkeypat
     class BrokenModel:
         async def complete(self, *args, **kwargs):
             raise ConnectionError("private provider response")
-    monkeypatch.setattr("app.services.organization_job_service.get_llm_router", lambda: BrokenModel())
+    monkeypatch.setattr("app.services.organization_job_service.get_user_llm_router", scoped_router(BrokenModel()))
     job = new_summary("summary-failure")
     asyncio.run(execute_organization_job(job["id"]))
     assert client.get(f"/api/v1/organization/jobs/{job['id']}", headers=headers).json()["data"]["status"] == "failed"
@@ -139,3 +139,9 @@ def test_summary_versions_failure_and_deleted_source_redaction(client, monkeypat
     assert client.delete(f"/api/v1/contents/{content_id}", headers=headers).status_code == 200
     hidden = client.get(f"/api/v1/organization/topics/{topic['id']}/summaries", headers=headers).json()["data"]["versions"][0]
     assert hidden["unavailable"] and not hidden["body"] and not hidden["sources"]
+
+
+def scoped_router(model):
+    async def resolve(*args, **kwargs):
+        return model
+    return resolve

@@ -11,6 +11,7 @@ import {
   type FormInstance,
 } from "antd";
 import { SummaryRenderer } from "@/components/summary-renderer";
+import { ModelSourceNotice } from "@/components/model-source-notice";
 import { ApiError, contentApi, templateApi } from "@/services/api";
 import type { ContentItem, KnowledgeBase, TemplateField } from "@/types";
 
@@ -45,6 +46,7 @@ export function TemplatePreview({
     result: Record<string, unknown>;
     signature: string;
     title: string;
+    configurationLabel?: string;
     fields: TemplateField[];
   }>();
   useEffect(() => {
@@ -79,6 +81,7 @@ export function TemplatePreview({
       setActual({
         result: response.data.result,
         title: response.data.content_title,
+        configurationLabel: response.data.configuration_label,
         signature: inputSignature,
         fields: draft.fields,
       });
@@ -100,9 +103,10 @@ export function TemplatePreview({
       <Typography.Title level={4}>真实材料试生成</Typography.Title>
       <Alert
         type="info"
-        message="使用部署模型，可能产生费用"
+        message="调用当前所选模型，可能产生费用"
         description="仅显式点击后调用；试生成不覆盖材料摘要。"
       />
+      <ModelSourceNotice />
       <Select
         aria-label="试用知识库"
         value={kbId}
@@ -131,6 +135,9 @@ export function TemplatePreview({
           <Typography.Title level={5}>
             实际结果 · {actual.title}
           </Typography.Title>
+          {actual.configurationLabel && (
+            <p>本次使用：{actual.configurationLabel}</p>
+          )}
           {actual.signature !== signature && (
             <Alert
               type="warning"

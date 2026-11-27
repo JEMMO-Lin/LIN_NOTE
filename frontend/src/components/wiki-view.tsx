@@ -15,6 +15,7 @@ import {
   Modal,
   Popconfirm,
   Segmented,
+  Select,
   Skeleton,
   Tag,
   Typography,
@@ -37,6 +38,18 @@ export function WikiView({ knowledgeBase, onOpenContent }: Props) {
   const [editing, setEditing] = useState<WikiEntry | null>(null);
   const [saving, setSaving] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [scopeKind, setScopeKind] = useState("all");
+  const kind = (item: WikiEntry) =>
+    item.query_scope?.folder_id
+      ? "folder"
+      : item.query_scope?.topic_id
+        ? "topic"
+        : item.query_scope?.kb_ids
+          ? "multiple"
+          : "library";
+  const visible = items.filter(
+    (item) => scopeKind === "all" || kind(item) === scopeKind,
+  );
   const [form] = Form.useForm<{ question: string; answer: string }>();
 
   useEffect(() => {
@@ -149,10 +162,26 @@ export function WikiView({ knowledgeBase, onOpenContent }: Props) {
         />
       )}
       <div className="wiki-list">
+        <Select
+          aria-label="Wiki 范围类型"
+          value={scopeKind}
+          onChange={(value) => {
+            setScopeKind(value);
+            if (value !== "all" && value !== "library") setAllLibraries(true);
+          }}
+          style={{ minWidth: 180, marginBottom: 12 }}
+          options={[
+            { value: "all", label: "全部范围类型" },
+            { value: "library", label: "单库 / 全局历史" },
+            { value: "topic", label: "章节子树" },
+            { value: "multiple", label: "库集合" },
+            { value: "folder", label: "文件夹联合" },
+          ]}
+        />
         {loading ? (
           <Skeleton active paragraph={{ rows: 6 }} />
-        ) : items.length ? (
-          items.map((item) => (
+        ) : visible.length ? (
+          visible.map((item) => (
             <article className="settings-card wiki-entry" key={item.id}>
               <div className="wiki-entry-heading">
                 <Typography.Title level={4}>{item.question}</Typography.Title>
@@ -160,6 +189,18 @@ export function WikiView({ knowledgeBase, onOpenContent }: Props) {
                   {item.is_published ? "已发布" : "候选"}
                 </Tag>
                 <Tag>提问 {item.ask_count} 次</Tag>
+                <Tag>
+                  {kind(item) === "folder"
+                    ? "文件夹联合"
+                    : kind(item) === "multiple"
+                      ? "库集合"
+                      : kind(item) === "topic"
+                        ? "章节子树"
+                        : "单库 / 全局历史"}
+                </Tag>
+                {item.query_scope?.kb_ids && (
+                  <small>范围库 ID：{item.query_scope.kb_ids.join("、")}</small>
+                )}
               </div>
               <Typography.Paragraph className="wiki-answer">
                 {item.answer || "尚未生成答案"}

@@ -9,6 +9,7 @@ from app.schemas.common import TimestampMixin
 
 
 class KnowledgeBaseCreate(BaseModel):
+    folder_id: str | None = None
     name: str = Field(min_length=1, max_length=100)
     description: Optional[str] = None
     category: Optional[str] = Field(None, max_length=50)
@@ -17,6 +18,8 @@ class KnowledgeBaseCreate(BaseModel):
 
 
 class KnowledgeBaseUpdate(BaseModel):
+    folder_id: str | None = None
+    expected_version: int | None = Field(default=None, ge=0)
     name: Optional[str] = Field(None, max_length=100)
     description: Optional[str] = None
     category: Optional[str] = Field(None, max_length=50)
@@ -25,6 +28,8 @@ class KnowledgeBaseUpdate(BaseModel):
 
 
 class KnowledgeBaseOut(TimestampMixin):
+    folder_id: uuid.UUID | None = None
+    version: int = 0
     id: uuid.UUID
     user_id: uuid.UUID
     name: str

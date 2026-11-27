@@ -59,7 +59,7 @@ services:
   celery_worker:
     build: ./backend
     container_name: knowflow-celery
-    command: celery -A app.workers.celery_app worker --loglevel=info
+    command: celery -A app.workers.celery_app worker --loglevel=info --concurrency=${CELERY_WORKER_CONCURRENCY:-1}
     env_file:
       - ./.env
     environment:

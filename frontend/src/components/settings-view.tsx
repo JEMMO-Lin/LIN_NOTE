@@ -22,6 +22,7 @@ import {
 } from "@/services/api";
 import type { KnowledgeBase, LLMConfig, MergeHistory } from "@/types";
 import { parseApiDate } from "@/utils/format";
+import { UserModelSettings } from "@/components/user-model-settings";
 import { useAppStore } from "@/stores/app-store";
 
 export function SettingsView({
@@ -116,9 +117,7 @@ export function SettingsView({
     try {
       const result = await llmApi.test();
       setConnection("success");
-      setTestMessage(
-        `连接成功：${result.data.provider} / ${result.data.model}`,
-      );
+      setTestMessage(`连接成功：${result.data.source} / ${result.data.model}`);
     } catch (error) {
       setConnection("error");
       setTestMessage(
@@ -190,8 +189,8 @@ export function SettingsView({
         <div className="settings-section-title">
           <ApiOutlined />
           <div>
-            <strong>AI 服务</strong>
-            <span>当前用于摘要、知识点提取与语义搜索的模型</span>
+            <strong>部署服务信息</strong>
+            <span>部署默认模型信息；聊天来源以下方个人模型选择为准</span>
           </div>
         </div>
         {loading ? (
@@ -268,6 +267,7 @@ export function SettingsView({
         ) : null}
       </section>
 
+      <UserModelSettings />
       <section className="settings-section">
         <div className="settings-section-title">
           <SafetyCertificateOutlined />

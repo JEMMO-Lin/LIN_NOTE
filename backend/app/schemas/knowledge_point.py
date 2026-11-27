@@ -54,9 +54,12 @@ class SearchResult(BaseModel):
     score: float
     content_id: Optional[str] = None
     kb_id: Optional[str] = None
+    retrieval_backend: str = "local"
 
 
 class SearchQuery(BaseModel):
+    kb_ids: list[str] | None = Field(default=None, min_length=1, max_length=100)
+    folder_id: str | None = None
     topic_id: str | None = None
     """检索请求"""
 
@@ -67,6 +70,8 @@ class SearchQuery(BaseModel):
 
 
 class AskRequest(BaseModel):
+    kb_ids: list[str] | None = Field(default=None, min_length=1, max_length=100)
+    folder_id: str | None = None
     topic_id: str | None = None
     question: str = Field(min_length=1, max_length=1000)
     kb_id: Optional[str] = None

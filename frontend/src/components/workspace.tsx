@@ -21,6 +21,7 @@ import { SettingsView } from "@/components/settings-view";
 import { Sidebar, type WorkspaceView } from "@/components/sidebar";
 import { TemplatesView } from "@/components/templates-view";
 import { WikiView } from "@/components/wiki-view";
+import { LibrarySpace } from "@/components/library-space";
 import { ExportView } from "@/components/export-view";
 import { ApiError, authApi, knowledgeBaseApi } from "@/services/api";
 import { useAppStore } from "@/stores/app-store";
@@ -283,27 +284,15 @@ export function Workspace() {
 
         <div className="workspace-scroll">
           {view === "libraries" && (
-            <section className="templates-view view-enter">
-              <h1>我的知识库</h1>
-              <p>全局空间 · 未分组知识库</p>
-              <Button onClick={openCreateKb}>新建知识库</Button>
-              <div className="template-grid">
-                {knowledgeBases.map((kb) => (
-                  <article key={kb.id} className="template-card">
-                    <h2>{kb.name}</h2>
-                    <p>{kb.description || "持续积累主题知识"}</p>
-                    <Button
-                      onClick={() => {
-                        setActiveKnowledgeBaseId(kb.id);
-                        setView("overview");
-                      }}
-                    >
-                      进入知识库
-                    </Button>
-                  </article>
-                ))}
-              </div>
-            </section>
+            <LibrarySpace
+              knowledgeBases={knowledgeBases}
+              onRefresh={() => void loadKnowledgeBases()}
+              onCreate={openCreateKb}
+              onEnter={(id) => {
+                setActiveKnowledgeBaseId(id);
+                setView("overview");
+              }}
+            />
           )}
           {(view === "overview" || view === "materials") && (
             <OverviewView
@@ -329,6 +318,7 @@ export function Workspace() {
             <KnowledgeView
               key={`${activeKnowledgeBaseId}-${view}`}
               knowledgeBase={activeKnowledgeBase}
+              knowledgeBases={knowledgeBases}
               initialMode={view === "ask" ? "ask" : "tree"}
               onOpenContent={setSelectedContentId}
             />

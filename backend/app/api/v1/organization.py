@@ -8,6 +8,7 @@ from app.core.config import settings
 from app.core.deps import get_current_user_id
 from app.models.organization import OrganizationJob, TopicPointLink
 from app.models.knowledge_point import KnowledgePoint
+from app.models.knowledge_base import KnowledgeBase
 from app.schemas.knowledge_point import KnowledgePointOut
 from app.schemas.common import DataResponse
 from app.schemas.organization import OrganizationRequest, PointPlacement, TopicCreate, TopicMerge, TopicOut, TopicUpdate
@@ -94,7 +95,7 @@ async def read_tree(kb_id: str, user_id: str = Depends(get_current_user_id), db:
     service = TopicService(db)
     kb = await KnowledgeBaseService(db).get_kb(user_id, kb_id)
     nodes = await service.nodes(user_id, kb_id)
-    links = list(await db.scalars(select(TopicPointLink).where(TopicPointLink.topic_id.in_([node.id for node in nodes]))))
+    links = list(await db.scalars(select(TopicPointLink).join(KnowledgePoint, TopicPointLink.point_id == KnowledgePoint.id).join(KnowledgeBase, KnowledgePoint.kb_id == KnowledgeBase.id).where(KnowledgeBase.user_id == user_id, TopicPointLink.topic_id.in_([node.id for node in nodes]))))
     return DataResponse(data={
         "version": kb.tree_version,
         "nodes": [TopicOut.model_validate(node).model_dump(mode="json") for node in nodes],
@@ -145,5 +146,5 @@ async def merge_topic(node_id: str, payload: TopicMerge, user_id: str = Depends(
 
 @router.post("/points/{point_id}/placement", response_model=DataResponse)
 async def place_point(point_id: str, payload: PointPlacement, user_id: str = Depends(get_current_user_id), db: AsyncSession = Depends(get_db)):
-    await TopicService(db).place(user_id, point_id, payload.topic_id, payload.is_primary, payload.expected_version)
+    await TopicService(db).place(user_id, point_id, payload.topic_id, payload.is_primary, payload.expected_version, payload.expected_target_version)
     return DataResponse(message="知识点位置已更新")

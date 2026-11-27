@@ -68,6 +68,11 @@ class Settings(BaseSettings):
     # ===== LLM 多厂商配置 =====
     # 默认厂商：openai | custom | deepseek | moonshot | qwen | anthropic | ollama
     llm_default_provider: str = "openai"
+    user_model_master_key: str = Field(default="", repr=False)
+    trusted_model_base_urls: List[str] = Field(default_factory=list)
+    embedding_provider: str = ""  # fixed deployment provider; blank means llm_default_provider
+    embedding_dimensions: int = 0  # zero records provider-returned dimension
+    embedding_index_version: str = "deployment-v1"
 
     # --- 自定义中转站（任意 OpenAI 兼容服务）---
     # 适用于第三方 API 中转站、代理服务、自建网关等

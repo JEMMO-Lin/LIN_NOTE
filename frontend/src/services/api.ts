@@ -287,6 +287,8 @@ export const contentApi = {
 
 export const searchApi = {
   search: (payload: {
+    kb_ids?: string[];
+    folder_id?: string;
     query: string;
     kb_id?: string;
     mode?: SearchMode;
@@ -301,7 +303,7 @@ export const searchApi = {
 export const llmApi = {
   config: () => request<ApiResponse<LLMConfig>>("/llm/config"),
   test: () =>
-    request<ApiResponse<{ provider: string; model: string; content: string }>>(
+    request<ApiResponse<{ source: string; model: string; connected: boolean }>>(
       "/llm/test",
       {
         method: "POST",
@@ -335,7 +337,11 @@ export const templateApi = {
     content_id: string;
   }) =>
     request<
-      ApiResponse<{ result: Record<string, unknown>; content_title: string }>
+      ApiResponse<{
+        result: Record<string, unknown>;
+        content_title: string;
+        configuration_label?: string;
+      }>
     >("/templates/preview", { method: "POST", body: JSON.stringify(payload) }),
   list: () => request<PaginatedResponse<SummaryTemplate>>("/templates"),
   create: (payload: {
@@ -379,6 +385,8 @@ export const knowledgeApi = {
   tree: (kbId: string) =>
     request<ApiResponse<KnowledgeTree>>(`/points/tree/${kbId}`),
   ask: (payload: {
+    kb_ids?: string[];
+    folder_id?: string;
     question: string;
     kb_id?: string;
     top_k?: number;
@@ -438,6 +446,7 @@ export type OrganizationJob = {
   progress: number;
   error: string | null;
   scope: {
+    destinations?: Record<string, { name: string; kb_id: string }>;
     topic_id?: string | null;
     applied?: boolean;
     rejected?: boolean;
@@ -548,10 +557,19 @@ export const topicApi = {
       method: "POST",
       body: JSON.stringify({ target_id: targetId, expected_version: version }),
     }),
-  place: (pointId: string, topicId: string | null, version: number) =>
+  place: (
+    pointId: string,
+    topicId: string | null,
+    version: number,
+    extra?: { is_primary: boolean; expected_target_version?: number },
+  ) =>
     request<ApiResponse<null>>(`/organization/points/${pointId}/placement`, {
       method: "POST",
-      body: JSON.stringify({ topic_id: topicId, expected_version: version }),
+      body: JSON.stringify({
+        topic_id: topicId,
+        expected_version: version,
+        ...extra,
+      }),
     }),
 };
 
@@ -574,6 +592,97 @@ export const mergeApi = {
     request<PaginatedResponse<MergeHistory>>(
       `/merge/history/list${kbId ? `?kb_id=${encodeURIComponent(kbId)}` : ""}`,
     ),
+};
+
+export type Folder = {
+  id: string;
+  name: string;
+  position: number;
+  auto_classify: boolean;
+  version: number;
+};
+export const folderApi = {
+  list: () => request<ApiResponse<Folder[]>>("/folders"),
+  create: (payload: {
+    name: string;
+    position: number;
+    auto_classify: boolean;
+  }) =>
+    request<ApiResponse<Folder>>("/folders", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  update: (
+    id: string,
+    payload: {
+      name: string;
+      position: number;
+      auto_classify: boolean;
+      expected_version: number;
+    },
+  ) =>
+    request<ApiResponse<Folder>>(`/folders/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  remove: (id: string, version: number) =>
+    request<ApiResponse<null>>(`/folders/${id}?expected_version=${version}`, {
+      method: "DELETE",
+    }),
+};
+export type UserModelConfig = {
+  id: string;
+  name: string;
+  provider: string;
+  model: string;
+  base_url: string;
+  enabled: boolean;
+  version: number;
+  has_key: boolean;
+  key_hint: string;
+};
+export type UserModelDraft = {
+  name: string;
+  provider: string;
+  model: string;
+  base_url?: string;
+  api_key?: string;
+  enabled: boolean;
+  set_default: boolean;
+};
+export type UserModels = {
+  configs: UserModelConfig[];
+  selected: string;
+  key_storage_available: boolean;
+};
+export const userModelApi = {
+  list: () => request<ApiResponse<UserModels>>("/user-models"),
+  create: (payload: UserModelDraft) =>
+    request<ApiResponse<UserModelConfig>>("/user-models", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  update: (
+    id: string,
+    payload: UserModelDraft & { expected_version: number },
+  ) =>
+    request<ApiResponse<UserModelConfig>>(`/user-models/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  select: (config_id: string) =>
+    request<ApiResponse<null>>("/user-models/selection", {
+      method: "POST",
+      body: JSON.stringify({ config_id }),
+    }),
+  remove: (id: string) =>
+    request<ApiResponse<null>>(`/user-models/${id}`, { method: "DELETE" }),
+  deleteKey: (id: string) =>
+    request<ApiResponse<null>>(`/user-models/${id}/key`, { method: "DELETE" }),
+  test: (id: string) =>
+    request<ApiResponse<{ model: string }>>(`/user-models/${id}/test`, {
+      method: "POST",
+    }),
 };
 
 export async function downloadAuthenticatedFile(

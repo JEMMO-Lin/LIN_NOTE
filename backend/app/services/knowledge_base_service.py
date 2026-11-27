@@ -28,6 +28,9 @@ class KnowledgeBaseService:
 
     async def create_kb(self, user_id: str, payload: KnowledgeBaseCreate) -> KnowledgeBase:
         """创建知识库"""
+        if payload.folder_id:
+            from app.services.folder_service import FolderService
+            await FolderService(self.db).owned(user_id, payload.folder_id)
         kb = KnowledgeBase(user_id=user_id, **payload.model_dump())
         self.db.add(kb)
         await self.db.flush()
@@ -56,7 +59,18 @@ class KnowledgeBaseService:
     ) -> KnowledgeBase:
         """更新知识库"""
         kb = await self.get_kb(user_id, kb_id)
-        for field, value in payload.model_dump(exclude_unset=True).items():
+        values = payload.model_dump(exclude_unset=True)
+        expected = values.pop("expected_version", None)
+        if "folder_id" in values:
+            from app.services.folder_service import FolderService
+            from app.core.exceptions import AppException
+            if values["folder_id"]:
+                await FolderService(self.db).owned(user_id, values["folder_id"])
+            claimed = await self.db.execute(update(KnowledgeBase).where(KnowledgeBase.id == kb_id, KnowledgeBase.version == expected).values(version=KnowledgeBase.version + 1))
+            if claimed.rowcount != 1:
+                raise AppException("VERSION_CONFLICT", "知识库已更新，移动前请刷新", 409)
+            await FolderService(self.db).invalidate(user_id)
+        for field, value in values.items():
             setattr(kb, field, value)
         await self.db.flush()
         await self.db.refresh(kb)

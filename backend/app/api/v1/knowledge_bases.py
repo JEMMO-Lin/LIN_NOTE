@@ -2,7 +2,7 @@
 import json
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, BackgroundTasks, Depends
 from fastapi.responses import Response
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -77,12 +77,16 @@ async def update_kb(
 @router.delete("/{kb_id}", response_model=DataResponse)
 async def delete_kb(
     kb_id: str,
+    background_tasks: BackgroundTasks,
     user_id: str = Depends(get_current_user_id),
     db: AsyncSession = Depends(get_db),
 ):
     """删除知识库"""
     service = KnowledgeBaseService(db)
     await service.delete_kb(user_id, kb_id)
+    await db.commit()
+    from app.workers.index_maintenance import remove_library
+    background_tasks.add_task(remove_library, kb_id)
     return DataResponse(message="已删除")
 
 

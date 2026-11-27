@@ -20,7 +20,7 @@ from app.core.config import settings
 
 url = make_url(settings.database_url)
 if not ((url.get_backend_name() == "postgresql" and url.database == "knowflow_test") or
-        (url.get_backend_name() == "sqlite" and Path(url.database).name == ".tmp-organization-verification.db")):
+        (url.get_backend_name() == "sqlite" and Path(url.database).name.startswith(".tmp-organization-verification") and Path(url.database).suffix == ".db")):
     raise RuntimeError("Only the explicitly named disposable databases are accepted")
 
 ids = [str(uuid.uuid4()) for _ in range(4)]

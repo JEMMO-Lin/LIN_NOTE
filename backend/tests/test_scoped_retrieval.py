@@ -41,7 +41,7 @@ def test_node_subtrees_deduplicate_and_wiki_never_crosses_scopes(client, monkeyp
             raise NotImplementedError("test database fallback")
         async def complete(self, prompt, **kwargs):
             return SimpleNamespace(content="根据范围回答：" + prompt)
-    monkeypatch.setattr("app.api.v1.knowledge_points.get_llm_router", lambda: Model())
+    monkeypatch.setattr("app.api.v1.knowledge_points.get_user_llm_router", scoped_router(Model()))
     monkeypatch.setattr(settings, "llm_wiki_publish_threshold", 1)
     def ask(node_id):
         response = client.post("/api/v1/points/ask", headers=headers,
@@ -78,3 +78,9 @@ def test_global_search_authorizes_candidates_before_top_k(client):
     assert response.status_code == 200, response.text
     assert len(response.json()["data"]) == 1
     assert response.json()["data"][0]["kb_id"] == own_kb["id"]
+
+
+def scoped_router(model):
+    async def resolve(*args, **kwargs):
+        return model
+    return resolve

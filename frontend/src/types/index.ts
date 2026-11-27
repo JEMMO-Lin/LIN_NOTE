@@ -25,6 +25,8 @@ export type TokenResponse = {
 };
 
 export type KnowledgeBase = {
+  folder_id: string | null;
+  version: number;
   id: string;
   user_id: string;
   name: string;
@@ -37,6 +39,8 @@ export type KnowledgeBase = {
 };
 
 export type KnowledgeBaseInput = {
+  folder_id?: string | null;
+  expected_version?: number;
   name: string;
   description?: string;
   category?: string;
@@ -74,6 +78,7 @@ export type ContentItem = {
 export type SearchMode = "hybrid" | "vector" | "keyword";
 
 export type SearchResult = {
+  retrieval_backend?: string;
   point_id: string;
   title: string;
   content: string;
@@ -195,6 +200,7 @@ export type AskResponse = {
 };
 
 export type WikiEntry = {
+  query_scope?: { kb_ids?: string[]; topic_id?: string; folder_id?: string };
   id: string;
   kb_id: string | null;
   question: string;

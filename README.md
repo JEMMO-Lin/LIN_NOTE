@@ -2,19 +2,37 @@
 
 自动生长式个人知识体系工具。当前实现覆盖架构文档的 MVP、一期扩展、知识树、RAG 问答、LLM Wiki，以及可观察、可停止的 AI 内容整理流程。
 
-## 知识组织更新（批次一）
+## 知识组织与产品优化
+
+### 第三批：个人模型、文件夹与受控跨库
+
+“设置 → 个人模型配置”支持 OpenAI、Anthropic、DeepSeek、Moonshot、Qwen 和自定义 OpenAI-compatible 服务。新增/编辑、连接测试、默认选择、密钥更换和删除相互独立；编辑时空密钥保留现有值。升级后的用户需明确选择个人配置或“部署默认”，未选择时普通整理可使用标注的本地降级，树/综述/真实试生成会提示配置错误。个人配置失败不会偷偷使用部署付费模型。导入、提纯、摘要、知识点、合并、树、综述、问答、试生成和后台任务共用用户作用域路由。
+
+管理员先安装依赖，在 backend 目录用 `.\.venv\Scripts\python.exe -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"` 生成主密钥，**自行安全保存**到实际环境的 `USER_MODEL_MASTER_KEY`，不要提交或发送给他人。Compose 的 API 与 Celery 共用根目录 `.env`；本地开发使用 backend/.env。未配置或格式无效时禁用密钥保存，不写明文。数据库仅保存 Fernet 密文和掩码；主密钥丢失后无法恢复个人密钥，只能重新录入。此导出不包含任何模型配置/密文，不能替代数据库及主密钥备份。
+
+主密钥轮换：停止 API/worker 并备份数据库，准备旧/新主密钥，通过环境变量 `OLD_USER_MODEL_MASTER_KEY`、`NEW_USER_MODEL_MASTER_KEY` 提供，再执行 `python scripts/rotate_model_master_key.py`。全部记录成功解密后才在同一事务提交；失败回滚。完成后将 API 和 worker 的 `USER_MODEL_MASTER_KEY` 同步替换为新值，再启动服务，最后清除临时轮换变量。恢复旧数据库备份时必须配套旧主密钥。
+
+自定义地址保存与调用前均做 URL/DNS 校验，不跟随模型接口重定向，生产要求 HTTPS 并阻断私网。管理员需要本地模型网关时，使用 `TRUSTED_MODEL_BASE_URLS=["http://localhost:11434/v1"]` 这样的**精确地址白名单**；容器内地址需填写实际可达服务名。此白名单仅由服务端环境配置，不接受前端自行放行。
+
+“我的空间”支持单层文件夹创建、改名、排序、删除和知识库移入/移出；删除文件夹保留所有库。自动跨库归类默认关闭，开启仅授权当前用户、同一文件夹内的库。关闭开关或移出文件夹只停止后续自动关联，不删除已确认关联。知识脉络可显式建立单次库外关联，不打开自动开关；主要位置始终在来源库。范围问答/搜索可显式选择多个库或文件夹，本次查询授权与自动归类开关独立；返回真实来源库/材料，同点去重。Wiki 按库集合、文件夹及成员快照、章节子树隔离，并显示范围类型；来源删除后旧答案失效。
+
+共享索引固定使用部署 `EMBEDDING_PROVIDER`（留空采用部署默认厂商）、`LLM_EMBEDDING_MODEL`、`EMBEDDING_DIMENSIONS`（0 为按返回维度记录）和 `EMBEDDING_INDEX_VERSION`，不使用个人聊天密钥。向量记录和查询核对模型/地址/维度/版本 profile，不混用旧向量；不可用时标注本地文本检索。更改策略后，由管理员显式执行 `python scripts/reindex_knowledge.py --confirm-external-embedding`：先清理共享索引（含遗留孤立记录），再从有效 SQL 内容重建，期间检索可降级；可能调用外部 embedding 服务并产生费用，迁移不会自动重建。自带聊天 Key 不代表完全本地：网页解析的 Jina、部署 embedding 等仍可能访问外部服务，图片 OCR 默认使用本地 Tesseract。
+
+迁移 `885f8642c463` 新增文件夹/个人模型配置及库版本，旧库默认未分组，原材料/知识点保持不变。先按下方备份说明备份，再执行 `alembic upgrade head`；仅需回退第三批时降至 `7c3a4d8f457b`，会删除新增配置密文和分组信息，应优先在副本验证回退。业务删除/合并提交后同步清理或刷新索引，外部索引不可用不阻断已提交业务，SQL 仍是检索和权限权威，可通过显式重建修复索引。
 
 ### 第二批：工作区、导出与模板预览
 
-全局侧栏提供“我的空间、搜索知识、总结模板、数据导出、设置”；当前库提供“概览、章节与材料、知识脉络、知识问答、Wiki”，问答入口直接进入问答模式，切换不触发生成。文件夹和个人模型配置属于第三批，尚未实施。
+全局侧栏提供“我的空间、搜索知识、总结模板、数据导出、设置”；当前库提供“概览、章节与材料、知识脉络、知识问答、Wiki”，问答入口直接进入问答模式，切换不触发生成。第三批已在“我的空间”和“设置”加入文件夹与个人模型。
 
 数据导出页可选择一个或多个自有知识库，下载 JSON 或 Markdown + JSON ZIP。包内包含 schema_version、实体 ID、章节、材料、知识点、标签/别名、位置、来源、综述及库内 Wiki；原文默认不导出，历史需主动勾选。导出不含账户设置、模型凭据和登录令牌，也不提供恢复导入。旧单库接口仍兼容。后端逐库打包，ZIP 超过 4 MB 转临时文件，再以 64 KB 块下载；单库数据仍需在内存中组装，未声明无限容量或性能指标。
 
-模板编辑页提供即时示例、字段排序和详略预览，示例不调用模型。选择自有已提纯材料并点击“使用真实材料试生成”后才调用部署模型，结果不覆盖材料摘要；修改字段、顺序或详略后旧结果标记过期。模型失败或缺少必填字段会报错，不把本地降级展示为真实模型成功。示例和已保存摘要复用 SummaryRenderer。
+模板编辑页提供即时示例、字段排序和详略预览，示例不调用模型。选择自有已提纯材料并点击“使用真实材料试生成”后才调用当前所选模型，结果不覆盖材料摘要；修改字段、顺序或详略后旧结果标记过期。模型失败或缺少必填字段会报错，不把本地降级展示为真实模型成功。示例和已保存摘要复用 SummaryRenderer。
 
 ### 低并发开发检查
 
-本轮蓝屏恢复后重新实现了第二批。默认 Playwright 单 worker、Next 构建单 worker。Windows 检查前可设置 `$env:NODE_OPTIONS='--max-old-space-size=2048'`、`$env:RAYON_NUM_THREADS='1'`，依次执行 lint、typecheck、测试、build，不同时启动开发服务器和生产构建。Node 堆上限不等于全系统内存上限，也不能保证消除系统级蓝屏。未提交代码清除前的恢复副本位于系统临时目录 `LIN_NOTE-batch2-recovery-20261127.zip`，不上传 GitHub。
+本轮保持 Playwright 单 worker、Next 构建单 worker。Windows 检查前可设置 `$env:NODE_OPTIONS='--max-old-space-size=1024'`、`$env:RAYON_NUM_THREADS='1'`，依次执行 lint、typecheck、测试、build，不同时启动开发服务器和生产构建。Node 堆上限不等于全系统内存上限，也不能保证消除系统级蓝屏。第二批清除旧代码前的恢复副本位于系统临时目录 `LIN_NOTE-batch2-recovery-20261127.zip`，不上传 GitHub。
+
+### 第一批：持久化单库知识组织
 
 - 材料标题必填；收藏章节与材料标题分离，可向同一章节追加多份材料，原文独立保存。
 - 持久化主题树支持手工创建、移动、合并、删除、保护及知识点主位置/关联位置。删除章节仅重新安置关联。
@@ -22,7 +40,7 @@
 - 重新整理精确匹配时保留知识点 ID；未匹配旧知识归档，人工关联进入待复核，不参与检索。标签支持规范名和别名。
 - 问答可限定章节及子树，Wiki 区分范围，内容变化使旧回答失效。综述保留历史，来源删除后不展示失效正文。
 
-生产主题任务使用 Celery + Redis，worker 命令为 `celery -A app.workers.celery_app worker --loglevel=info`。本地无队列时，在 **backend/.env** 明确设置 `ORGANIZATION_TASK_BACKEND=background`；该模式随 API 进程退出而中断。`ORGANIZATION_AUTO_CLASSIFY=true` 在已有章节时为处理完成的材料创建归类任务，新增章节或歧义位置仍需确认。
+生产主题任务使用 Celery + Redis，worker 命令为 `celery -A app.workers.celery_app worker --loglevel=info --concurrency=1`。Compose 默认并发 1，可通过 CELERY_WORKER_CONCURRENCY 调整；默认 prefork worker 进程复用事件循环，避免连续任务跨循环复用 PostgreSQL/向量客户端。本地无队列时，在 **backend/.env** 明确设置 `ORGANIZATION_TASK_BACKEND=background`；该模式随 API 进程退出而中断。`ORGANIZATION_AUTO_CLASSIFY=true` 在已有候选章节（含同文件夹候选）时为处理完成材料创建归类任务，新增章节或歧义位置仍需确认。
 
 ### 数据迁移与回退
 

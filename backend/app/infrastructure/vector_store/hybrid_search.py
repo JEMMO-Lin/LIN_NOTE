@@ -39,26 +39,34 @@ class HybridSearchService(ISearchService):
         vector_store: Optional[ChromaVectorStore] = None,
         user_id: str | None = None,
         topic_id: str | None = None,
+        kb_ids: list[str] | None = None,
+        folder_id: str | None = None,
     ):
         self.llm = llm_router
         self.db = db
         self.vector_store = vector_store or get_vector_store()
         self.user_id = user_id
         self.topic_id = topic_id
+        self.kb_ids = kb_ids
+        self.folder_id = folder_id
+        self.retrieval_backend = "local"
 
     async def _authorized_search(self, query, kb_id, mode, top_k):
         from app.models.knowledge_base import KnowledgeBase
         from app.models.organization import TopicPointLink
         from app.services.topic_service import TopicService
         from app.services.knowledge_base_service import KnowledgeBaseService
-        allowed = select(KnowledgeBase.id).where(KnowledgeBase.user_id == self.user_id)
-        if kb_id:
-            await KnowledgeBaseService(self.db).get_kb(self.user_id, kb_id)
-            allowed = allowed.where(KnowledgeBase.id == kb_id)
+        from app.models.organization import TopicNode
+        from app.services.folder_service import FolderService
+        scope = await FolderService(self.db).resolve_scope(self.user_id, kb_id, self.kb_ids, self.folder_id, self.topic_id)
+        owned = select(KnowledgeBase.id).where(KnowledgeBase.user_id == self.user_id)
+        selected = scope["kb_ids"]
+        linked = select(TopicPointLink.point_id).join(TopicNode, TopicPointLink.topic_id == TopicNode.id).where(TopicNode.kb_id.in_(selected), TopicPointLink.status == "confirmed")
         stmt = select(KnowledgePoint).join(ContentItem, KnowledgePoint.content_id == ContentItem.id).where(
-            KnowledgePoint.kb_id.in_(allowed), KnowledgePoint.archived.is_(False),
+            KnowledgePoint.kb_id.in_(owned), KnowledgePoint.archived.is_(False),
             ContentItem.merge_status == "active", ContentItem.distilled_text.is_not(None),
             ContentItem.distilled_text != "",
+            (KnowledgePoint.kb_id.in_(selected)) | (KnowledgePoint.id.in_(linked)),
         )
         if self.topic_id:
             service = TopicService(self.db)
@@ -78,10 +86,12 @@ class HybridSearchService(ISearchService):
         if mode != "keyword":
             try:
                 embedding = await self.llm.embed(query)
+                from app.infrastructure.llm.router import embedding_profile
+                profile = embedding_profile(len(embedding))
                 scores = {}
                 for offset in range(0, len(eligible), 1000):
                     hits = await self.vector_store.query(KNOWLEDGE_POINT_COLLECTION, embedding,
-                        top_k=top_k, where={"point_id": {"$in": eligible[offset:offset + 1000]}})
+                        top_k=top_k, where={"$and": [{"point_id": {"$in": eligible[offset:offset + 1000]}}, {"embedding_profile": profile}]})
                     scores.update({str(hit["id"]): hit["score"] for hit in hits})
                 points = await self.db.scalars(stmt.where(KnowledgePoint.id.in_(scores)))
                 vector_hits = [SearchHit(str(point.id), point.title, point.content, scores[str(point.id)],
@@ -109,6 +119,7 @@ class HybridSearchService(ISearchService):
                 heapq.heappushpop(heap, entry)
         local = [entry[2] for entry in sorted(heap, key=lambda entry: (-entry[0], entry[1]))]
         vector_hits.sort(key=lambda hit: hit.score, reverse=True)
+        self.retrieval_backend = "vector" if vector_hits else "local"
         if mode == "vector":
             return vector_hits[:top_k] or local
         if mode == "keyword":

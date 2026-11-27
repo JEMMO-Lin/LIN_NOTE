@@ -101,27 +101,13 @@ async def test_llm(
     user_id: str = Depends(get_current_user_id),
 ):
     """测试 LLM 连通性"""
-    from app.infrastructure.llm.router import get_llm_router, get_llm_router_with_provider
+    from app.services.user_model_service import get_user_llm_router
     from app.services.interfaces.llm_router import TaskType
-
-    router_instance = get_llm_router_with_provider(payload.provider) if payload.provider else get_llm_router()
+    from app.core.database import async_session_factory
+    async with async_session_factory() as db:
+        router_instance = await get_user_llm_router(db, user_id)
     try:
-        resp = await router_instance.complete(
-            prompt=payload.prompt,
-            task_type=TaskType.ANSWER,
-        )
-        return DataResponse(
-            data={
-                "provider": router_instance._get_provider().provider_name,
-                "model": resp.model,
-                "content": resp.content,
-                "usage": resp.usage,
-            },
-            message="LLM 调用成功",
-        )
-    except Exception as e:
-        return DataResponse(
-            code="LLM_ERROR",
-            message=f"LLM 调用失败: {str(e)}",
-            data=None,
-        )
+        resp = await router_instance.complete(prompt=payload.prompt, task_type=TaskType.ANSWER)
+        return DataResponse(data={"source": router_instance.source, "model": resp.model, "connected": True})
+    except Exception:
+        return DataResponse(code="LLM_ERROR", message="Model connection failed; check your selected configuration.", data=None)

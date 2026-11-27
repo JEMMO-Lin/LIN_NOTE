@@ -171,6 +171,7 @@ class ProviderRegistry:
         return self._providers.get("ollama")
 
     def list_available(self) -> list[dict]:
+        """Return deployment provider availability without credentials."""
         """列出所有可用 Provider"""
         result = []
         for name, p in self._providers.items():
@@ -181,6 +182,12 @@ class ProviderRegistry:
             })
         return result
 
+    def get_exact_provider(self, name):
+        provider = self._providers.get(name)
+        if provider is None or not provider.is_available():
+            raise NotImplementedError("固定部署模型厂商不可用")
+        return provider
+
     def get_model_name(self, provider: str, tier: str) -> str:
         """获取指定厂商指定分级的模型名
 
@@ -190,7 +197,7 @@ class ProviderRegistry:
         3. 厂商默认模型表
         """
         # 1. 全局环境变量覆盖
-        env_key = f"llm_model_{tier}"
+        env_key = "llm_embedding_model" if tier == "embedding" else f"llm_model_{tier}"
         env_val = getattr(settings, env_key, "")
         if env_val:
             return env_val

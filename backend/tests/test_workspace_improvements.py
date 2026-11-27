@@ -73,6 +73,7 @@ def test_preview_is_explicit_validated_and_never_saves_material(client, monkeypa
 
 def test_preview_failure_does_not_report_local_fallback_as_model_success(client, monkeypatch):
     headers = register_and_login(client, "preview-failure")
+    assert client.post("/api/v1/user-models/selection", headers=headers, json={"config_id": "deployment"}).status_code == 200
     kb = create_kb(client, headers)
     content_id = material(kb["id"])
     class Broken:

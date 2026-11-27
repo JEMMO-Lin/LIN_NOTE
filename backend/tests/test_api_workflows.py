@@ -491,6 +491,13 @@ def test_llm_wiki_learns_frequent_questions_and_then_hits(client, monkeypatch):
         },
     ).json()["data"]
 
+    async def seed_valid_wiki_source():
+        async with async_session_factory() as db:
+            item = await db.get(ContentItem, content["id"])
+            item.status, item.distilled_text = "processed", "Interview evidence"
+            db.add(KnowledgePoint(id=content["id"], kb_id=kb["id"], content_id=item.id, title=item.title, content="Interview knowledge"))
+            await db.commit()
+    asyncio.run(seed_valid_wiki_source())
     calls = {"answer": 0, "search": 0}
 
     async def fake_search_documents(self, query, kb_id=None, mode="hybrid", top_k=10):

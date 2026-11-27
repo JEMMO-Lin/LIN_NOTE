@@ -24,7 +24,7 @@ class TemplateService:
         result = await ai.summarize(item.distilled_text, payload.default_style, [field.model_dump() for field in payload.fields])
         if not isinstance(result, dict) or any(field.required and not result.get(field.name) for field in payload.fields):
             raise ValidationError("模型未返回必填字段，请调整模板或重试")
-        return {"result": result, "content_title": item.title, "saved_to_material": False, "configuration_source": "deployment"}
+        return {"result": result, "content_title": item.title, "saved_to_material": False, "configuration_source": getattr(ai.llm, "source", "unknown"), "configuration_label": getattr(ai.llm, "configuration_label", None)}
 
     async def resolve_processing_options(
         self, user_id: str, template_id: str | None = None, style: str | None = None
