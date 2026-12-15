@@ -1,7 +1,7 @@
 ﻿"use client";
 
-import { useEffect, useState } from "react";
-import { SendOutlined } from "@ant-design/icons";
+import { useEffect, useRef, useState } from "react";
+import { PlusOutlined, SendOutlined } from "@ant-design/icons";
 import {
   App,
   Button,
@@ -30,6 +30,7 @@ import type { AskResponse, KnowledgeBase } from "@/types";
 type Props = {
   knowledgeBase: KnowledgeBase | null;
   onOpenContent: (id: string) => void;
+  onImport?: () => void;
   mode: "tree" | "ask";
   knowledgeBases?: KnowledgeBase[];
 };
@@ -37,6 +38,7 @@ type Props = {
 export function KnowledgeView({
   knowledgeBase,
   onOpenContent,
+  onImport,
   mode,
   knowledgeBases = [],
 }: Props) {
@@ -47,6 +49,23 @@ export function KnowledgeView({
   const [topicId, setTopicId] = useState<string>();
   const [topics, setTopics] = useState<TopicNode[]>([]);
   const [scope, setScope] = useState<QueryScope>({ kind: "current" });
+  const askSequence = useRef(0);
+  const kbIdRef = useRef(knowledgeBase?.id);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      askSequence.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    kbIdRef.current = knowledgeBase?.id;
+    askSequence.current += 1;
+  }, [knowledgeBase?.id]);
+
   useEffect(() => {
     if (!knowledgeBase || mode !== "ask") return;
     let active = true;
@@ -55,46 +74,75 @@ export function KnowledgeView({
       .then((result) => {
         if (active) setTopics(result.data.nodes);
       })
-      .catch(() => message.error("章节范围读取失败，请重试"));
+      .catch(() => {
+        if (active) message.error("章节范围读取失败，请重试");
+      });
     return () => {
       active = false;
     };
   }, [knowledgeBase, message, mode]);
 
   const ask = async () => {
-    if (asking) return;
+    if (asking || !knowledgeBase) return;
     if (!question.trim()) {
       message.info("先输入一个问题");
       return;
     }
+    const requestId = ++askSequence.current;
+    const kbId = knowledgeBase.id;
     setAsking(true);
+    setAnswer(null);
     try {
       const result = await knowledgeApi.ask({
         question: question.trim(),
-        ...scopePayload(scope, knowledgeBase?.id),
+        ...scopePayload(scope, kbId),
         top_k: 8,
         topic_id: scope.kind === "current" ? topicId : undefined,
       });
+      if (
+        !mountedRef.current ||
+        requestId !== askSequence.current ||
+        kbIdRef.current !== kbId
+      )
+        return;
       setAnswer(result.data);
     } catch (error) {
+      if (
+        !mountedRef.current ||
+        requestId !== askSequence.current ||
+        kbIdRef.current !== kbId
+      )
+        return;
       message.error(error instanceof ApiError ? error.message : "回答生成失败");
     } finally {
-      setAsking(false);
+      if (
+        mountedRef.current &&
+        requestId === askSequence.current &&
+        kbIdRef.current === kbId
+      )
+        setAsking(false);
     }
   };
 
   if (!knowledgeBase)
-    return <Empty description="创建知识库后即可维护主题树和进行问答" />;
+    return <Empty description="创建知识库后即可维护知识脉络和进行 AI 问答" />;
+  const isAsk = mode === "ask";
   return (
     <div className="knowledge-view view-enter">
       <div className="knowledge-heading">
         <div>
-          <span className="eyebrow">CONNECTED KNOWLEDGE</span>
-          <Typography.Title>看见知识之间的联系。</Typography.Title>
+          <Typography.Title>{isAsk ? "AI 问答" : "知识脉络"}</Typography.Title>
           <Typography.Paragraph>
-            浏览「{knowledgeBase.name}」的持久化章节，或向自己的资料提问。
+            {isAsk
+              ? `基于「${knowledgeBase.name}」的资料生成回答，并附上可追溯的来源。`
+              : `浏览「${knowledgeBase.name}」已保存的章节与知识点。查看页面不会启动 AI 生成任务。`}
           </Typography.Paragraph>
         </div>
+        {onImport && (
+          <Button icon={<PlusOutlined />} onClick={onImport}>
+            添加资料
+          </Button>
+        )}
       </div>
       <ModelSourceNotice />
       {mode === "tree" ? (
@@ -158,8 +206,8 @@ export function KnowledgeView({
           ) : answer ? (
             <div className="answer-card">
               <div className="answer-label">
-                {answer.wiki_hit ? "LLM Wiki 直接命中" : "基于提纯知识生成"}
-                {answer.wiki_created && <Tag color="green">已沉淀到 Wiki</Tag>}
+                {answer.wiki_hit ? "来自已保存的问答" : "根据资料生成"}
+                {answer.wiki_created && <Tag color="green">已保存到精选问答</Tag>}
               </div>
               <Typography.Paragraph className="answer-text">
                 {answer.answer}

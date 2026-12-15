@@ -59,7 +59,7 @@ const navigation = [
   { view: "libraries", label: "我的空间", icon: <AppstoreOutlined /> },
   {
     view: "search",
-    label: "搜索知识",
+    label: "搜索",
     icon: <SearchOutlined />,
     shortcut: "Ctrl / ⌘ K",
   },
@@ -178,7 +178,7 @@ export function Sidebar({
               { view: "overview", label: "概览", icon: <AppstoreOutlined /> },
               {
                 view: "materials",
-                label: "章节与材料",
+                label: "我的资料",
                 icon: <FileTextOutlined />,
               },
               {
@@ -186,8 +186,8 @@ export function Sidebar({
                 label: "知识脉络",
                 icon: <BranchesOutlined />,
               },
-              { view: "ask", label: "知识问答", icon: <MessageOutlined /> },
-              { view: "wiki", label: "知识 Wiki", icon: <ReadOutlined /> },
+              { view: "ask", label: "AI 问答", icon: <MessageOutlined /> },
+              { view: "wiki", label: "精选问答", icon: <ReadOutlined /> },
             ] as const
           ).map((item) => (
             <SidebarNavItem
@@ -231,15 +231,15 @@ export function Sidebar({
           )}
           <div className="kb-list">
             {knowledgeBases.map((kb, index) => {
-              const active =
-                activeView === "overview" && kb.id === activeKnowledgeBaseId;
+              const active = kb.id === activeKnowledgeBaseId;
               const button = (
                 <button
                   className={`kb-nav-item ${active ? "active" : ""}`}
                   aria-label={kb.name}
+                  aria-current={active ? "true" : undefined}
                   onClick={() => {
                     onKnowledgeBaseChange(kb.id);
-                    changeView("overview");
+                    onCloseMobile();
                   }}
                 >
                   <span

@@ -64,7 +64,7 @@ export function WikiView({ knowledgeBase, onOpenContent }: Props) {
         .catch((error) => {
           if (active)
             message.error(
-              error instanceof ApiError ? error.message : "Wiki 加载失败",
+              error instanceof ApiError ? error.message : "精选问答加载失败",
             );
         })
         .finally(() => {
@@ -92,7 +92,7 @@ export function WikiView({ knowledgeBase, onOpenContent }: Props) {
         ),
       );
       setEditing(null);
-      message.success("Wiki 条目已更新");
+      message.success("精选问答已更新");
     } catch (error) {
       if (error instanceof ApiError) message.error(error.message);
     } finally {
@@ -110,7 +110,7 @@ export function WikiView({ knowledgeBase, onOpenContent }: Props) {
         current.map((entry) => (entry.id === item.id ? result.data : entry)),
       );
       message.success(
-        result.data.is_published ? "已发布到 Wiki" : "已取消发布",
+        result.data.is_published ? "已发布到精选问答" : "已取消发布",
       );
     } catch (error) {
       message.error(
@@ -126,7 +126,7 @@ export function WikiView({ knowledgeBase, onOpenContent }: Props) {
     try {
       await wikiApi.remove(id);
       setItems((current) => current.filter((entry) => entry.id !== id));
-      message.success("Wiki 条目已删除");
+      message.success("精选问答已删除");
     } catch (error) {
       message.error(error instanceof ApiError ? error.message : "删除失败");
     } finally {
@@ -138,10 +138,11 @@ export function WikiView({ knowledgeBase, onOpenContent }: Props) {
     <div className="wiki-view view-enter">
       <div className="templates-heading">
         <div>
-          <span className="eyebrow">KNOWLEDGE WIKI</span>
-          <Typography.Title>让答案成为积累。</Typography.Title>
+          <Typography.Title>精选问答</Typography.Title>
           <Typography.Paragraph>
-            管理问答沉淀的候选和已发布条目。已发布答案会在再次提问时优先使用。
+            {knowledgeBase
+              ? `管理「${knowledgeBase.name}」中由 AI 问答沉淀的候选与已发布条目。已发布答案会在再次提问时优先使用。`
+              : "管理由 AI 问答沉淀的候选与已发布条目。已发布答案会在再次提问时优先使用。"}
           </Typography.Paragraph>
         </div>
         <Button
@@ -163,7 +164,7 @@ export function WikiView({ knowledgeBase, onOpenContent }: Props) {
       )}
       <div className="wiki-list">
         <Select
-          aria-label="Wiki 范围类型"
+          aria-label="精选问答范围类型"
           value={scopeKind}
           onChange={(value) => {
             setScopeKind(value);
@@ -242,7 +243,7 @@ export function WikiView({ knowledgeBase, onOpenContent }: Props) {
                   {item.is_published ? "取消发布" : "发布"}
                 </Button>
                 <Popconfirm
-                  title="删除这个 Wiki 条目？"
+                  title="删除这个精选问答条目？"
                   description="内容原文不受影响。"
                   okText="删除"
                   cancelText="取消"
@@ -261,11 +262,11 @@ export function WikiView({ knowledgeBase, onOpenContent }: Props) {
             </article>
           ))
         ) : (
-          <Empty description="还没有 Wiki 条目，先到知识问答中提出一个问题" />
+          <Empty description="还没有精选问答条目，先在 AI 问答中提出一个问题" />
         )}
       </div>
       <Modal
-        title="编辑 Wiki 条目"
+        title="编辑精选问答"
         open={!!editing}
         onCancel={() => setEditing(null)}
         onOk={save}

@@ -3,155 +3,164 @@
 import {
   ArrowRightOutlined,
   BookOutlined,
+  BranchesOutlined,
   FileImageOutlined,
   FileTextOutlined,
   LinkOutlined,
+  MessageOutlined,
   PlusOutlined,
+  ReadOutlined,
   ReloadOutlined,
   SearchOutlined,
   StarOutlined,
 } from "@ant-design/icons";
 import {
-  Button,
-  App,
   Alert,
-  Checkbox,
+  Button,
   Empty,
-  Input,
-  Pagination,
-  Select,
   Skeleton,
+  Space,
   Tag,
   Typography,
 } from "antd";
 import { useEffect, useState } from "react";
-import { ApiError, contentApi, topicApi, type TopicNode } from "@/services/api";
 
+import { ApiError, contentApi, topicApi, type TopicNode } from "@/services/api";
 import type { ContentItem, KnowledgeBase, KnowledgeBaseStats } from "@/types";
 import { formatRelativeDate, sourceMeta, truncate } from "@/utils/format";
+
+export type MaterialsStatusPreset =
+  | "all"
+  | "pending"
+  | "finalizing"
+  | "failed"
+  | "cancelled";
 
 type Props = {
   knowledgeBase: KnowledgeBase | null;
   stats: KnowledgeBaseStats | null;
+  statsStatus: "idle" | "loading" | "success" | "error";
+  statsError: string | null;
   refreshKey: number;
   onImport: () => void;
   onCreateKnowledgeBase: () => void;
   onOpenContent: (id: string) => void;
   onRefresh: () => void;
+  onViewMaterials: (status?: MaterialsStatusPreset) => void;
+  onNavigate: (view: "knowledge" | "ask" | "wiki" | "search") => void;
 };
 
-const PAGE_SIZE = 8;
+type ContentCounts = {
+  pending: number;
+  finalizing: number;
+  failed: number;
+  cancelled: number;
+};
 
 export function OverviewView({
   knowledgeBase,
   stats,
+  statsStatus,
+  statsError,
   refreshKey,
   onImport,
   onCreateKnowledgeBase,
   onOpenContent,
   onRefresh,
+  onViewMaterials,
+  onNavigate,
 }: Props) {
-  const { message } = App.useApp();
-  const [topicNodes, setTopicNodes] = useState<TopicNode[]>([]);
-  const [chapter, setChapter] = useState("all");
-  const [contents, setContents] = useState<ContentItem[]>([]);
-  const [total, setTotal] = useState(0);
-  const [loading, setLoading] = useState(true);
+  const [recent, setRecent] = useState<ContentItem[]>([]);
+  const [recentTotal, setRecentTotal] = useState(0);
+  const [counts, setCounts] = useState<ContentCounts | null>(null);
+  const [countsLoading, setCountsLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
-  const [keyword, setKeyword] = useState("");
-  const [source, setSource] = useState("all");
-  const [status, setStatus] = useState("all");
-  const [sort, setSort] = useState<"newest" | "oldest" | "title">("newest");
-  const [includeMerged, setIncludeMerged] = useState(false);
-  const [page, setPage] = useState(1);
+  const [topics, setTopics] = useState<TopicNode[]>([]);
+  const [topicsLoading, setTopicsLoading] = useState(true);
+  const [topicsError, setTopicsError] = useState("");
+
+  useEffect(() => {
+    if (!knowledgeBase) return;
+    let active = true;
+    Promise.all([
+      contentApi.list(knowledgeBase.id, 1, 5, { sort_by: "newest" }),
+      contentApi.list(knowledgeBase.id, 1, 1, { status: "pending" }),
+      contentApi.list(knowledgeBase.id, 1, 1, { status: "finalizing" }),
+      contentApi.list(knowledgeBase.id, 1, 1, { status: "failed" }),
+      contentApi.list(knowledgeBase.id, 1, 1, { status: "cancelled" }),
+    ])
+      .then(([recentResult, pending, finalizing, failed, cancelled]) => {
+        if (!active) return;
+        setLoadError("");
+        setRecent(recentResult.data);
+        setRecentTotal(recentResult.total);
+        setCounts({
+          pending: pending.total,
+          finalizing: finalizing.total,
+          failed: failed.total,
+          cancelled: cancelled.total,
+        });
+      })
+      .catch((error) => {
+        if (!active) return;
+        setRecent([]);
+        setRecentTotal(0);
+        setCounts(null);
+        setLoadError(
+          error instanceof ApiError ? error.message : "概览数据加载失败",
+        );
+      })
+      .finally(() => {
+        if (active) setCountsLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [knowledgeBase, refreshKey]);
+
   useEffect(() => {
     if (!knowledgeBase) return;
     let active = true;
     topicApi
       .tree(knowledgeBase.id)
       .then((result) => {
-        if (active) setTopicNodes(result.data.nodes);
+        if (!active) return;
+        setTopicsError("");
+        setTopics(result.data.nodes);
       })
-      .catch(() => {
-        if (active) message.error("章节列表读取失败，仍可浏览全部材料");
+      .catch((error) => {
+        if (!active) return;
+        setTopics([]);
+        setTopicsError(
+          error instanceof ApiError ? error.message : "章节概况加载失败",
+        );
+      })
+      .finally(() => {
+        if (active) setTopicsLoading(false);
       });
     return () => {
       active = false;
     };
-  }, [knowledgeBase, message, refreshKey]);
+  }, [knowledgeBase, refreshKey]);
 
   useEffect(() => {
-    if (!knowledgeBase) return;
-    let active = true;
-    const timer = window.setTimeout(
-      async () => {
-        setLoading(true);
-        setLoadError("");
-        try {
-          const result = await contentApi.list(
-            knowledgeBase.id,
-            page,
-            PAGE_SIZE,
-            {
-              keyword: keyword.trim(),
-              source_type: source === "all" ? undefined : source,
-              status: status === "all" ? undefined : status,
-              sort_by: sort,
-              include_merged: includeMerged,
-              topic_id:
-                chapter !== "all" && chapter !== "unclassified"
-                  ? chapter
-                  : undefined,
-              unclassified: chapter === "unclassified",
-            },
-          );
-          if (!active) return;
-          const lastPage = Math.max(1, Math.ceil(result.total / PAGE_SIZE));
-          if (page > lastPage) {
-            setPage(lastPage);
-            return;
-          }
-          setContents(result.data);
-          setTotal(result.total);
-        } catch (error) {
-          if (active)
-            setLoadError(
-              error instanceof ApiError ? error.message : "内容加载失败",
-            );
-        } finally {
-          if (active) setLoading(false);
-        }
-      },
-      keyword ? 250 : 0,
-    );
-    return () => {
-      active = false;
-      window.clearTimeout(timer);
-    };
-  }, [
-    includeMerged,
-    chapter,
-    keyword,
-    knowledgeBase,
-    page,
-    refreshKey,
-    sort,
-    source,
-    status,
-  ]);
-
-  useEffect(() => {
-    if (
-      !contents.some(
-        (item) => item.status === "pending" || item.status === "finalizing",
-      )
-    )
-      return;
+    if (!counts) return;
+    if (counts.pending + counts.finalizing === 0) return;
     const timer = window.setTimeout(onRefresh, 1500);
     return () => window.clearTimeout(timer);
-  }, [contents, onRefresh]);
+  }, [counts, onRefresh]);
 
   const growth = buildGrowthData(stats?.daily_growth || []);
+  const growthTotal = growth.reduce((sum, item) => sum + item.value, 0);
+  const statsReady = statsStatus === "success" && stats !== null;
+  const statsLoading = statsStatus === "loading" || statsStatus === "idle";
+  const statsUnavailable =
+    statsStatus === "error" || (statsStatus === "success" && stats === null);
+  const statsState = statsReady
+    ? "success"
+    : statsLoading
+      ? "loading"
+      : "error";
 
   if (!knowledgeBase) {
     return (
@@ -161,9 +170,9 @@ export function OverviewView({
           <span className="plant-leaf leaf-right" />
           <span className="plant-stem" />
         </div>
-        <Typography.Title level={2}>种下第一个知识库</Typography.Title>
+        <Typography.Title level={2}>创建你的第一个知识库</Typography.Title>
         <Typography.Paragraph type="secondary">
-          为你正在学习、研究或热爱的主题创建一个空间，从第一条内容开始积累。
+          为一个正在学习、研究或热爱的主题创建空间，从第一份资料开始积累。
         </Typography.Paragraph>
         <Button
           type="primary"
@@ -177,12 +186,19 @@ export function OverviewView({
     );
   }
 
+  const processingCount = counts
+    ? counts.pending + counts.finalizing
+    : 0;
+  const attentionCount = counts ? counts.failed + counts.cancelled : 0;
+  const rootTopics = topics.filter((node) => !node.parent_id);
+  const topTopics = [...rootTopics, ...topics.filter((node) => node.parent_id)];
+
   return (
     <div className="overview-view view-enter">
       <section className="overview-hero">
         <div>
           <span className="eyebrow">
-            {knowledgeBase.category || "MY KNOWLEDGE SPACE"}
+            {knowledgeBase.category || "知识库概览"}
           </span>
           <Typography.Title>
             {knowledgeBase.name}
@@ -202,217 +218,425 @@ export function OverviewView({
             </div>
           )}
         </div>
-        <Button
-          type="primary"
-          size="large"
-          icon={<PlusOutlined />}
-          onClick={onImport}
-          className="hero-add-button"
-        >
-          添加内容
-        </Button>
+        <Space wrap className="overview-hero-actions">
+          <Button onClick={() => onViewMaterials()}>全部资料</Button>
+          <Button
+            type="primary"
+            size="large"
+            icon={<PlusOutlined />}
+            onClick={onImport}
+            className="hero-add-button"
+          >
+            添加资料
+          </Button>
+        </Space>
       </section>
 
       <section className="insight-grid">
-        <article className="stat-card stat-card-sage">
+        <article
+          className="stat-card stat-card-sage"
+          data-state={statsState}
+          aria-busy={statsLoading || undefined}
+        >
           <div className="stat-icon">
             <BookOutlined />
           </div>
           <div>
-            <span>收藏内容</span>
-            <strong>{stats?.content_count ?? total}</strong>
-            <small>条内容正在沉淀</small>
+            <span>资料</span>
+            <strong
+              className={
+                statsLoading
+                  ? "stat-pending"
+                  : statsUnavailable
+                    ? "stat-unavailable"
+                    : undefined
+              }
+            >
+              {statsLoading
+                ? "读取中…"
+                : statsUnavailable
+                  ? "—"
+                  : stats?.content_count ?? 0}
+            </strong>
+            <small>
+              {statsLoading
+                ? "正在读取统计"
+                : statsUnavailable
+                  ? "统计暂时不可用"
+                  : "份资料已收进当前知识库"}
+            </small>
           </div>
         </article>
-        <article className="stat-card stat-card-sky">
+        <article
+          className="stat-card stat-card-sky"
+          data-state={statsState}
+          aria-busy={statsLoading || undefined}
+        >
           <div className="stat-icon">
             <StarOutlined />
           </div>
           <div>
             <span>知识点</span>
-            <strong>{stats?.knowledge_point_count ?? 0}</strong>
-            <small>由 AI 提炼和连接</small>
+            <strong
+              className={
+                statsLoading
+                  ? "stat-pending"
+                  : statsUnavailable
+                    ? "stat-unavailable"
+                    : undefined
+              }
+            >
+              {statsLoading
+                ? "读取中…"
+                : statsUnavailable
+                  ? "—"
+                  : stats?.knowledge_point_count ?? 0}
+            </strong>
+            <small>
+              {statsLoading
+                ? "正在读取统计"
+                : statsUnavailable
+                  ? "统计暂时不可用"
+                  : "由 AI 提炼和连接"}
+            </small>
           </div>
         </article>
-        <article className="growth-card">
+        <article
+          className={`growth-card ${statsUnavailable ? "is-error" : ""}`}
+          data-state={statsState}
+          aria-busy={statsLoading || undefined}
+        >
           <div className="growth-copy">
-            <span>近 7 天生长</span>
-            <strong>
-              +{growth.reduce((sum, item) => sum + item.value, 0)}
-              <small> 条</small>
-            </strong>
+            <span>近 7 天新增资料</span>
+            {statsLoading ? (
+              <strong className="stat-pending">读取中…</strong>
+            ) : statsUnavailable ? (
+              <strong className="growth-error-title">统计加载失败</strong>
+            ) : (
+              <strong>
+                +{growthTotal}
+                <small> 份</small>
+              </strong>
+            )}
+            {statsUnavailable && (
+              <small className="growth-error-detail">
+                {statsError || "请稍后重试"}
+              </small>
+            )}
           </div>
-          <div className="mini-bars" aria-label="近七天内容增长">
-            {growth.map((item) => (
-              <div className="mini-bar-column" key={item.label}>
-                <span
-                  className="mini-bar"
-                  style={{ height: `${Math.max(12, item.height)}%` }}
-                  title={`${item.label}：${item.value} 条`}
-                />
-                <small>{item.label}</small>
-              </div>
-            ))}
-          </div>
+          {statsLoading ? (
+            <div
+              className="mini-bars is-loading"
+              aria-label="正在读取近七天统计"
+            >
+              <span>正在读取…</span>
+            </div>
+          ) : statsUnavailable ? (
+            <Button
+              size="small"
+              className="growth-retry"
+              onClick={onRefresh}
+            >
+              重试统计
+            </Button>
+          ) : (
+            <div className="mini-bars" aria-label="近七天新增资料">
+              {growth.map((item) => (
+                <div className="mini-bar-column" key={item.label}>
+                  <span
+                    className="mini-bar"
+                    style={{ height: `${Math.max(12, item.height)}%` }}
+                    title={`${item.label}：${item.value} 份`}
+                  />
+                  <small>{item.label}</small>
+                </div>
+              ))}
+            </div>
+          )}
         </article>
       </section>
 
-      <section className="content-section">
+      {loadError ? (
+        <Alert
+          className="overview-alert"
+          type="error"
+          showIcon
+          message={loadError}
+          action={<Button onClick={onRefresh}>重试</Button>}
+        />
+      ) : (
+        <>
+          {counts?.failed ? (
+            <Alert
+              className="overview-alert"
+              type="error"
+              showIcon
+              message={`${counts.failed} 份资料整理失败`}
+              description="打开资料详情可以查看原因并重新整理。"
+              action={
+                <Button size="small" onClick={() => onViewMaterials("failed")}>
+                  查看并重试
+                </Button>
+              }
+            />
+          ) : null}
+          {counts?.cancelled ? (
+            <Alert
+              className="overview-alert"
+              type="warning"
+              showIcon
+              message={`${counts.cancelled} 份资料已停止整理`}
+              description="需要时可以打开资料重新整理。"
+              action={
+                <Button
+                  size="small"
+                  onClick={() => onViewMaterials("cancelled")}
+                >
+                  去处理
+                </Button>
+              }
+            />
+          ) : null}
+          {processingCount > 0 ? (
+            <Alert
+              className="overview-alert"
+              type="info"
+              showIcon
+              message={`${processingCount} 份资料正在整理`}
+              description="整理完成后，摘要和知识点会自动更新。"
+              action={
+                <Button size="small" onClick={() => onViewMaterials()}>
+                  查看
+                </Button>
+              }
+            />
+          ) : null}
+        </>
+      )}
+
+      <section className="content-section overview-recent">
         <div className="section-heading-row">
           <div>
-            <Typography.Title level={3}>最近内容</Typography.Title>
+            <Typography.Title level={3}>最近添加</Typography.Title>
             <Typography.Text type="secondary">
-              共 {total} 条，继续回看会产生新的连接。
+              {recentTotal
+                ? `当前知识库共 ${recentTotal} 份资料，先看看最近收进来的内容。`
+                : "收进来的资料会按时间出现在这里。"}
             </Typography.Text>
           </div>
-          <Button type="text" icon={<ReloadOutlined />} onClick={onRefresh}>
-            刷新
-          </Button>
+          <Space>
+            <Button type="text" icon={<ReloadOutlined />} onClick={onRefresh}>
+              刷新
+            </Button>
+            <Button type="link" onClick={() => onViewMaterials()}>
+              查看全部 <ArrowRightOutlined />
+            </Button>
+          </Space>
         </div>
 
-        <div className="content-toolbar">
-          <Select
-            aria-label="收藏章节筛选"
-            value={chapter}
-            onChange={(value) => {
-              setChapter(value);
-              setPage(1);
-            }}
-            options={[
-              { value: "all", label: "全部章节" },
-              { value: "unclassified", label: "未设置收藏章节" },
-              ...topicNodes.map((node) => ({
-                value: node.id,
-                label: `${node.name}（含子章节）`,
-              })),
-            ]}
-          />
-          <Input
-            allowClear
-            prefix={<SearchOutlined />}
-            placeholder="在当前知识库中筛选"
-            aria-label="在当前知识库中筛选"
-            value={keyword}
-            onChange={(event) => {
-              setKeyword(event.target.value);
-              setPage(1);
-            }}
-          />
-          <Select
-            aria-label="内容来源"
-            value={source}
-            onChange={(value) => {
-              setSource(value);
-              setPage(1);
-            }}
-            options={[
-              { value: "all", label: "全部来源" },
-              { value: "text", label: "文本" },
-              { value: "url", label: "链接" },
-              { value: "image", label: "图片" },
-            ]}
-          />
-          <Select
-            aria-label="整理状态"
-            value={status}
-            onChange={(value) => {
-              setStatus(value);
-              setPage(1);
-            }}
-            options={[
-              { value: "all", label: "全部状态" },
-              { value: "pending", label: "整理中" },
-              { value: "finalizing", label: "正在写入" },
-              { value: "processed", label: "已整理" },
-              { value: "failed", label: "整理失败" },
-              { value: "cancelled", label: "已停止" },
-            ]}
-          />
-          <Select
-            aria-label="内容排序"
-            value={sort}
-            onChange={(value) => {
-              setSort(value);
-              setPage(1);
-            }}
-            options={[
-              { value: "newest", label: "最新优先" },
-              { value: "oldest", label: "最早优先" },
-              { value: "title", label: "按标题排序" },
-            ]}
-          />
-          <Checkbox
-            checked={includeMerged}
-            onChange={(event) => {
-              setIncludeMerged(event.target.checked);
-              setPage(1);
-            }}
-          >
-            显示已合并内容
-          </Checkbox>
-        </div>
-
-        {loadError ? (
-          <Alert
-            type="error"
-            showIcon
-            message={loadError}
-            action={<Button onClick={onRefresh}>重试</Button>}
-          />
-        ) : loading ? (
-          <div className="content-grid">
-            {[1, 2, 3, 4].map((item) => (
-              <div className="content-card skeleton-card" key={item}>
-                <Skeleton active paragraph={{ rows: 3 }} />
+        {countsLoading ? (
+          <div className="overview-recent-list">
+            {[1, 2, 3].map((item) => (
+              <div className="recent-content-item is-skeleton" key={item}>
+                <Skeleton active paragraph={{ rows: 1 }} />
               </div>
             ))}
           </div>
-        ) : contents.length ? (
-          <>
-            <div className="content-grid">
-              {contents.map((item) => (
-                <ContentCard key={item.id} item={item} onOpen={onOpenContent} />
-              ))}
-            </div>
-            {total > PAGE_SIZE && (
-              <Pagination
-                current={page}
-                pageSize={PAGE_SIZE}
-                total={total}
-                showSizeChanger={false}
-                onChange={setPage}
-                className="content-pagination"
+        ) : loadError ? (
+          <Empty
+            image={Empty.PRESENTED_IMAGE_SIMPLE}
+            description="最近资料暂时读取失败"
+          >
+            <Button onClick={onRefresh}>重试</Button>
+          </Empty>
+        ) : recent.length ? (
+          <div className="overview-recent-list">
+            {recent.map((item) => (
+              <RecentContentItem
+                key={item.id}
+                item={item}
+                onOpen={onOpenContent}
               />
-            )}
-          </>
+            ))}
+          </div>
         ) : (
           <div className="content-empty">
             <Empty
               image={Empty.PRESENTED_IMAGE_SIMPLE}
-              description={
-                keyword || source !== "all" || status !== "all"
-                  ? "没有符合筛选的内容"
-                  : "这里还空着，收进第一条内容吧"
-              }
+              description="还没有资料，先添加第一份资料吧"
             >
-              {!keyword && source === "all" && status === "all" && (
-                <Button
-                  type="primary"
-                  icon={<PlusOutlined />}
-                  onClick={onImport}
-                >
-                  添加内容
-                </Button>
-              )}
+              <Button type="primary" icon={<PlusOutlined />} onClick={onImport}>
+                添加资料
+              </Button>
             </Empty>
           </div>
         )}
       </section>
+
+      <section className="overview-lower-grid">
+        <article className="overview-panel">
+          <Typography.Title level={3}>快捷入口</Typography.Title>
+          <div className="quick-actions">
+            <button
+              className="quick-action-button"
+              aria-label="添加新资料"
+              onClick={onImport}
+            >
+              <PlusOutlined />
+              <span>添加资料</span>
+            </button>
+            <button
+              className="quick-action-button"
+              aria-label="打开我的资料"
+              onClick={() => onViewMaterials()}
+            >
+              <FileTextOutlined />
+              <span>我的资料</span>
+            </button>
+            <button
+              className="quick-action-button"
+              aria-label="打开知识脉络"
+              onClick={() => onNavigate("knowledge")}
+            >
+              <BranchesOutlined />
+              <span>知识脉络</span>
+            </button>
+            <button
+              className="quick-action-button"
+              aria-label="打开 AI 问答"
+              onClick={() => onNavigate("ask")}
+            >
+              <MessageOutlined />
+              <span>AI 问答</span>
+            </button>
+            <button
+              className="quick-action-button"
+              aria-label="打开精选问答"
+              onClick={() => onNavigate("wiki")}
+            >
+              <ReadOutlined />
+              <span>精选问答</span>
+            </button>
+            <button
+              className="quick-action-button"
+              aria-label="打开搜索"
+              onClick={() => onNavigate("search")}
+            >
+              <SearchOutlined />
+              <span>搜索</span>
+            </button>
+          </div>
+        </article>
+
+        <article className="overview-panel">
+          <Typography.Title level={3}>整理状态</Typography.Title>
+          {countsLoading ? (
+            <Skeleton active paragraph={{ rows: 2 }} />
+          ) : counts ? (
+            <>
+              <p className="overview-panel-note">
+                {recentTotal === 0
+                  ? "还没有资料。添加资料后，这里会显示整理进度和需要处理的项目。"
+                  : attentionCount === 0 && processingCount === 0
+                    ? "当前资料均已整理完成，没有需要处理的失败或已停止项目。"
+                    : `待整理 ${attentionCount} 份，正在整理 ${processingCount} 份。`}
+              </p>
+              <ul className="status-list">
+                <li>
+                  <span>整理中（含正在写入）</span>
+                  <strong>{processingCount}</strong>
+                </li>
+                <li>
+                  <span>整理失败</span>
+                  <strong>{counts.failed}</strong>
+                </li>
+                <li>
+                  <span>已停止</span>
+                  <strong>{counts.cancelled}</strong>
+                </li>
+              </ul>
+              {attentionCount > 0 && (
+                <Button
+                  type="link"
+                  className="panel-link-button"
+                  onClick={() =>
+                    onViewMaterials(counts.failed > 0 ? "failed" : "cancelled")
+                  }
+                >
+                  查看待处理资料 <ArrowRightOutlined />
+                </Button>
+              )}
+            </>
+          ) : (
+            <p className="overview-panel-note">整理状态暂时无法读取。</p>
+          )}
+        </article>
+
+        <article className="overview-panel">
+          <Typography.Title level={3}>结构概况</Typography.Title>
+          {topicsLoading ? (
+            <Skeleton active paragraph={{ rows: 2 }} />
+          ) : topicsError ? (
+            <>
+              <p className="overview-panel-note">{topicsError}</p>
+              <Button
+                type="link"
+                className="panel-link-button"
+                onClick={onRefresh}
+              >
+                重试
+              </Button>
+            </>
+          ) : topics.length ? (
+            <>
+              <p className="overview-panel-note">
+                已保存 {topics.length} 个章节，其中 {rootTopics.length}{" "}
+                个顶层章节。
+                {statsReady
+                  ? `共 ${stats?.knowledge_point_count ?? 0} 个知识点。`
+                  : statsLoading
+                    ? "知识点数量读取中。"
+                    : "知识点数量暂时不可用。"}
+              </p>
+              <div className="overview-topic-tags">
+                {topTopics.slice(0, 6).map((node) => (
+                  <Tag bordered={false} key={node.id}>
+                    {node.parent_id ? "↳ " : ""}
+                    {node.name}
+                  </Tag>
+                ))}
+                {topics.length > 6 && <Tag>+{topics.length - 6}</Tag>}
+              </div>
+              <Button
+                type="link"
+                className="panel-link-button"
+                onClick={() => onNavigate("knowledge")}
+              >
+                查看知识脉络 <ArrowRightOutlined />
+              </Button>
+            </>
+          ) : (
+            <>
+              <p className="overview-panel-note">
+                还没有保存的章节。可以到知识脉络手动创建章节，或按需使用 AI 生成。
+              </p>
+              <Button
+                type="link"
+                className="panel-link-button"
+                onClick={() => onNavigate("knowledge")}
+              >
+                打开知识脉络 <ArrowRightOutlined />
+              </Button>
+            </>
+          )}
+        </article>
+      </section>
+
     </div>
   );
 }
 
-function ContentCard({
+function RecentContentItem({
   item,
   onOpen,
 }: {
@@ -428,40 +652,41 @@ function ContentCard({
     ) : (
       <FileTextOutlined />
     );
+  const statusText =
+    item.status === "failed"
+      ? "整理失败，可打开重试"
+      : item.status === "cancelled"
+        ? "整理已停止，可重新整理"
+        : item.status === "pending"
+          ? "AI 正在整理…"
+          : item.status === "finalizing"
+            ? "正在写入结果…"
+            : item.summary
+              ? truncate(item.summary, 110)
+              : "暂无摘要，打开查看内容";
 
   return (
-    <button className="content-card" onClick={() => onOpen(item.id)}>
-      <div className="content-card-top">
-        <span className={`content-source-icon ${meta.className}`}>{icon}</span>
-        <span className="content-date">
-          {formatRelativeDate(item.created_at)}
-        </span>
-      </div>
-      <h3>{item.title}</h3>
-      {item.summary ? (
-        <p>{truncate(item.summary, 100)}</p>
-      ) : (
-        <div
-          className={`processing-line ${item.status === "failed" || item.status === "cancelled" ? "is-failed" : ""}`}
+    <button className="recent-content-item" onClick={() => onOpen(item.id)}>
+      <span className={`content-source-icon ${meta.className}`}>{icon}</span>
+      <span className="recent-content-copy">
+        <strong>{item.title}</strong>
+        <small
+          className={
+            item.status === "failed" || item.status === "cancelled"
+              ? "is-attention"
+              : ""
+          }
         >
-          <span />
-          {item.status === "failed"
-            ? "AI 整理未完成"
-            : item.status === "cancelled"
-              ? "AI 整理已停止"
-              : item.status === "finalizing"
-                ? "正在写入结果…"
-                : item.status === "processed"
-                  ? "暂无摘要，打开查看内容"
-                  : "AI 正在提炼…"}
-        </div>
-      )}
-      <div className="content-card-footer">
+          {statusText}
+        </small>
+      </span>
+      <span className="recent-content-meta">
         <Tag bordered={false} className={`source-tag ${meta.className}`}>
           {meta.label}
         </Tag>
-        <ArrowRightOutlined />
-      </div>
+        <small>{formatRelativeDate(item.created_at)}</small>
+      </span>
+      <ArrowRightOutlined className="recent-content-arrow" />
     </button>
   );
 }

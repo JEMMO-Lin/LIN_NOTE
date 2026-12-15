@@ -15,7 +15,8 @@ import { ContentDetailDrawer } from "@/components/content-detail-drawer";
 import { ImportDrawer } from "@/components/import-drawer";
 import { KnowledgeBaseModal } from "@/components/knowledge-base-modal";
 import { KnowledgeView } from "@/components/knowledge-view";
-import { OverviewView } from "@/components/overview-view";
+import { MaterialsView } from "@/components/materials-view";
+import { OverviewView, type MaterialsStatusPreset } from "@/components/overview-view";
 import { SearchView } from "@/components/search-view";
 import { SettingsView } from "@/components/settings-view";
 import { Sidebar, type WorkspaceView } from "@/components/sidebar";
@@ -26,6 +27,28 @@ import { ExportView } from "@/components/export-view";
 import { ApiError, authApi, knowledgeBaseApi } from "@/services/api";
 import { useAppStore } from "@/stores/app-store";
 import type { KnowledgeBase, KnowledgeBaseStats } from "@/types";
+
+const VIEW_LABELS: Record<WorkspaceView, string> = {
+  libraries: "我的空间",
+  overview: "概览",
+  materials: "我的资料",
+  search: "搜索",
+  knowledge: "知识脉络",
+  ask: "AI 问答",
+  wiki: "精选问答",
+  templates: "总结模板",
+  export: "数据导出",
+  settings: "设置",
+};
+
+const LIBRARY_VIEWS: WorkspaceView[] = [
+  "overview",
+  "materials",
+  "search",
+  "knowledge",
+  "ask",
+  "wiki",
+];
 
 export function Workspace() {
   const router = useRouter();
@@ -47,8 +70,17 @@ export function Workspace() {
   const setSidebarCollapsed = useAppStore((state) => state.setSidebarCollapsed);
 
   const [view, setView] = useState<WorkspaceView>("overview");
+  const [materialsPreset, setMaterialsPreset] = useState<{
+    status: MaterialsStatusPreset;
+    nonce: number;
+  }>({ status: "all", nonce: 0 });
   const [loadingShell, setLoadingShell] = useState(true);
-  const [stats, setStats] = useState<KnowledgeBaseStats | null>(null);
+  const [statsState, setStatsState] = useState<{
+    kbId: string;
+    status: "loading" | "success" | "error";
+    data: KnowledgeBaseStats | null;
+    error: string | null;
+  } | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
   const refreshData = useCallback(
     () => setRefreshKey((value) => value + 1),
@@ -113,23 +145,38 @@ export function Workspace() {
 
   useEffect(() => {
     if (!token || loadingShell || !activeKnowledgeBaseId) return;
+    const kbId = activeKnowledgeBaseId;
     let active = true;
-    knowledgeBaseApi
-      .stats(activeKnowledgeBaseId)
-      .then((result) => {
-        if (active) setStats(result.data);
-      })
-      .catch((error) => {
-        if (active && !handleSessionError(error)) message.error("统计加载失败");
-      });
+    const timer = window.setTimeout(() => {
+      if (!active) return;
+      setStatsState({ kbId, status: "loading", data: null, error: null });
+      knowledgeBaseApi
+        .stats(kbId)
+        .then((result) => {
+          if (!active) return;
+          setStatsState({
+            kbId,
+            status: "success",
+            data: result.data,
+            error: null,
+          });
+        })
+        .catch((error) => {
+          if (!active) return;
+          if (handleSessionError(error)) return;
+          const detail =
+            error instanceof ApiError ? error.message : "统计加载失败";
+          setStatsState({ kbId, status: "error", data: null, error: detail });
+        });
+    }, 0);
     return () => {
       active = false;
+      window.clearTimeout(timer);
     };
   }, [
     activeKnowledgeBaseId,
     handleSessionError,
     loadingShell,
-    message,
     refreshKey,
     token,
   ]);
@@ -198,6 +245,11 @@ export function Workspace() {
           await knowledgeBaseApi.remove(item.id);
           const next = knowledgeBases.filter((kb) => kb.id !== item.id);
           setKnowledgeBases(next);
+          if (item.id === activeKnowledgeBaseId) {
+            setSelectedContentId(null);
+            setMaterialsPreset({ status: "all", nonce: 0 });
+            if (!next.length) setView("overview");
+          }
           message.success("知识库已删除");
         } catch (error) {
           message.error(error instanceof ApiError ? error.message : "删除失败");
@@ -213,11 +265,55 @@ export function Workspace() {
   };
 
   const changeView = (nextView: WorkspaceView) => {
+    if (nextView === "materials") {
+      setMaterialsPreset((current) => ({
+        status: "all",
+        nonce: current.nonce + 1,
+      }));
+    }
     setView(nextView);
     window.requestAnimationFrame(() =>
       window.scrollTo({ top: 0, behavior: "smooth" }),
     );
   };
+
+  const openMaterials = (status: MaterialsStatusPreset = "all") => {
+    setMaterialsPreset((current) => ({ status, nonce: current.nonce + 1 }));
+    setView("materials");
+    window.requestAnimationFrame(() =>
+      window.scrollTo({ top: 0, behavior: "smooth" }),
+    );
+  };
+
+  const changeKnowledgeBase = (id: string) => {
+    const switching = id !== activeKnowledgeBaseId;
+    const libraryView = LIBRARY_VIEWS.includes(view);
+    if (switching) setActiveKnowledgeBaseId(id);
+    if (!switching && libraryView) return;
+    setSelectedContentId(null);
+    setImportOpen(false);
+    setMaterialsPreset({ status: "all", nonce: 0 });
+    if (!libraryView) setView("overview");
+    window.requestAnimationFrame(() =>
+      window.scrollTo({ top: 0, behavior: "smooth" }),
+    );
+  };
+
+  const activePageLabel = VIEW_LABELS[view];
+  const isLibraryView = LIBRARY_VIEWS.includes(view);
+  const topbarLibraryLabel = isLibraryView
+    ? activeKnowledgeBase?.name || "未选择知识库"
+    : "KnowFlow";
+  const statsForActive =
+    activeKnowledgeBaseId && statsState?.kbId === activeKnowledgeBaseId
+      ? statsState
+      : null;
+  const statsStatus: "idle" | "loading" | "success" | "error" =
+    activeKnowledgeBaseId ? statsForActive?.status || "loading" : "idle";
+  const statsData =
+    statsForActive?.status === "success" ? statsForActive.data : null;
+  const statsError =
+    statsForActive?.status === "error" ? statsForActive.error : null;
 
   if (!hydrated || (token && loadingShell)) {
     return (
@@ -247,7 +343,7 @@ export function Workspace() {
         onCollapse={() => setSidebarCollapsed(!sidebarCollapsed)}
         onCloseMobile={closeMobileSidebar}
         onViewChange={changeView}
-        onKnowledgeBaseChange={setActiveKnowledgeBaseId}
+        onKnowledgeBaseChange={changeKnowledgeBase}
         onCreateKnowledgeBase={openCreateKb}
         onEditKnowledgeBase={openEditKb}
         onDeleteKnowledgeBase={deleteKnowledgeBase}
@@ -264,22 +360,62 @@ export function Workspace() {
             icon={<MenuOutlined />}
             onClick={() => setMobileSidebarOpen(true)}
           />
-          <strong>KnowFlow</strong>
-          {activeKnowledgeBase && view === "overview" ? (
-            <Button
-              type="primary"
-              shape="circle"
-              icon={<PlusOutlined />}
-              onClick={() => setImportOpen(true)}
-            />
-          ) : (
+          <div className="mobile-context">
+            <small>{topbarLibraryLabel}</small>
+            <strong>{activePageLabel}</strong>
+          </div>
+          <div className="mobile-header-actions">
+            {activeKnowledgeBase && isLibraryView ? (
+              <Button
+                type="primary"
+                shape="circle"
+                size="small"
+                aria-label="添加资料"
+                icon={<PlusOutlined />}
+                onClick={() => setImportOpen(true)}
+              />
+            ) : null}
             <Button
               type="text"
               shape="circle"
+              aria-label="打开搜索"
               icon={<SearchOutlined />}
-              onClick={() => setView("search")}
+              onClick={() => changeView("search")}
             />
-          )}
+          </div>
+        </header>
+
+        <header className="workspace-topbar">
+          <div className="workspace-topbar-context">
+            <span className="topbar-kb" title={topbarLibraryLabel}>
+              {topbarLibraryLabel}
+            </span>
+            <span className="topbar-sep" aria-hidden="true">
+              /
+            </span>
+            <strong className="topbar-page">{activePageLabel}</strong>
+          </div>
+          <div className="workspace-topbar-actions">
+            <button
+              type="button"
+              className="topbar-search"
+              aria-label="打开搜索"
+              onClick={() => changeView("search")}
+            >
+              <SearchOutlined />
+              <span>搜索</span>
+              <kbd>Ctrl / ⌘ K</kbd>
+            </button>
+            {activeKnowledgeBase && isLibraryView ? (
+              <Button
+                type="primary"
+                icon={<PlusOutlined />}
+                onClick={() => setImportOpen(true)}
+              >
+                添加资料
+              </Button>
+            ) : null}
+          </div>
         </header>
 
         <div className="workspace-scroll">
@@ -290,19 +426,40 @@ export function Workspace() {
               onCreate={openCreateKb}
               onEnter={(id) => {
                 setActiveKnowledgeBaseId(id);
+                setSelectedContentId(null);
+                setImportOpen(false);
+                setMaterialsPreset({ status: "all", nonce: 0 });
                 setView("overview");
               }}
             />
           )}
-          {(view === "overview" || view === "materials") && (
+          {view === "overview" && (
             <OverviewView
               key={activeKnowledgeBaseId}
               knowledgeBase={activeKnowledgeBase}
-              stats={stats?.kb_id === activeKnowledgeBaseId ? stats : null}
+              stats={statsData}
+              statsStatus={statsStatus}
+              statsError={statsError}
               refreshKey={refreshKey}
               onImport={() => setImportOpen(true)}
               onCreateKnowledgeBase={openCreateKb}
               onOpenContent={setSelectedContentId}
+              onRefresh={refreshData}
+              onViewMaterials={openMaterials}
+              onNavigate={changeView}
+            />
+          )}
+          {view === "materials" && (
+            <MaterialsView
+              key={`${activeKnowledgeBaseId}-${materialsPreset.nonce}`}
+              knowledgeBase={activeKnowledgeBase}
+              refreshKey={refreshKey}
+              initialStatus={materialsPreset.status}
+              onImport={() => setImportOpen(true)}
+              onCreateKnowledgeBase={openCreateKb}
+              onOpenContent={(id) => {
+                setSelectedContentId(id);
+              }}
               onRefresh={refreshData}
             />
           )}
@@ -321,6 +478,7 @@ export function Workspace() {
               knowledgeBases={knowledgeBases}
               mode={view === "ask" ? "ask" : "tree"}
               onOpenContent={setSelectedContentId}
+              onImport={() => setImportOpen(true)}
             />
           )}
           {view === "templates" && (
@@ -406,7 +564,7 @@ export function Workspace() {
             if (!knowledgeBases.length) openCreateKb();
           }}
         >
-          {knowledgeBases.length ? "开始探索" : "创建第一个知识库"}
+          {knowledgeBases.length ? "开始探索" : "创建你的第一个知识库"}
         </Button>
       </Modal>
     </main>

@@ -47,10 +47,27 @@ export function SearchView({
   const [results, setResults] = useState<SearchResult[]>([]);
   const [loading, setLoading] = useState(false);
   const [searched, setSearched] = useState(false);
+  const searchSequence = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      searchSequence.current += 1;
+    };
+  }, []);
 
   useEffect(() => {
     inputRef.current?.focus();
   }, []);
+
+  const resetResults = () => {
+    searchSequence.current += 1;
+    setResults([]);
+    setSearched(false);
+    setLoading(false);
+  };
 
   const search = async () => {
     if (loading) return;
@@ -59,8 +76,10 @@ export function SearchView({
       inputRef.current?.focus();
       return;
     }
+    const requestId = ++searchSequence.current;
     setLoading(true);
     setSearched(true);
+    setResults([]);
     try {
       const result = await searchApi.search({
         query: query.trim(),
@@ -68,21 +87,27 @@ export function SearchView({
         mode,
         top_k: 20,
       });
+      if (!mountedRef.current || requestId !== searchSequence.current) return;
       setResults(result.data);
     } catch (error) {
+      if (!mountedRef.current || requestId !== searchSequence.current) return;
       message.error(error instanceof ApiError ? error.message : "搜索失败");
     } finally {
-      setLoading(false);
+      if (mountedRef.current && requestId === searchSequence.current)
+        setLoading(false);
     }
   };
+
+  const activeKb = knowledgeBases.find((kb) => kb.id === activeKnowledgeBaseId);
 
   return (
     <div className="search-view view-enter">
       <div className="search-heading">
-        <span className="eyebrow">FIND THE RIGHT IDEA</span>
-        <Typography.Title>在你的知识里，找到答案。</Typography.Title>
+        <Typography.Title>搜索</Typography.Title>
         <Typography.Paragraph>
-          既能匹配关键词，也能理解相近的意思。
+          {activeKb
+            ? `当前知识库「${activeKb.name}」；可以检索当前库、指定多个知识库或文件夹，既能匹配关键词，也能理解相近的意思。`
+            : "可以检索知识库、多个知识库或文件夹，既能匹配关键词，也能理解相近的意思。"}
         </Typography.Paragraph>
       </div>
 
@@ -110,15 +135,18 @@ export function SearchView({
             value={scope}
             onChange={(value) => {
               setScope(value);
-              setResults([]);
-              setSearched(false);
+              resetResults();
             }}
             knowledgeBases={knowledgeBases}
           />
           {scope.kind === "current" && (
             <Select
+              aria-label="搜索知识库"
               value={kbId}
-              onChange={setKbId}
+              onChange={(value) => {
+                setKbId(value);
+                resetResults();
+              }}
               placeholder="选择知识库"
               options={knowledgeBases.map((kb) => ({
                 value: kb.id,
@@ -128,7 +156,10 @@ export function SearchView({
           )}
           <Select<SearchMode>
             value={mode}
-            onChange={setMode}
+            onChange={(value) => {
+              setMode(value);
+              resetResults();
+            }}
             options={[
               { value: "hybrid", label: "智能混合" },
               { value: "keyword", label: "精确关键词" },
