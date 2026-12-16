@@ -147,7 +147,6 @@ export function SettingsView({
   return (
     <div className="settings-view view-enter">
       <div className="settings-heading">
-        <span className="eyebrow">YOUR PRIVATE SPACE</span>
         <Typography.Title>设置</Typography.Title>
         <Typography.Paragraph>
           查看当前服务连接与 AI 能力。敏感配置只保存在后端，不会发送到浏览器。

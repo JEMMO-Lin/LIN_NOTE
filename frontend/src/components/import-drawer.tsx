@@ -207,15 +207,15 @@ export function ImportDrawer({
 
         message.success(
           selectedFiles.length === 1
-            ? "图片已收进来，AI 正在整理"
-            : `${selectedFiles.length} 张图片已收进来，AI 正在整理`,
+            ? "图片已添加，AI 正在整理"
+            : `${selectedFiles.length} 张图片已添加，AI 正在整理`,
         );
         reset();
         onClose();
         return;
       }
 
-      message.success("内容已收进来，AI 正在整理");
+      message.success("资料已添加，AI 正在整理");
       reset();
       onClose();
     } catch (error) {
@@ -280,8 +280,7 @@ export function ImportDrawer({
       }
     >
       <div className="drawer-heading">
-        <span className="eyebrow">ADD TO YOUR SPACE</span>
-        <Typography.Title level={2}>收进一条新内容</Typography.Title>
+        <Typography.Title level={2}>添加资料</Typography.Title>
         {open && <ModelSourceNotice />}
         <Typography.Paragraph>
           将保存到「{knowledgeBase?.name || "尚未选择知识库"}
@@ -333,19 +332,19 @@ export function ImportDrawer({
           <>
             <Form.Item
               name="title"
-              label="材料标题"
+              label="资料标题"
               rules={[
-                { required: true, whitespace: true, message: "请填写材料标题" },
+                { required: true, whitespace: true, message: "请填写资料标题" },
                 { max: 500 },
               ]}
             >
-              <Input placeholder="为这份材料填写清楚的标题" />
+              <Input placeholder="为这份资料填写清楚的标题" />
             </Form.Item>
             {knowledgeBase && (
               <Form.Item
                 name="collection_topic_id"
-                label="默认收藏章节"
-                extra="这是归类倾向，材料中的知识点仍可分属不同主题。"
+                label="所属章节"
+                extra="这是归类倾向，资料中的知识点仍可分属不同章节。"
               >
                 <TopicPicker kbId={knowledgeBase.id} />
               </Form.Item>
@@ -408,9 +407,7 @@ export function ImportDrawer({
             <div className="mode-illustration mode-link">
               <LinkOutlined />
             </div>
-            <Typography.Title level={4}>
-              把值得留下的链接交给 KnowFlow
-            </Typography.Title>
+            <Typography.Title level={4}>导入链接内容</Typography.Title>
             <Typography.Paragraph type="secondary">
               支持常见网页内容。若平台限制读取，系统会提示你改用文本方式。
             </Typography.Paragraph>
@@ -435,7 +432,7 @@ export function ImportDrawer({
             <div className="mode-illustration mode-image">
               <FileImageOutlined />
             </div>
-            <Typography.Title level={4}>从截图里提取知识</Typography.Title>
+            <Typography.Title level={4}>上传图片并识别</Typography.Title>
             <Typography.Paragraph type="secondary">
               适合课件、书页、聊天截图和无法复制的内容。
             </Typography.Paragraph>

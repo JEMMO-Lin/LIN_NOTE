@@ -86,7 +86,7 @@ export function TopicPicker({
   return (
     <div>
       <TreeSelect
-        aria-label="收藏章节"
+        aria-label="所属章节"
         treeDataSimpleMode
         treeData={options}
         value={value || undefined}
@@ -94,7 +94,7 @@ export function TopicPicker({
         disabled={disabled || !tree}
         style={{ width: "100%" }}
         onChange={(value) => onChange?.(value || null)}
-        placeholder="AI 建议（先保存为未归类）"
+        placeholder="AI 建议（先保存为未分类）"
       />
       <Button
         type="link"
@@ -108,7 +108,7 @@ export function TopicPicker({
       </Button>
       <Modal
         open={open}
-        title="新建收藏章节"
+        title="新建章节"
         onCancel={() => setOpen(false)}
         onOk={create}
         confirmLoading={saving}

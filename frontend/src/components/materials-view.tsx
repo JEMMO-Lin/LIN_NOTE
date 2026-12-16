@@ -214,7 +214,7 @@ export function MaterialsView({
 
         <div className="content-toolbar">
           <Select
-            aria-label="收藏章节筛选"
+            aria-label="章节筛选"
             value={chapter}
             onChange={(value) => {
               setChapter(value);

@@ -130,7 +130,6 @@ export function TemplatesView({
     <div className="templates-view view-enter">
       <div className="templates-heading">
         <div>
-          <span className="eyebrow">SHAPE YOUR SUMMARY</span>
           <Typography.Title>总结模板</Typography.Title>
           <Typography.Paragraph>
             定义 AI 每次应该提取哪些字段，以及内容需要多详细。

@@ -35,8 +35,7 @@ export function ExportView({
     <section className="templates-view view-enter">
       <Typography.Title>数据导出</Typography.Title>
       <p>
-        选择自有知识库，导出章节、材料、知识点、标签及别名、位置、综述和库内
-        Wiki。
+        选择自有知识库，导出章节、资料、知识点、标签及别名、位置、综述和库内精选问答。
       </p>
       <Alert
         type="info"

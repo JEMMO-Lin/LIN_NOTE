@@ -173,10 +173,10 @@ export function WikiView({ knowledgeBase, onOpenContent }: Props) {
           style={{ minWidth: 180, marginBottom: 12 }}
           options={[
             { value: "all", label: "全部范围类型" },
-            { value: "library", label: "单库 / 全局历史" },
-            { value: "topic", label: "章节子树" },
-            { value: "multiple", label: "库集合" },
-            { value: "folder", label: "文件夹联合" },
+            { value: "library", label: "单个知识库 / 历史记录" },
+            { value: "topic", label: "当前章节及子章节" },
+            { value: "multiple", label: "多个知识库" },
+            { value: "folder", label: "搜索整个文件夹" },
           ]}
         />
         {loading ? (
@@ -192,12 +192,12 @@ export function WikiView({ knowledgeBase, onOpenContent }: Props) {
                 <Tag>提问 {item.ask_count} 次</Tag>
                 <Tag>
                   {kind(item) === "folder"
-                    ? "文件夹联合"
+                    ? "搜索整个文件夹"
                     : kind(item) === "multiple"
-                      ? "库集合"
+                      ? "多个知识库"
                       : kind(item) === "topic"
-                        ? "章节子树"
-                        : "单库 / 全局历史"}
+                        ? "当前章节及子章节"
+                        : "单个知识库 / 历史记录"}
                 </Tag>
                 {item.query_scope?.kb_ids && (
                   <small>范围库 ID：{item.query_scope.kb_ids.join("、")}</small>

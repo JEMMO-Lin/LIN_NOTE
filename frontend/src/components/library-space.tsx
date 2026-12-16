@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useEffect, useState } from "react";
+import { useMemo, useState } from "react";
 import {
   Alert,
   App,
@@ -25,46 +25,50 @@ import type { KnowledgeBase } from "@/types";
 
 export function LibrarySpace({
   knowledgeBases,
+  folders,
+  foldersStatus,
+  foldersError,
+  onFoldersChange,
+  onFolderCreated,
+  onRetryFolders,
   onRefresh,
   onCreate,
   onEnter,
 }: {
   knowledgeBases: KnowledgeBase[];
+  folders: Folder[];
+  foldersStatus: "loading" | "success" | "error";
+  foldersError: string | null;
+  onFoldersChange: (
+    updater: Folder[] | ((current: Folder[]) => Folder[]),
+  ) => void;
+  onFolderCreated: (folder: Folder) => void;
+  onRetryFolders: () => void;
   onRefresh: () => void;
   onCreate: () => void;
   onEnter: (id: string) => void;
 }) {
   const { message } = App.useApp();
-  const [folders, setFolders] = useState<Folder[]>([]);
   const [editing, setEditing] = useState<Folder | null>(null);
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [form] = Form.useForm();
-  const load = useCallback(async () => {
-    try {
-      setFolders((await folderApi.list()).data);
-    } catch (error) {
-      message.error(
-        error instanceof ApiError ? error.message : "文件夹加载失败",
-      );
-    }
-  }, [message]);
-  useEffect(() => {
-    let active = true;
-    folderApi
-      .list()
-      .then((result) => {
-        if (active) setFolders(result.data);
-      })
-      .catch(() => message.error("文件夹加载失败"));
-    return () => {
-      active = false;
-    };
-  }, [message]);
+  const orderedFolders = useMemo(
+    () =>
+      [...folders].sort(
+        (left, right) =>
+          left.position - right.position || left.name.localeCompare(right.name),
+      ),
+    [folders],
+  );
+  const knownFolderIds = new Set(orderedFolders.map((folder) => folder.id));
+  const ungroupedLibraries = knowledgeBases.filter(
+    (kb) => !kb.folder_id || !knownFolderIds.has(kb.folder_id),
+  );
   const edit = (folder?: Folder) => {
     setEditing(folder || null);
     form.setFieldsValue(
-      folder || { name: "", position: folders.length, auto_classify: false },
+      folder || { name: "", position: orderedFolders.length, auto_classify: false },
     );
     setOpen(true);
   };
@@ -72,14 +76,21 @@ export function LibrarySpace({
     const values = await form.validateFields();
     setSaving(true);
     try {
-      if (editing)
-        await folderApi.update(editing.id, {
+      if (editing) {
+        const result = await folderApi.update(editing.id, {
           ...values,
           expected_version: editing.version,
         });
-      else await folderApi.create(values);
+        onFoldersChange((current) =>
+          current.map((item) =>
+            item.id === result.data.id ? result.data : item,
+          ),
+        );
+      } else {
+        const result = await folderApi.create(values);
+        onFolderCreated(result.data);
+      }
       setOpen(false);
-      await load();
     } catch (error) {
       message.error(error instanceof ApiError ? error.message : "保存失败");
     } finally {
@@ -98,64 +109,88 @@ export function LibrarySpace({
       onRefresh();
     }
   };
+  const removeFolder = async (folder: Folder) => {
+    try {
+      await folderApi.remove(folder.id, folder.version);
+      onFoldersChange((current) =>
+        current.filter((item) => item.id !== folder.id),
+      );
+      onRefresh();
+    } catch (error) {
+      message.error(error instanceof ApiError ? error.message : "删除失败");
+    }
+  };
   return (
     <section className="templates-view view-enter">
       <Typography.Title>我的空间</Typography.Title>
-      <p>单层文件夹组织知识库。移动或删除文件夹保留材料与已确认关联。</p>
-      <Space>
+      <p>单层文件夹组织知识库。移动或删除文件夹保留资料与已确认关联。</p>
+      <Space wrap>
         <Button onClick={onCreate}>新建知识库</Button>
         <Button onClick={() => edit()}>新建文件夹</Button>
       </Space>
-      {[...folders, null].map((folder) => (
-        <section key={folder?.id || "ungrouped"} style={{ marginTop: 24 }}>
-          <Space wrap>
-            <Typography.Title level={3}>
-              {folder?.name || "未分组"}
-            </Typography.Title>
-            {folder && (
-              <>
-                <Tag>
-                  {folder.auto_classify
-                    ? "允许自动跨库归类"
-                    : "自动跨库归类关闭"}
-                </Tag>
-                <Button onClick={() => edit(folder)}>编辑文件夹</Button>
-                <Popconfirm
-                  okText="删除"
-                  cancelText="保留"
-                  title="删除文件夹？知识库将移到未分组。"
-                  onConfirm={async () => {
-                    try {
-                      await folderApi.remove(folder.id, folder.version);
-                      await load();
-                      onRefresh();
-                    } catch (error) {
-                      message.error(
-                        error instanceof ApiError ? error.message : "删除失败",
-                      );
-                    }
-                  }}
-                >
-                  <Button danger>删除文件夹</Button>
-                </Popconfirm>
-              </>
-            )}
-          </Space>
-          <div className="template-grid">
-            {knowledgeBases
-              .filter((kb) => (kb.folder_id || null) === (folder?.id || null))
-              .map((kb) => (
+      {foldersStatus === "error" && (
+        <Alert
+          type="warning"
+          showIcon
+          style={{ marginTop: 16 }}
+          message="文件夹分组加载失败"
+          description={
+            foldersError ||
+            "知识库仍可进入和移动；可重试读取文件夹分组。"
+          }
+          action={
+            <Button size="small" onClick={onRetryFolders}>
+              重试
+            </Button>
+          }
+        />
+      )}
+      {[...orderedFolders, null].map((folder) => {
+        const libraries = folder
+          ? knowledgeBases.filter((kb) => kb.folder_id === folder.id)
+          : ungroupedLibraries;
+        return (
+          <section key={folder?.id || "ungrouped"} style={{ marginTop: 24 }}>
+            <Space wrap>
+              <Typography.Title level={3}>
+                {folder?.name || "未分组"}
+              </Typography.Title>
+              {folder && (
+                <>
+                  <Tag>
+                    {folder.auto_classify
+                      ? "允许自动跨库归类"
+                      : "自动跨库归类关闭"}
+                  </Tag>
+                  <Button onClick={() => edit(folder)}>编辑文件夹</Button>
+                  <Popconfirm
+                    okText="删除"
+                    cancelText="保留"
+                    title="删除文件夹？知识库将移到未分组。"
+                    onConfirm={() => removeFolder(folder)}
+                  >
+                    <Button danger>删除文件夹</Button>
+                  </Popconfirm>
+                </>
+              )}
+            </Space>
+            <div className="template-grid">
+              {libraries.map((kb) => (
                 <article key={kb.id} className="template-card">
                   <h3>{kb.name}</h3>
                   <p>{kb.description || "持续积累主题知识"}</p>
                   <Select
                     aria-label={`移动知识库 ${kb.name}`}
-                    value={kb.folder_id || undefined}
+                    value={
+                      kb.folder_id && knownFolderIds.has(kb.folder_id)
+                        ? kb.folder_id
+                        : undefined
+                    }
                     allowClear
                     placeholder="未分组"
                     style={{ width: "100%", marginBottom: 12 }}
                     onChange={(value) => void move(kb, value)}
-                    options={folders.map((item) => ({
+                    options={orderedFolders.map((item) => ({
                       value: item.id,
                       label: item.name,
                     }))}
@@ -163,9 +198,10 @@ export function LibrarySpace({
                   <Button onClick={() => onEnter(kb.id)}>进入知识库</Button>
                 </article>
               ))}
-          </div>
-        </section>
-      ))}
+            </div>
+          </section>
+        );
+      })}
       <Modal
         okText="保存文件夹"
         cancelText="取消"
@@ -190,7 +226,7 @@ export function LibrarySpace({
           <Alert
             type="warning"
             message="开启后允许同一用户、同一文件夹内的知识库自动建立知识点关联"
-            description="不移动原始材料；含糊位置和新增章节仍需确认。关闭后仅停止后续自动关联，保留已确认关系。"
+            description="不移动原始资料；含糊位置和新增章节仍需确认。关闭后仅停止后续自动关联，保留已确认关系。"
           />
           <Form.Item name="auto_classify" valuePropName="checked">
             <Checkbox>允许自动跨库归类（默认关闭）</Checkbox>

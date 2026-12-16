@@ -51,12 +51,12 @@ export function QueryScopePicker({
         options={[
           { value: "current", label: "当前知识库" },
           { value: "multiple", label: "选择多个知识库" },
-          { value: "folder", label: "文件夹联合查询" },
+          { value: "folder", label: "搜索整个文件夹" },
         ]}
       />
       {value.kind === "multiple" && (
         <Select
-          aria-label="联合查询知识库"
+          aria-label="选择多个知识库"
           mode="multiple"
           style={{ minWidth: 240 }}
           placeholder="选择知识库"
@@ -70,7 +70,7 @@ export function QueryScopePicker({
       )}
       {value.kind === "folder" && (
         <Select
-          aria-label="联合查询文件夹"
+          aria-label="选择文件夹"
           style={{ minWidth: 240 }}
           placeholder="选择文件夹"
           value={value.folderId}
@@ -82,7 +82,7 @@ export function QueryScopePicker({
         />
       )}
       {value.kind !== "current" && (
-        <small>仅授权本次联合查询，不开启自动跨库归类。</small>
+        <small>仅用于本次搜索，不开启自动跨库归类。</small>
       )}
     </Space>
   );

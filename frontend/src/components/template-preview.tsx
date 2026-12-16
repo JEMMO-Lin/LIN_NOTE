@@ -32,8 +32,8 @@ export function TemplatePreview({
       style === "brief"
         ? "按主题积累知识，保留来源。"
         : style === "detailed"
-          ? "示例：先保存来源材料，再提取独立知识点，核对来源并建立章节关联。适用于持续学习，区分已验证结论与待核实推断。"
-          : "示例：保存材料，提取独立知识，按主题组织并保留来源证据。",
+          ? "示例：先保存来源资料，再提取独立知识点，核对来源并建立章节关联。适用于持续学习，区分已验证结论与待核实推断。"
+          : "示例：保存资料，提取独立知识，按主题组织并保留来源证据。",
     ]),
   );
   const [selectedKb, setSelectedKb] = useState<string>();
@@ -58,7 +58,7 @@ export function TemplatePreview({
         .then((response) => {
           if (active) setItems(response.data);
         })
-        .catch(() => message.error("材料读取失败"));
+        .catch(() => message.error("资料读取失败"));
     }, 250);
     return () => {
       active = false;
@@ -100,11 +100,11 @@ export function TemplatePreview({
       ) : (
         <Empty description="添加字段后查看示例" />
       )}
-      <Typography.Title level={4}>真实材料试生成</Typography.Title>
+      <Typography.Title level={4}>真实资料试生成</Typography.Title>
       <Alert
         type="info"
         message="调用当前所选模型，可能产生费用"
-        description="仅显式点击后调用；试生成不覆盖材料摘要。"
+        description="仅显式点击后调用；试生成不覆盖资料摘要。"
       />
       <ModelSourceNotice />
       <Select
@@ -118,17 +118,17 @@ export function TemplatePreview({
         options={knowledgeBases.map((kb) => ({ value: kb.id, label: kb.name }))}
       />
       <Select
-        aria-label="试用材料"
+        aria-label="试用资料"
         showSearch
         filterOption={false}
         onSearch={setKeyword}
         value={contentId}
         onChange={setContentId}
-        placeholder="搜索并选择已提纯材料"
+        placeholder="搜索并选择已提纯资料"
         options={items.map((item) => ({ value: item.id, label: item.title }))}
       />
       <Button disabled={!contentId} loading={busy} onClick={generate}>
-        使用真实材料试生成
+        使用真实资料试生成
       </Button>
       {actual && (
         <>

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   BulbOutlined,
@@ -9,7 +9,7 @@ import {
   PlusOutlined,
   SearchOutlined,
 } from "@ant-design/icons";
-import { App, Button, Modal, Skeleton } from "antd";
+import { App, Button, Modal, Skeleton, Typography } from "antd";
 
 import { ContentDetailDrawer } from "@/components/content-detail-drawer";
 import { ImportDrawer } from "@/components/import-drawer";
@@ -24,7 +24,13 @@ import { TemplatesView } from "@/components/templates-view";
 import { WikiView } from "@/components/wiki-view";
 import { LibrarySpace } from "@/components/library-space";
 import { ExportView } from "@/components/export-view";
-import { ApiError, authApi, knowledgeBaseApi } from "@/services/api";
+import {
+  ApiError,
+  authApi,
+  folderApi,
+  knowledgeBaseApi,
+  type Folder,
+} from "@/services/api";
 import { useAppStore } from "@/stores/app-store";
 import type { KnowledgeBase, KnowledgeBaseStats } from "@/types";
 
@@ -70,6 +76,21 @@ export function Workspace() {
   const setSidebarCollapsed = useAppStore((state) => state.setSidebarCollapsed);
 
   const [view, setView] = useState<WorkspaceView>("overview");
+  const [folders, setFolders] = useState<Folder[]>([]);
+  const [libraryStatus, setLibraryStatus] = useState<
+    "loading" | "success" | "error"
+  >("loading");
+  const [libraryError, setLibraryError] = useState<string | null>(null);
+  const [foldersStatus, setFoldersStatus] = useState<
+    "loading" | "success" | "error"
+  >("loading");
+  const [foldersError, setFoldersError] = useState<string | null>(null);
+  const foldersRequestSeq = useRef(0);
+  const foldersCompleteRef = useRef(false);
+  const librariesRequestSeq = useRef(0);
+  const mobileMenuButtonRef = useRef<HTMLButtonElement | HTMLAnchorElement>(
+    null,
+  );
   const [materialsPreset, setMaterialsPreset] = useState<{
     status: MaterialsStatusPreset;
     nonce: number;
@@ -87,7 +108,15 @@ export function Workspace() {
     [],
   );
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
-  const closeMobileSidebar = useCallback(() => setMobileSidebarOpen(false), []);
+  const closeMobileSidebar = useCallback(() => {
+    setMobileSidebarOpen(false);
+    if (
+      typeof window !== "undefined" &&
+      window.matchMedia("(max-width: 820px)").matches
+    ) {
+      window.requestAnimationFrame(() => mobileMenuButtonRef.current?.focus());
+    }
+  }, []);
   const [kbModalOpen, setKbModalOpen] = useState(false);
   const [editingKb, setEditingKb] = useState<KnowledgeBase | null>(null);
   const [importOpen, setImportOpen] = useState(false);
@@ -102,9 +131,21 @@ export function Workspace() {
     [activeKnowledgeBaseId, knowledgeBases],
   );
 
+  const resetUserScopedState = useCallback(() => {
+    foldersRequestSeq.current += 1;
+    foldersCompleteRef.current = false;
+    librariesRequestSeq.current += 1;
+    setFolders([]);
+    setFoldersStatus("loading");
+    setFoldersError(null);
+    setLibraryStatus("loading");
+    setLibraryError(null);
+  }, []);
+
   const handleSessionError = useCallback(
     (error: unknown) => {
       if (error instanceof ApiError && error.status === 401) {
+        resetUserScopedState();
         signOut();
         message.info("登录状态已失效，请重新登录");
         router.replace("/login");
@@ -112,26 +153,107 @@ export function Workspace() {
       }
       return false;
     },
-    [message, router, signOut],
+    [message, resetUserScopedState, router, signOut],
+  );
+
+  const loadFolders = useCallback(async () => {
+    const requestId = ++foldersRequestSeq.current;
+    foldersCompleteRef.current = false;
+    setFoldersStatus("loading");
+    setFoldersError(null);
+    try {
+      const result = await folderApi.list();
+      if (requestId !== foldersRequestSeq.current) return;
+      setFolders(result.data);
+      setFoldersStatus("success");
+      foldersCompleteRef.current = true;
+    } catch (error) {
+      if (requestId !== foldersRequestSeq.current) return;
+      if (handleSessionError(error)) return;
+      foldersCompleteRef.current = false;
+      const detail =
+        error instanceof ApiError ? error.message : "文件夹加载失败";
+      setFoldersStatus("error");
+      setFoldersError(detail);
+    }
+  }, [handleSessionError]);
+
+  const replaceFolders = useCallback(
+    (updater: Folder[] | ((current: Folder[]) => Folder[])) => {
+      const listWasComplete = foldersCompleteRef.current;
+      foldersRequestSeq.current += 1;
+      setFolders(updater);
+      if (listWasComplete) {
+        setFoldersStatus("success");
+        setFoldersError(null);
+      } else {
+        setFoldersStatus("error");
+        setFoldersError(
+          (current) => current || "文件夹列表尚未完整加载，请重试",
+        );
+      }
+    },
+    [],
+  );
+
+  const addFolderFromCreate = useCallback(
+    (created: Folder) => {
+      const listWasComplete = foldersCompleteRef.current;
+      foldersRequestSeq.current += 1;
+      setFolders((current) => [
+        ...current.filter((item) => item.id !== created.id),
+        created,
+      ]);
+      if (listWasComplete) {
+        setFoldersStatus("success");
+        setFoldersError(null);
+        return;
+      }
+      void loadFolders();
+    },
+    [loadFolders],
   );
 
   const loadKnowledgeBases = useCallback(async () => {
-    try {
-      const [result, profile] = await Promise.all([
-        knowledgeBaseApi.list(),
-        authApi.me(),
-      ]);
-      setKnowledgeBases(result.data);
-      setUser(profile.data);
-    } catch (error) {
-      if (!handleSessionError(error)) {
-        message.error(
-          error instanceof ApiError ? error.message : "知识库加载失败",
-        );
-      }
-    } finally {
+    const requestId = ++librariesRequestSeq.current;
+    setLibraryStatus("loading");
+    setLibraryError(null);
+    const [kbResult, meResult] = await Promise.allSettled([
+      knowledgeBaseApi.list(),
+      authApi.me(),
+    ]);
+    if (requestId !== librariesRequestSeq.current) return;
+    let sessionExpired = false;
+    if (kbResult.status === "rejected" && handleSessionError(kbResult.reason))
+      sessionExpired = true;
+    if (meResult.status === "rejected" && handleSessionError(meResult.reason))
+      sessionExpired = true;
+    if (sessionExpired) {
       setLoadingShell(false);
+      return;
     }
+    if (kbResult.status === "fulfilled") {
+      setKnowledgeBases(kbResult.value.data);
+      setLibraryStatus("success");
+    } else {
+      const detail =
+        kbResult.reason instanceof ApiError
+          ? kbResult.reason.message
+          : "知识库加载失败";
+      setLibraryStatus("error");
+      setLibraryError(detail);
+      message.error(detail);
+    }
+    if (meResult.status === "fulfilled") {
+      setUser(meResult.value.data);
+    } else {
+      message.error(
+        meResult.reason instanceof ApiError
+          ? meResult.reason.message
+          : "账户资料加载失败",
+      );
+    }
+    setLoadingShell(false);
   }, [handleSessionError, message, setKnowledgeBases, setUser]);
 
   useEffect(() => {
@@ -140,8 +262,12 @@ export function Workspace() {
       router.replace("/login");
       return;
     }
-    void loadKnowledgeBases();
-  }, [hydrated, loadKnowledgeBases, router, token]);
+    const task = window.setTimeout(() => {
+      void loadKnowledgeBases();
+      void loadFolders();
+    }, 0);
+    return () => window.clearTimeout(task);
+  }, [hydrated, loadFolders, loadKnowledgeBases, router, token]);
 
   useEffect(() => {
     if (!token || loadingShell || !activeKnowledgeBaseId) return;
@@ -260,6 +386,7 @@ export function Workspace() {
   };
 
   const logout = () => {
+    resetUserScopedState();
     signOut();
     router.replace("/login");
   };
@@ -314,6 +441,10 @@ export function Workspace() {
     statsForActive?.status === "success" ? statsForActive.data : null;
   const statsError =
     statsForActive?.status === "error" ? statsForActive.error : null;
+  const showLibraryState =
+    knowledgeBases.length === 0 &&
+    (libraryStatus === "loading" || libraryStatus === "error") &&
+    view !== "settings";
 
   if (!hydrated || (token && loadingShell)) {
     return (
@@ -339,11 +470,19 @@ export function Workspace() {
         mobileOpen={mobileSidebarOpen}
         activeView={view}
         knowledgeBases={knowledgeBases}
+        folders={folders}
+        libraryStatus={libraryStatus}
+        libraryError={libraryError}
+        foldersStatus={foldersStatus}
+        foldersError={foldersError}
         activeKnowledgeBaseId={activeKnowledgeBaseId}
         onCollapse={() => setSidebarCollapsed(!sidebarCollapsed)}
         onCloseMobile={closeMobileSidebar}
         onViewChange={changeView}
         onKnowledgeBaseChange={changeKnowledgeBase}
+        onImport={() => setImportOpen(true)}
+        onRetryLibraries={() => void loadKnowledgeBases()}
+        onRetryFolders={() => void loadFolders()}
         onCreateKnowledgeBase={openCreateKb}
         onEditKnowledgeBase={openEditKb}
         onDeleteKnowledgeBase={deleteKnowledgeBase}
@@ -353,6 +492,7 @@ export function Workspace() {
       <div className="workspace-main">
         <header className="mobile-header">
           <Button
+            ref={mobileMenuButtonRef}
             type="text"
             aria-label="打开侧栏"
             aria-expanded={mobileSidebarOpen}
@@ -419,84 +559,123 @@ export function Workspace() {
         </header>
 
         <div className="workspace-scroll">
-          {view === "libraries" && (
-            <LibrarySpace
-              knowledgeBases={knowledgeBases}
-              onRefresh={() => void loadKnowledgeBases()}
-              onCreate={openCreateKb}
-              onEnter={(id) => {
-                setActiveKnowledgeBaseId(id);
-                setSelectedContentId(null);
-                setImportOpen(false);
-                setMaterialsPreset({ status: "all", nonce: 0 });
-                setView("overview");
-              }}
-            />
-          )}
-          {view === "overview" && (
-            <OverviewView
-              key={activeKnowledgeBaseId}
-              knowledgeBase={activeKnowledgeBase}
-              stats={statsData}
-              statsStatus={statsStatus}
-              statsError={statsError}
-              refreshKey={refreshKey}
-              onImport={() => setImportOpen(true)}
-              onCreateKnowledgeBase={openCreateKb}
-              onOpenContent={setSelectedContentId}
-              onRefresh={refreshData}
-              onViewMaterials={openMaterials}
-              onNavigate={changeView}
-            />
-          )}
-          {view === "materials" && (
-            <MaterialsView
-              key={`${activeKnowledgeBaseId}-${materialsPreset.nonce}`}
-              knowledgeBase={activeKnowledgeBase}
-              refreshKey={refreshKey}
-              initialStatus={materialsPreset.status}
-              onImport={() => setImportOpen(true)}
-              onCreateKnowledgeBase={openCreateKb}
-              onOpenContent={(id) => {
-                setSelectedContentId(id);
-              }}
-              onRefresh={refreshData}
-            />
-          )}
-          {view === "search" && (
-            <SearchView
-              key={activeKnowledgeBaseId}
-              knowledgeBases={knowledgeBases}
-              activeKnowledgeBaseId={activeKnowledgeBaseId}
-              onOpenContent={setSelectedContentId}
-            />
-          )}
-          {(view === "knowledge" || view === "ask") && (
-            <KnowledgeView
-              key={`${activeKnowledgeBaseId}-${view}`}
-              knowledgeBase={activeKnowledgeBase}
-              knowledgeBases={knowledgeBases}
-              mode={view === "ask" ? "ask" : "tree"}
-              onOpenContent={setSelectedContentId}
-              onImport={() => setImportOpen(true)}
-            />
-          )}
-          {view === "templates" && (
-            <TemplatesView knowledgeBases={knowledgeBases} />
-          )}
-          {view === "export" && <ExportView knowledgeBases={knowledgeBases} />}
-          {view === "wiki" && (
-            <WikiView
-              key={activeKnowledgeBaseId}
-              knowledgeBase={activeKnowledgeBase}
-              onOpenContent={setSelectedContentId}
-            />
-          )}
-          {view === "settings" && (
-            <SettingsView
-              onSignOut={logout}
-              knowledgeBase={activeKnowledgeBase}
-            />
+          {showLibraryState ? (
+            <section className="workspace-state-panel view-enter">
+              {libraryStatus === "loading" ? (
+                <>
+                  <Typography.Title level={2}>
+                    正在读取知识库…
+                  </Typography.Title>
+                  <Skeleton active paragraph={{ rows: 4 }} />
+                </>
+              ) : (
+                <>
+                  <Typography.Title level={2}>
+                    知识库加载失败
+                  </Typography.Title>
+                  <Typography.Paragraph type="secondary">
+                    {libraryError ||
+                      "暂时无法读取知识库，请检查服务连接后重试。"}
+                  </Typography.Paragraph>
+                  <Button
+                    type="primary"
+                    onClick={() => void loadKnowledgeBases()}
+                  >
+                    重试加载知识库
+                  </Button>
+                </>
+              )}
+            </section>
+          ) : (
+            <>
+              {view === "libraries" && (
+                <LibrarySpace
+                  knowledgeBases={knowledgeBases}
+                  folders={folders}
+                  foldersStatus={foldersStatus}
+                  foldersError={foldersError}
+                  onFoldersChange={replaceFolders}
+                  onFolderCreated={addFolderFromCreate}
+                  onRetryFolders={() => void loadFolders()}
+                  onRefresh={() => void loadKnowledgeBases()}
+                  onCreate={openCreateKb}
+                  onEnter={(id) => {
+                    setActiveKnowledgeBaseId(id);
+                    setSelectedContentId(null);
+                    setImportOpen(false);
+                    setMaterialsPreset({ status: "all", nonce: 0 });
+                    setView("overview");
+                  }}
+                />
+              )}
+              {view === "overview" && (
+                <OverviewView
+                  key={activeKnowledgeBaseId}
+                  knowledgeBase={activeKnowledgeBase}
+                  stats={statsData}
+                  statsStatus={statsStatus}
+                  statsError={statsError}
+                  refreshKey={refreshKey}
+                  onImport={() => setImportOpen(true)}
+                  onCreateKnowledgeBase={openCreateKb}
+                  onOpenContent={setSelectedContentId}
+                  onRefresh={refreshData}
+                  onViewMaterials={openMaterials}
+                  onNavigate={changeView}
+                />
+              )}
+              {view === "materials" && (
+                <MaterialsView
+                  key={`${activeKnowledgeBaseId}-${materialsPreset.nonce}`}
+                  knowledgeBase={activeKnowledgeBase}
+                  refreshKey={refreshKey}
+                  initialStatus={materialsPreset.status}
+                  onImport={() => setImportOpen(true)}
+                  onCreateKnowledgeBase={openCreateKb}
+                  onOpenContent={(id) => {
+                    setSelectedContentId(id);
+                  }}
+                  onRefresh={refreshData}
+                />
+              )}
+              {view === "search" && (
+                <SearchView
+                  key={activeKnowledgeBaseId}
+                  knowledgeBases={knowledgeBases}
+                  activeKnowledgeBaseId={activeKnowledgeBaseId}
+                  onOpenContent={setSelectedContentId}
+                />
+              )}
+              {(view === "knowledge" || view === "ask") && (
+                <KnowledgeView
+                  key={`${activeKnowledgeBaseId}-${view}`}
+                  knowledgeBase={activeKnowledgeBase}
+                  knowledgeBases={knowledgeBases}
+                  mode={view === "ask" ? "ask" : "tree"}
+                  onOpenContent={setSelectedContentId}
+                  onImport={() => setImportOpen(true)}
+                />
+              )}
+              {view === "templates" && (
+                <TemplatesView knowledgeBases={knowledgeBases} />
+              )}
+              {view === "export" && (
+                <ExportView knowledgeBases={knowledgeBases} />
+              )}
+              {view === "wiki" && (
+                <WikiView
+                  key={activeKnowledgeBaseId}
+                  knowledgeBase={activeKnowledgeBase}
+                  onOpenContent={setSelectedContentId}
+                />
+              )}
+              {view === "settings" && (
+                <SettingsView
+                  onSignOut={logout}
+                  knowledgeBase={activeKnowledgeBase}
+                />
+              )}
+            </>
           )}
         </div>
       </div>
@@ -533,7 +712,7 @@ export function Workspace() {
           <BulbOutlined />
         </span>
         <h2>欢迎来到 KnowFlow</h2>
-        <p>用三步把零散内容变成会持续生长的知识体系。</p>
+        <p>用三步建立你的知识库。</p>
         <div className="onboarding-steps">
           <article>
             <strong>01</strong>
@@ -544,14 +723,14 @@ export function Workspace() {
           <article>
             <strong>02</strong>
             <span>
-              <b>收进内容</b>粘贴文本、链接，或上传一张截图。
+              <b>添加资料</b>粘贴文本、链接，或上传一张截图。
             </span>
           </article>
           <article>
             <strong>03</strong>
             <span>
               <b>建立连接</b>
-              <BranchesOutlined /> 浏览知识树，或直接向资料提问。
+              <BranchesOutlined /> 浏览知识脉络，或直接向资料提问。
             </span>
           </article>
         </div>

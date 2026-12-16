@@ -262,7 +262,7 @@ export function TopicTreePanel({
       const impact = (await topicApi.impact(selected)).data;
       modal.confirm({
         title: "删除章节？",
-        content: `会重新安置 ${impact.children.length} 个子章节、${impact.point_ids.length} 个知识点关联和 ${impact.content_ids.length} 份材料；不会删除知识。`,
+        content: `会重新安置 ${impact.children.length} 个子章节、${impact.point_ids.length} 个知识点关联和 ${impact.content_ids.length} 份资料；不会删除知识。`,
         okText: "删除章节",
         cancelText: "保留",
         okButtonProps: { danger: true },
@@ -341,12 +341,12 @@ export function TopicTreePanel({
           }
           onClick={() => startJob(tree.nodes.length ? "classify" : "generate")}
         >
-          {tree.nodes.length ? "增量整理建议" : "首次生成主题树"}
+          {tree.nodes.length ? "整理新增资料" : "AI 生成知识脉络"}
         </Button>
         <Button type="primary" onClick={() => openEditor()}>
           新建章节
         </Button>
-        <Button onClick={openPlacement}>调整知识点位置</Button>
+        <Button onClick={openPlacement}>移动知识点</Button>
         <Button
           onClick={async () => {
             try {
@@ -357,7 +357,7 @@ export function TopicTreePanel({
             }
           }}
         >
-          待复核历史知识
+          待确认的历史知识点
         </Button>
         <Button onClick={refresh}>刷新结构</Button>
         <TagManager />
@@ -450,7 +450,7 @@ export function TopicTreePanel({
               ) : (
                 detail && (
                   <>
-                    <Typography.Title level={4}>主题综述</Typography.Title>
+                    <Typography.Title level={4}>章节综述</Typography.Title>
                     <Button
                       loading={starting}
                       disabled={
@@ -465,7 +465,7 @@ export function TopicTreePanel({
                     </Button>
                     <Button onClick={() => readHistory(1)}>查看综述历史</Button>
                     <Typography.Paragraph>
-                      {detail.summary?.body || "尚未生成主题综述"}
+                      {detail.summary?.body || "尚未生成章节综述"}
                     </Typography.Paragraph>
                     {detail.summary?.unavailable && (
                       <Alert
@@ -486,7 +486,7 @@ export function TopicTreePanel({
                       <Tag color="warning">来源已变化，综述待更新</Tag>
                     )}
                     <Typography.Title level={4}>
-                      知识点（含子章节）
+                      知识点（含当前章节及子章节）
                     </Typography.Title>
                     {detail.points.length ? (
                       detail.points.map((point) => (
@@ -514,14 +514,14 @@ export function TopicTreePanel({
                             type="link"
                             onClick={() => onOpenContent(point.content_id)}
                           >
-                            查看来源材料
+                            查看来源资料
                           </Button>
                         </article>
                       ))
                     ) : (
                       <Empty description="暂无已确认归类的知识点" />
                     )}
-                    <Typography.Title level={4}>来源材料</Typography.Title>
+                    <Typography.Title level={4}>来源资料</Typography.Title>
                     {detail.materials.map((item) => (
                       <div key={item.id}>
                         <Button
@@ -538,7 +538,7 @@ export function TopicTreePanel({
               )}
             </>
           ) : (
-            <Empty description="选择章节查看知识点和来源材料" />
+            <Empty description="选择章节查看知识点和来源资料" />
           )}
         </div>
       </div>
@@ -597,7 +597,7 @@ export function TopicTreePanel({
         />
       </Modal>
       <Modal
-        title="调整知识点主要位置"
+        title="移动知识点"
         open={placementOpen}
         onCancel={() => setPlacementOpen(false)}
         onOk={place}
@@ -605,7 +605,7 @@ export function TopicTreePanel({
         okButtonProps={{ disabled: !pointId }}
       >
         <Typography.Paragraph>
-          移动位置不复制知识点，也不会改变原始材料所属库。留空章节可移回未归类。
+          移动位置不复制知识点，也不会改变原始资料所属库。留空章节可移回未归类。
         </Typography.Paragraph>
         <Select
           aria-label="选择知识点"
@@ -674,34 +674,34 @@ export function TopicTreePanel({
         </Button>
       </Modal>
       <Modal
-        title="待复核历史知识"
+        title="待确认的历史知识点"
         open={reviewOpen}
         onCancel={() => setReviewOpen(false)}
         footer={<Button onClick={() => setReviewOpen(false)}>关闭</Button>}
       >
         <Typography.Paragraph>
-          以下旧版本保留了人工修改或人工位置。它们已归档，不参与当前主题展示和问答，也不会把人工关系盲目继承给新知识。
+          以下旧版本保留了人工修改或人工位置。它们已归档，不参与当前章节展示和问答，也不会把人工关系盲目继承给新知识。
         </Typography.Paragraph>
         {reviewPoints.length ? (
           reviewPoints.map((point) => (
             <article key={point.id}>
               <Typography.Text strong>{point.title}</Typography.Text>
-              <Tag>已归档 · 待复核</Tag>
+              <Tag>已归档 · 待确认</Tag>
               <Typography.Paragraph>{point.content}</Typography.Paragraph>
               <Button
                 type="link"
                 onClick={() => onOpenContent(point.content_id)}
               >
-                查看当前来源材料
+                查看当前来源资料
               </Button>
             </article>
           ))
         ) : (
-          <Empty description="暂无需要复核的历史知识" />
+          <Empty description="暂无需要确认的历史知识点" />
         )}
       </Modal>
       <Modal
-        title="主题综述历史"
+        title="章节综述历史"
         open={historyOpen}
         onCancel={() => setHistoryOpen(false)}
         footer={<Button onClick={() => setHistoryOpen(false)}>关闭</Button>}

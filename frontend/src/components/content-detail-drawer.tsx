@@ -615,8 +615,8 @@ export function ContentDetailDrawer({
                 </Form.Item>
                 <Form.Item
                   name="collection_topic_id"
-                  label="默认收藏章节"
-                  extra="更换收藏章节不会重置人工确认的知识点位置。"
+                  label="所属章节"
+                  extra="更换所属章节不会重置人工确认的知识点位置。"
                 >
                   <TopicPicker
                     kbId={item.kb_id}
@@ -692,7 +692,7 @@ export function ContentDetailDrawer({
                           ) : (
                             <Empty
                               image={Empty.PRESENTED_IMAGE_SIMPLE}
-                              description="这份材料没有识别出可沉淀的知识内容"
+                              description="这份资料没有识别出可沉淀的知识内容"
                             />
                           ),
                         },

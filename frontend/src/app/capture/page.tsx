@@ -132,7 +132,7 @@ export default function BrowserCapturePage() {
   const importCapture = async () => {
     if (!payload || !knowledgeBaseId) return;
     if (!payload.title.trim()) {
-      setError("请填写材料标题后再导入");
+      setError("请填写资料标题后再导入");
       return;
     }
     setImporting(true);
@@ -227,7 +227,6 @@ export default function BrowserCapturePage() {
             <Card className="capture-preview-card">
               <div className="capture-preview-heading">
                 <div>
-                  <span className="eyebrow">CAPTURE PREVIEW</span>
                   <Typography.Title level={3}>检查后再导入</Typography.Title>
                 </div>
                 <Space wrap>
@@ -271,7 +270,7 @@ export default function BrowserCapturePage() {
               </label>
               {knowledgeBaseId && (
                 <div className="capture-field">
-                  <span>默认收藏章节</span>
+                  <span>所属章节</span>
                   <TopicPicker
                     key={knowledgeBaseId}
                     kbId={knowledgeBaseId}

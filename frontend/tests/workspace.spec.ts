@@ -146,6 +146,24 @@ async function mockWorkspace(page: Page, collapsed = false) {
   await page.goto("/");
 }
 
+async function openLibrarySwitcher(page: Page) {
+  const sidebar = page.getByRole("complementary", { name: "工作区导航" });
+  const panel = sidebar.locator("#kb-switcher-panel");
+  if (!(await panel.isVisible().catch(() => false))) {
+    await sidebar.locator(".kb-switcher-trigger").click();
+  }
+  await expect(panel).toBeVisible();
+  return sidebar;
+}
+
+async function switchLibrary(page: Page, name: string) {
+  const sidebar = await openLibrarySwitcher(page);
+  await sidebar
+    .getByRole("button", { name, exact: true })
+    .last()
+    .click();
+}
+
 test("desktop sidebar can be collapsed, expanded and restored after reload", async ({
   page,
 }, testInfo) => {
@@ -185,9 +203,12 @@ test("sidebar wheel scrolls its own content without moving the page at either bo
   );
   await page.reload();
   const sidebar = page.getByRole("complementary", { name: "工作区导航" });
+  await sidebar.locator(".kb-switcher-trigger").click();
   await expect(
     sidebar.getByRole("button", { name: "滚动测试知识库 19", exact: true }),
   ).toBeAttached();
+  await page.keyboard.press("Escape");
+  await expect(sidebar.locator("#kb-switcher-panel")).toHaveCount(0);
   await page.getByRole("button", { name: "设置", exact: true }).click();
   await expect(
     page.getByRole("button", { name: "测试连接", exact: true }),
@@ -261,6 +282,8 @@ test("mobile sidebar shows labels despite desktop collapse and closes correctly"
   await expect(
     page.getByRole("button", { name: "我的空间", exact: true }),
   ).toHaveText("我的空间");
+  const sidebar = page.getByRole("complementary", { name: "工作区导航" });
+  await sidebar.locator(".kb-switcher-trigger").click();
   await expect(
     page.getByRole("button", { name: "新建知识库", exact: true }),
   ).toBeVisible();
@@ -376,11 +399,11 @@ test("sidebar knowledge navigation has no duplicate mode switch and never starts
     0,
   );
   await expect(
-    page.getByRole("button", { name: "首次生成主题树" }),
+    page.getByRole("button", { name: "AI 生成知识脉络" }),
   ).toHaveCount(0);
   await page.getByRole("button", { name: "知识脉络", exact: true }).click();
   await expect(
-    page.getByRole("button", { name: "首次生成主题树" }),
+    page.getByRole("button", { name: "AI 生成知识脉络" }),
   ).toBeVisible();
   expect(mutations).toEqual([]);
 });
@@ -452,9 +475,9 @@ test("template preview reacts to field edits and only calls models explicitly", 
   await expect(dialog.locator(".template-preview")).toContainText("今日所得");
   await dialog.getByRole("button", { name: "下移字段 1" }).click();
   expect(modelCalls).toBe(0);
-  await dialog.getByRole("combobox", { name: "试用材料", exact: true }).click();
+  await dialog.getByRole("combobox", { name: "试用资料", exact: true }).click();
   await page.getByTitle("知识内容 00", { exact: true }).click();
-  await dialog.getByRole("button", { name: "使用真实材料试生成" }).click();
+  await dialog.getByRole("button", { name: "使用真实资料试生成" }).click();
   await expect(dialog.getByText("实际生成摘要", { exact: true })).toBeVisible();
   expect(modelCalls).toBe(1);
   await dialog.locator("#fields_0_label").fill("调整后的字段");
@@ -701,8 +724,8 @@ test("folder question scope is explicit", async ({ page }) => {
   });
   await page.getByRole("button", { name: "AI 问答", exact: true }).click();
   await page.getByRole("combobox", { name: "查询范围类型" }).press("ArrowDown");
-  await page.getByTitle("文件夹联合查询", { exact: true }).click();
-  await page.getByRole("combobox", { name: "联合查询文件夹" }).click();
+  await page.getByTitle("搜索整个文件夹", { exact: true }).click();
+  await page.getByRole("combobox", { name: "选择文件夹" }).click();
   await page.getByTitle("联合学习", { exact: true }).click();
   await page.getByRole("textbox").fill("如何理解主题知识？");
   await page.getByRole("button", { name: "向知识库提问", exact: true }).click();
@@ -797,6 +820,8 @@ const kbTwo = {
   description: "绘画学习与练习",
 };
 
+type MockKb = typeof kb & { folder_id?: string | null };
+
 type MockContent = {
   id: string;
   kb_id: string;
@@ -877,7 +902,7 @@ function makeTopicNode(
 async function mockP0Workspace(
   page: Page,
   options: {
-    kbs?: Array<typeof kb>;
+    kbs?: MockKb[];
     contentsByKb?: Record<string, MockContent[]>;
     nodesByKb?: Record<string, Array<ReturnType<typeof makeTopicNode>>>;
     knowledgePointsByKb?: Record<string, number>;
@@ -892,6 +917,13 @@ async function mockP0Workspace(
     processCalls?: Array<{ id: string; payload: unknown }>;
     collapsed?: boolean;
     wikiByKb?: Record<string, Array<Record<string, unknown>>>;
+    folders?: Array<{
+      id: string;
+      name: string;
+      position: number;
+      auto_classify: boolean;
+      version: number;
+    }>;
     intercept?: (context: {
       path: string;
       method: string;
@@ -904,7 +936,7 @@ async function mockP0Workspace(
     }) => Promise<"handled" | "continue"> | "handled" | "continue";
   } = {},
 ) {
-  const kbs = options.kbs ?? [kb, kbTwo];
+  const kbs: MockKb[] = options.kbs ?? [kb, kbTwo];
   const contentsByKb: Record<string, MockContent[]> = Object.fromEntries(
     Object.entries(
       options.contentsByKb ?? {
@@ -1034,7 +1066,7 @@ async function mockP0Workspace(
     if (/^\/organization\/kb\/[^/]+\/jobs$/.test(path)) return respond([]);
     if (/^\/organization\/kb\/[^/]+\/review$/.test(path)) return respond([]);
     if (path.startsWith("/organization/")) return respond([]);
-    if (path === "/folders") return respond([]);
+    if (path === "/folders") return respond(options.folders ?? []);
     if (path === "/user-models")
       return respond({ configs: [], selected: "none", key_storage_available: true });
     if (path === "/templates") return respond([]);
@@ -1110,7 +1142,10 @@ test("overview shows real data and failure hint, and my materials keeps full man
   const sidebar = page.getByRole("complementary", { name: "工作区导航" });
   await expect(page.locator(".workspace-topbar")).toContainText(kb.name);
   await expect(page.locator(".workspace-topbar")).toContainText("概览");
-  await expect(sidebar.locator(".kb-nav-row.active")).toContainText(kb.name);
+  await expect(sidebar.locator(".kb-switcher-trigger")).toHaveAttribute(
+    "aria-label",
+    `切换知识库：${kb.name}`,
+  );
   await expect(page.locator(".stat-card").filter({ hasText: "资料" })).toContainText(
     "6",
   );
@@ -1257,13 +1292,16 @@ test("switching libraries preserves the applicable page, clears old state and ig
   await sidebar.getByRole("button", { name: "我的资料", exact: true }).click();
   await expect(page.getByRole("heading", { name: "我的资料", exact: true })).toBeVisible();
   await expect(page.getByText("测试资料 0", { exact: true })).toBeVisible();
-  await sidebar.getByRole("button", { name: kbTwo.name, exact: true }).click();
+  await switchLibrary(page, kbTwo.name);
   await expect(page.locator(".workspace-topbar")).toContainText(kbTwo.name);
   await expect(page.locator(".workspace-topbar")).toContainText("我的资料");
   await expect(page.getByRole("heading", { name: "我的资料", exact: true })).toBeVisible();
   await expect(page.getByText("绘画资料 0", { exact: true })).toBeVisible();
   await expect(page.getByText("测试资料 0", { exact: true })).toHaveCount(0);
-  await expect(sidebar.locator(".kb-nav-row.active")).toContainText(kbTwo.name);
+  await expect(sidebar.locator(".kb-switcher-trigger")).toHaveAttribute(
+    "aria-label",
+    `切换知识库：${kbTwo.name}`,
+  );
   await expect(
     sidebar.getByRole("button", { name: "我的资料", exact: true }),
   ).toHaveAttribute("aria-current", "page");
@@ -1272,7 +1310,7 @@ test("switching libraries preserves the applicable page, clears old state and ig
   await expect(page.getByRole("heading", { name: "知识脉络", exact: true })).toBeVisible();
   await expect(page.locator(".knowledge-heading")).toContainText(kbTwo.name);
   await expect(page.getByText("配色章节", { exact: true })).toBeVisible();
-  await sidebar.getByRole("button", { name: kb.name, exact: true }).click();
+  await switchLibrary(page, kb.name);
   await expect(page.getByRole("heading", { name: "知识脉络", exact: true })).toBeVisible();
   await expect(page.locator(".knowledge-heading")).toContainText(kb.name);
   await expect(page.getByText("测试章节", { exact: true })).toBeVisible();
@@ -1286,7 +1324,7 @@ test("switching libraries preserves the applicable page, clears old state and ig
   await page.getByRole("button", { name: "向知识库提问", exact: true }).click();
   await expect.poll(() => askCalls.length).toBe(1);
   expect(askCalls[0].kb_id).toBe(kb.id);
-  await sidebar.getByRole("button", { name: kbTwo.name, exact: true }).click();
+  await switchLibrary(page, kbTwo.name);
   await expect(page.getByRole("heading", { name: "AI 问答", exact: true })).toBeVisible();
   await expect(page.locator(".knowledge-heading")).toContainText(kbTwo.name);
   await expect(page.locator(".workspace-topbar")).toContainText(kbTwo.name);
@@ -1308,7 +1346,10 @@ test("switching libraries preserves the applicable page, clears old state and ig
     animations: "disabled",
   });
 
-  await sidebar.getByRole("button", { name: "搜索", exact: true }).click();
+  await page
+    .locator(".workspace-topbar")
+    .getByRole("button", { name: "打开搜索", exact: true })
+    .click();
   await expect(page.getByRole("heading", { name: "搜索", exact: true })).toBeVisible();
   await expect(page.locator(".search-heading")).toContainText(kbTwo.name);
   await page.getByPlaceholder(/我收藏过哪些/).fill("构图");
@@ -1316,7 +1357,7 @@ test("switching libraries preserves the applicable page, clears old state and ig
   await expect(page.getByText("来自绘画知识库的知识点", { exact: true })).toBeVisible();
   expect(searchCalls.length).toBe(1);
   expect(searchCalls[0].kb_id).toBe(kbTwo.id);
-  await sidebar.getByRole("button", { name: kb.name, exact: true }).click();
+  await switchLibrary(page, kb.name);
   await expect(page.getByRole("heading", { name: "搜索", exact: true })).toBeVisible();
   await expect(page.locator(".search-heading")).toContainText(kb.name);
   await expect(page.locator(".workspace-topbar")).toContainText(kb.name);
@@ -1428,7 +1469,18 @@ test("empty workspace guides creating the first library without fake statistics"
   ).toBeVisible();
   await expect(page.locator(".stat-card")).toHaveCount(0);
   await expect(page.locator(".workspace-topbar")).toContainText("概览");
-  await page.getByRole("button", { name: "新建知识库", exact: true }).click();
+  const sidebar = page.getByRole("complementary", { name: "工作区导航" });
+  await sidebar.locator(".kb-switcher-trigger").click();
+  const switcher = sidebar.locator("#kb-switcher-panel");
+  await expect(switcher).toContainText("还没有知识库");
+  await expect(
+    switcher.getByRole("button", { name: "创建你的第一个知识库", exact: true }),
+  ).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page
+    .locator(".empty-workspace")
+    .getByRole("button", { name: /新建知识库/ })
+    .click();
   await expect(page.getByRole("dialog")).toContainText("新建知识库");
 });
 
@@ -1446,7 +1498,7 @@ test("clicking the current library returns to overview from global pages and kee
   await expect(page.locator(".topbar-page")).toHaveText("概览");
   await sidebar.getByRole("button", { name: "设置", exact: true }).click();
   await expect(page.locator(".topbar-page")).toHaveText("设置");
-  await sidebar.getByRole("button", { name: kb.name, exact: true }).click();
+  await switchLibrary(page, kb.name);
   await expect(page.locator(".topbar-page")).toHaveText("概览");
   await expect(page.locator(".overview-hero h1")).toContainText(kb.name);
 
@@ -1455,7 +1507,7 @@ test("clicking the current library returns to overview from global pages and kee
     .getByRole("textbox", { name: "在当前知识库中筛选" })
     .fill("唯一");
   await expect(page.getByText("唯一知识库资料", { exact: true })).toBeVisible();
-  await sidebar.getByRole("button", { name: kb.name, exact: true }).click();
+  await switchLibrary(page, kb.name);
   await expect(page.locator(".topbar-page")).toHaveText("我的资料");
   await expect(
     page.getByRole("textbox", { name: "在当前知识库中筛选" }),
@@ -1463,13 +1515,13 @@ test("clicking the current library returns to overview from global pages and kee
 
   await sidebar.getByRole("button", { name: "AI 问答", exact: true }).click();
   await page.getByRole("textbox").fill("保留这个问题");
-  await sidebar.getByRole("button", { name: kb.name, exact: true }).click();
+  await switchLibrary(page, kb.name);
   await expect(page.locator(".topbar-page")).toHaveText("AI 问答");
   await expect(page.getByRole("textbox")).toHaveValue("保留这个问题");
 
   await sidebar.getByRole("button", { name: "总结模板", exact: true }).click();
   await expect(page.locator(".topbar-page")).toHaveText("总结模板");
-  await sidebar.getByRole("button", { name: kb.name, exact: true }).click();
+  await switchLibrary(page, kb.name);
   await expect(page.locator(".topbar-page")).toHaveText("概览");
 });
 
@@ -1613,11 +1665,10 @@ test("delayed overview responses do not contaminate after A to B to A switching"
       return "continue";
     },
   });
-  const sidebar = page.getByRole("complementary", { name: "工作区导航" });
   await expect.poll(() => gated).toBeGreaterThan(0);
   await expect(page.locator(".workspace-topbar")).toContainText(kb.name);
 
-  await sidebar.getByRole("button", { name: kbTwo.name, exact: true }).click();
+  await switchLibrary(page, kbTwo.name);
   await expect(page.locator(".workspace-topbar")).toContainText(kbTwo.name);
   await expect(page.getByText("B资料", { exact: true })).toBeVisible();
   await expect(
@@ -1627,7 +1678,7 @@ test("delayed overview responses do not contaminate after A to B to A switching"
   await expect(page.getByText("A新资料一", { exact: true })).toHaveCount(0);
 
   gateFirstAWave = false;
-  await sidebar.getByRole("button", { name: kb.name, exact: true }).click();
+  await switchLibrary(page, kb.name);
   await expect(page.locator(".workspace-topbar")).toContainText(kb.name);
   await expect(page.getByText("A新资料一", { exact: true })).toBeVisible();
   await expect(
@@ -1705,14 +1756,14 @@ test("delayed wiki responses do not contaminate after A to B to A switching", as
   await expect(page.locator(".wiki-view")).toBeVisible();
   await expect.poll(() => gated).toBe(1);
 
-  await sidebar.getByRole("button", { name: kbTwo.name, exact: true }).click();
+  await switchLibrary(page, kbTwo.name);
   await expect(page.locator(".workspace-topbar")).toContainText(kbTwo.name);
   await expect(page.locator(".topbar-page")).toHaveText("精选问答");
   await expect(page.getByText("B问题", { exact: true })).toBeVisible();
   await expect(page.getByText("旧A问题", { exact: true })).toHaveCount(0);
 
   gateFirstAWiki = false;
-  await sidebar.getByRole("button", { name: kb.name, exact: true }).click();
+  await switchLibrary(page, kb.name);
   await expect(page.locator(".workspace-topbar")).toContainText(kb.name);
   await expect(page.getByText("A新问题", { exact: true })).toBeVisible();
   await expect(page.getByText("旧A问题", { exact: true })).toHaveCount(0);
@@ -1768,7 +1819,7 @@ test("mobile materials filter resets and data follows library switch without sid
   await expect(page.getByText("A正常资料", { exact: true })).toHaveCount(0);
 
   await page.getByRole("button", { name: "打开侧栏" }).click();
-  await page.getByRole("button", { name: kbTwo.name, exact: true }).click();
+  await switchLibrary(page, kbTwo.name);
   await expect(page.locator(".mobile-context small")).toHaveText(kbTwo.name);
   await expect(page.locator(".mobile-context strong")).toHaveText("我的资料");
   await expect(page.getByText("B正常资料", { exact: true })).toBeVisible();
@@ -1803,4 +1854,1383 @@ test("mobile materials filter resets and data follows library switch without sid
         (entry.includes("/contents/") && entry.includes("/process")),
     ),
   ).toEqual([]);
+});
+
+test("sidebar follows the new order and switcher groups folders, searches, manages and restores focus", async ({
+  page,
+}, testInfo) => {
+  const kbs: MockKb[] = [
+    kb,
+    kbTwo,
+    { ...kb, id: "kb-three", name: "研究笔记", folder_id: "folder-a" },
+    { ...kb, id: "kb-four", name: "阅读摘录", folder_id: "folder-b" },
+  ];
+  const folders = [
+    {
+      id: "folder-a",
+      name: "学习资料",
+      position: 1,
+      auto_classify: false,
+      version: 0,
+    },
+    {
+      id: "folder-b",
+      name: "兴趣收藏",
+      position: 0,
+      auto_classify: false,
+      version: 0,
+    },
+  ];
+  const nonGetRequests: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() !== "GET")
+      nonGetRequests.push(`${request.method()} ${request.url()}`);
+  });
+  await mockP0Workspace(page, {
+    kbs,
+    folders,
+    contentsByKb: {
+      [kb.id]: [makeMockContent(kb.id, 0, "概览资料")],
+    },
+    knowledgePointsByKb: { [kb.id]: 1 },
+  });
+  const sidebar = page.getByRole("complementary", { name: "工作区导航" });
+  const trigger = sidebar.locator(".kb-switcher-trigger");
+  await expect(trigger).toContainText("当前知识库");
+  await expect(trigger).toContainText(kb.name);
+  const addButton = sidebar.getByRole("button", {
+    name: "添加资料",
+    exact: true,
+  });
+  await expect(addButton).toBeVisible();
+  await expect(sidebar.locator(".sidebar-library-nav .sidebar-nav-item")).toHaveText([
+    "概览",
+    "我的资料",
+    "知识脉络",
+    "AI 问答",
+    "精选问答",
+  ]);
+  await expect(sidebar.locator(".sidebar-global-nav .sidebar-nav-item")).toHaveText([
+    "我的空间",
+    "总结模板",
+    "数据导出",
+  ]);
+  await expect(
+    sidebar.locator(".sidebar-library-nav").getByRole("button", {
+      name: "搜索",
+      exact: true,
+    }),
+  ).toHaveCount(0);
+  const topbarSearch = page
+    .locator(".workspace-topbar")
+    .getByRole("button", { name: "打开搜索", exact: true });
+  await expect(topbarSearch).toBeVisible();
+  await expect(topbarSearch).toContainText("Ctrl / ⌘ K");
+
+  const triggerBox = await trigger.boundingBox();
+  const addBox = await addButton.boundingBox();
+  const overviewBox = await sidebar
+    .getByRole("button", { name: "概览", exact: true })
+    .boundingBox();
+  const globalBox = await sidebar
+    .getByRole("button", { name: "我的空间", exact: true })
+    .boundingBox();
+  const settingsBox = await sidebar
+    .getByRole("button", { name: "设置", exact: true })
+    .boundingBox();
+  const accountBox = await sidebar
+    .getByRole("button", { name: "账户菜单", exact: true })
+    .boundingBox();
+  expect(triggerBox).toBeTruthy();
+  expect(addBox).toBeTruthy();
+  expect(overviewBox).toBeTruthy();
+  expect(globalBox).toBeTruthy();
+  expect(settingsBox).toBeTruthy();
+  expect(accountBox).toBeTruthy();
+  expect(triggerBox!.y).toBeLessThan(addBox!.y);
+  expect(addBox!.y).toBeLessThan(overviewBox!.y);
+  expect(overviewBox!.y).toBeLessThan(globalBox!.y);
+  expect(globalBox!.y).toBeLessThan(settingsBox!.y);
+  expect(settingsBox!.y).toBeLessThan(accountBox!.y);
+
+  await trigger.focus();
+  await page.keyboard.press("Enter");
+  const panel = sidebar.locator("#kb-switcher-panel");
+  await expect(panel).toBeVisible();
+  const search = panel.getByRole("textbox", { name: "按库名搜索知识库" });
+  await expect(search).toBeFocused();
+  await expect(panel.locator(".kb-switcher-group-title")).toHaveText([
+    "兴趣收藏",
+    "学习资料",
+    "未分组",
+  ]);
+  await expect(
+    panel.locator("section[aria-label='文件夹 兴趣收藏']"),
+  ).toContainText("阅读摘录");
+  await expect(
+    panel.locator("section[aria-label='文件夹 学习资料']"),
+  ).toContainText("研究笔记");
+  await expect(panel.locator("section[aria-label='未分组']")).toContainText(
+    kb.name,
+  );
+  await expect(panel.locator("section[aria-label='未分组']")).toContainText(
+    kbTwo.name,
+  );
+  await expect(
+    panel.getByRole("button", { name: "新建知识库", exact: true }),
+  ).toBeVisible();
+
+  await search.fill("绘画");
+  await expect(
+    panel.getByRole("button", { name: kbTwo.name, exact: true }),
+  ).toBeVisible();
+  await expect(
+    panel.getByRole("button", { name: kb.name, exact: true }),
+  ).toHaveCount(0);
+  await expect(
+    panel.getByRole("button", { name: "研究笔记", exact: true }),
+  ).toHaveCount(0);
+  await search.fill("不存在");
+  await expect(panel.getByText("没有匹配的知识库", { exact: true })).toBeVisible();
+  await search.fill("");
+  await expect(panel.locator(".kb-switcher-group-title")).toHaveText([
+    "兴趣收藏",
+    "学习资料",
+    "未分组",
+  ]);
+  await page.screenshot({
+    path: testInfo.outputPath("p0-sidebar-switcher-desktop.png"),
+    fullPage: true,
+    animations: "disabled",
+  });
+
+  await panel
+    .getByRole("button", { name: "管理知识库 绘画知识库", exact: true })
+    .click();
+  const manageMenu = page.locator(".ant-dropdown-menu").last();
+  await expect(manageMenu.getByText("编辑", { exact: true })).toBeVisible();
+  await manageMenu.getByText("编辑", { exact: true }).click();
+  const editDialog = page
+    .locator(".ant-modal")
+    .filter({ hasText: "编辑知识库" });
+  await expect(editDialog).toBeVisible();
+  await editDialog.getByRole("button", { name: /取\s*消/ }).click();
+  await expect(editDialog).toBeHidden();
+  await expect(panel).toHaveCount(0);
+
+  await trigger.click();
+  await expect(panel).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(panel).toHaveCount(0);
+  await expect(trigger).toBeFocused();
+  expect(
+    nonGetRequests.filter(
+      (entry) =>
+        entry.includes("/organization/") ||
+        entry.includes("/templates/preview") ||
+        entry.includes("/llm/test") ||
+        entry.includes("/points/ask") ||
+        (entry.includes("/contents/") && entry.includes("/process")),
+    ),
+  ).toEqual([]);
+});
+
+test("library switcher recent visits are per user, deduped, limited and ignore missing libraries", async ({
+  page,
+}) => {
+  const kbs: MockKb[] = [
+    kb,
+    kbTwo,
+    { ...kb, id: "kb-three", name: "研究笔记" },
+    { ...kb, id: "kb-four", name: "阅读摘录" },
+    { ...kb, id: "kb-five", name: "设计笔记" },
+    { ...kb, id: "kb-six", name: "摄影笔记" },
+  ];
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      "knowflow-recent-kbs:user-one",
+      JSON.stringify([
+        "missing-kb",
+        "kb-two",
+        "kb-two",
+        "kb-three",
+        "kb-four",
+        "kb-five",
+        "kb-six",
+        "kb-three",
+      ]),
+    );
+    localStorage.setItem(
+      "knowflow-recent-kbs:other-user",
+      JSON.stringify(["kb-two"]),
+    );
+  });
+  await mockP0Workspace(page, {
+    kbs,
+    contentsByKb: { [kb.id]: [] },
+    knowledgePointsByKb: { [kb.id]: 0 },
+  });
+  const panel = await openLibrarySwitcher(page);
+  const recent = panel.locator("section[aria-label='最近访问']");
+  await expect(recent.locator(".kb-switcher-item-name")).toHaveText([
+    "绘画知识库",
+    "研究笔记",
+    "阅读摘录",
+    "设计笔记",
+  ]);
+  await expect(panel.getByText("missing-kb", { exact: true })).toHaveCount(0);
+  expect(
+    await page.evaluate(() =>
+      JSON.parse(localStorage.getItem("knowflow-recent-kbs:user-one") || "[]"),
+    ),
+  ).toEqual(["kb-one", "kb-two", "kb-three", "kb-four", "kb-five"]);
+  expect(
+    await page.evaluate(() =>
+      JSON.parse(localStorage.getItem("knowflow-recent-kbs:other-user") || "[]"),
+    ),
+  ).toEqual(["kb-two"]);
+
+  await panel.getByRole("button", { name: "摄影笔记", exact: true }).click();
+  await expect(page.locator(".workspace-topbar")).toContainText("摄影笔记");
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          JSON.parse(
+            localStorage.getItem("knowflow-recent-kbs:user-one") || "[]",
+          ).length,
+      ),
+    )
+    .toBe(5);
+  const afterVisit = await page.evaluate(() =>
+    JSON.parse(localStorage.getItem("knowflow-recent-kbs:user-one") || "[]"),
+  );
+  expect(afterVisit).toEqual(["kb-six", "kb-one", "kb-two", "kb-three", "kb-four"]);
+
+  const panelAgain = await openLibrarySwitcher(page);
+  await expect(
+    panelAgain.locator("section[aria-label='最近访问'] .kb-switcher-item-name"),
+  ).toHaveText(["测试知识库", "绘画知识库", "研究笔记", "阅读摘录"]);
+  await panelAgain
+    .getByRole("button", { name: "设计笔记", exact: true })
+    .click();
+  await expect(page.locator(".workspace-topbar")).toContainText("设计笔记");
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          JSON.parse(
+            localStorage.getItem("knowflow-recent-kbs:user-one") || "[]",
+          )[0],
+      ),
+    )
+    .toBe("kb-five");
+  expect(
+    await page.evaluate(
+      () =>
+        JSON.parse(
+          localStorage.getItem("knowflow-recent-kbs:user-one") || "[]",
+        ).length,
+    ),
+  ).toBe(5);
+  expect(
+    await page.evaluate(() =>
+      JSON.parse(localStorage.getItem("knowflow-recent-kbs:other-user") || "[]"),
+    ),
+  ).toEqual(["kb-two"]);
+});
+
+test("collapsed desktop switcher expands and switcher list scrolls independently on short viewport", async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 1280, height: 600 });
+  const longLibraries = Array.from({ length: 14 }, (_, index) => ({
+    ...kb,
+    id: `kb-many-${index}`,
+    name: `超长名称的专题知识库第 ${String(index + 1).padStart(2, "0")} 号用于滚动测试`,
+  }));
+  await mockP0Workspace(page, {
+    kbs: [kb, ...longLibraries],
+    contentsByKb: {
+      [kb.id]: [makeMockContent(kb.id, 0, "短屏资料")],
+    },
+    knowledgePointsByKb: { [kb.id]: 1 },
+  });
+  const sidebar = page.getByRole("complementary", { name: "工作区导航" });
+  await page.getByRole("button", { name: "收起侧栏", exact: true }).click();
+  const trigger = sidebar.locator(".kb-switcher-trigger");
+  await expect(trigger).toHaveAttribute("aria-label", `切换知识库：${kb.name}`);
+  await trigger.click();
+  await expect(
+    page.getByRole("button", { name: "收起侧栏", exact: true }),
+  ).toBeVisible();
+  await expect(trigger).toHaveAttribute("aria-expanded", "true");
+  const panel = sidebar.locator("#kb-switcher-panel");
+  await expect(panel).toBeVisible();
+  const longItemName = panel
+    .locator(".kb-switcher-item-name")
+    .filter({ hasText: "超长名称的专题知识库" })
+    .first();
+  await expect(longItemName).toBeVisible();
+  expect(
+    await longItemName.evaluate(
+      (element) =>
+        getComputedStyle(element).textOverflow === "ellipsis" &&
+        element.scrollWidth > element.clientWidth,
+    ),
+  ).toBe(true);
+  const list = panel.locator(".kb-switcher-scroll");
+  expect(
+    await list.evaluate((element) => element.scrollHeight > element.clientHeight),
+  ).toBe(true);
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.screenshot({
+    path: testInfo.outputPath("p0-sidebar-switcher-short.png"),
+    fullPage: true,
+    animations: "disabled",
+  });
+  await page.evaluate(() => window.scrollTo(0, 150));
+  const pageScroll = await page.evaluate(() => window.scrollY);
+  expect(pageScroll).toBeGreaterThan(0);
+  const box = await list.boundingBox();
+  expect(box).toBeTruthy();
+  await page.mouse.move(
+    box!.x + box!.width / 2,
+    box!.y + Math.min(60, box!.height / 2),
+  );
+  await page.mouse.wheel(0, 240);
+  await expect
+    .poll(() => list.evaluate((element) => element.scrollTop))
+    .toBeGreaterThan(0);
+  expect(await page.evaluate(() => window.scrollY)).toBe(pageScroll);
+  await list.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+  });
+  await page.mouse.wheel(0, 300);
+  await page.waitForTimeout(150);
+  expect(await page.evaluate(() => window.scrollY)).toBe(pageScroll);
+
+  await page.keyboard.press("Escape");
+  await expect(panel).toHaveCount(0);
+  await expect(trigger).toBeFocused();
+  await sidebar.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+  });
+  await expect(
+    sidebar.getByRole("button", { name: "设置", exact: true }),
+  ).toBeVisible();
+  await expect(
+    sidebar.getByRole("button", { name: "账户菜单", exact: true }),
+  ).toBeVisible();
+});
+
+test("mobile sidebar switcher searches, switches by touch and fits long names without overflow", async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 600 });
+  const longName =
+    "这是一个非常长的知识库名称用于测试移动端省略和布局不发生横向溢出";
+  const kbs: MockKb[] = [
+    kb,
+    kbTwo,
+    {
+      ...kb,
+      id: "kb-long",
+      name: longName,
+      folder_id: "folder-a",
+    },
+  ];
+  await mockP0Workspace(page, {
+    kbs,
+    folders: [
+      {
+        id: "folder-a",
+        name: "艺术与设计资料",
+        position: 0,
+        auto_classify: false,
+        version: 0,
+      },
+    ],
+    contentsByKb: {
+      [kb.id]: [makeMockContent(kb.id, 0, "移动资料")],
+      [kbTwo.id]: [makeMockContent(kbTwo.id, 0, "绘画资料")],
+    },
+    knowledgePointsByKb: { [kb.id]: 1, [kbTwo.id]: 1 },
+  });
+  await page.getByRole("button", { name: "打开侧栏" }).click();
+  const sidebar = page.getByRole("complementary", { name: "工作区导航" });
+  await sidebar.locator(".kb-switcher-trigger").click();
+  const panel = sidebar.locator("#kb-switcher-panel");
+  await expect(panel).toBeVisible();
+  const search = panel.getByRole("textbox", { name: "按库名搜索知识库" });
+  await expect(search).toBeFocused();
+  await expect(
+    panel.locator("section[aria-label='文件夹 艺术与设计资料']"),
+  ).toContainText("这是一个非常长的知识库名称");
+  const longItemName = panel
+    .locator(".kb-switcher-item-name")
+    .filter({ hasText: "这是一个非常长的知识库名称" });
+  expect(
+    await longItemName.evaluate((element) => element.scrollWidth > element.clientWidth),
+  ).toBe(true);
+  expect(
+    await panel.evaluate(
+      (element) => element.scrollWidth <= element.clientWidth + 1,
+    ),
+  ).toBe(true);
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth + 1,
+    ),
+  ).toBe(true);
+  await page.screenshot({
+    path: testInfo.outputPath("p0-mobile-sidebar-switcher.png"),
+    fullPage: true,
+    animations: "disabled",
+  });
+  await search.fill("绘画");
+  await expect(
+    panel.getByRole("button", { name: kbTwo.name, exact: true }),
+  ).toBeVisible();
+  await expect(
+    panel.getByRole("button", { name: kb.name, exact: true }),
+  ).toHaveCount(0);
+  await panel.getByRole("button", { name: kbTwo.name, exact: true }).click();
+  await expect(sidebar).toBeHidden();
+  await expect(page.locator(".mobile-context small")).toHaveText(kbTwo.name);
+  await expect(page.locator(".mobile-context strong")).toHaveText("概览");
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth + 1,
+    ),
+  ).toBe(true);
+
+  await page.getByRole("button", { name: "打开侧栏" }).click();
+  await sidebar.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+  });
+  const settings = sidebar.getByRole("button", { name: "设置", exact: true });
+  await expect(settings).toBeVisible();
+  await expect(
+    sidebar.getByRole("button", { name: "账户菜单", exact: true }),
+  ).toBeVisible();
+  await settings.click();
+  await expect(page.locator(".mobile-context strong")).toHaveText("设置");
+});
+
+test("workbench terminology follows the unified glossary", async ({
+  page,
+}) => {
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: {
+      [kb.id]: [makeMockContent(kb.id, 0, "现有资料")],
+    },
+    nodesByKb: {
+      [kb.id]: [makeTopicNode(kb.id, "topic-one", "测试章节")],
+    },
+    knowledgePointsByKb: { [kb.id]: 1 },
+    askHandler: async (_payload, route) => {
+      await route.fulfill({
+        json: {
+          code: "OK",
+          message: "",
+          data: {
+            answer: "已保存问答答案",
+            sources: [],
+            wiki_hit: true,
+            wiki_created: false,
+          },
+        },
+      });
+    },
+  });
+  const sidebar = page.getByRole("complementary", { name: "工作区导航" });
+  await sidebar.getByRole("button", { name: "知识脉络", exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "整理新增资料", exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "移动知识点", exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "待确认的历史知识点", exact: true }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "移动知识点", exact: true }).click();
+  const moveDialog = page.locator(".ant-modal").filter({ hasText: "移动知识点" });
+  await expect(moveDialog).toBeVisible();
+  await moveDialog.locator(".ant-modal-close").click();
+  await expect(moveDialog).toBeHidden();
+
+  await sidebar.getByRole("button", { name: "添加资料", exact: true }).click();
+  const drawer = page.locator(".ant-drawer-content").filter({ hasText: "资料标题" });
+  await expect(drawer).toBeVisible();
+  await expect(drawer).toContainText("所属章节");
+  await expect(drawer).not.toContainText("材料标题");
+  await expect(drawer).not.toContainText("默认收藏章节");
+  await drawer.locator(".ant-drawer-close").click();
+  await expect(page.locator(".ant-drawer-open")).toHaveCount(0);
+
+  await sidebar.getByRole("button", { name: "精选问答", exact: true }).click();
+  await page
+    .getByRole("combobox", { name: "精选问答范围类型" })
+    .press("ArrowDown");
+  await expect(
+    page.getByTitle("当前章节及子章节", { exact: true }),
+  ).toBeVisible();
+  await expect(page.getByTitle("多个知识库", { exact: true })).toBeVisible();
+  await expect(
+    page.getByTitle("搜索整个文件夹", { exact: true }),
+  ).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  await sidebar.getByRole("button", { name: "AI 问答", exact: true }).click();
+  await page.getByRole("textbox").fill("已保存的问题");
+  await page.getByRole("button", { name: "向知识库提问", exact: true }).click();
+  await expect(page.getByText("来自已保存的问答", { exact: true })).toBeVisible();
+  await page
+    .getByRole("combobox", { name: "查询范围类型" })
+    .press("ArrowDown");
+  await expect(
+    page.getByTitle("搜索整个文件夹", { exact: true }),
+  ).toBeVisible();
+  await page.keyboard.press("Escape");
+});
+
+test("folders endpoint failure degrades independently and retry restores grouping", async ({
+  page,
+}, testInfo) => {
+  let failFolders = true;
+  const folders = [
+    {
+      id: "folder-a",
+      name: "学习资料",
+      position: 0,
+      auto_classify: false,
+      version: 0,
+    },
+  ];
+  await mockP0Workspace(page, {
+    kbs: [{ ...kb, folder_id: "folder-a" }, kbTwo],
+    folders,
+    contentsByKb: {
+      [kb.id]: [makeMockContent(kb.id, 0, "真实资料")],
+      [kbTwo.id]: [],
+    },
+    knowledgePointsByKb: { [kb.id]: 1 },
+    intercept: async ({ path, method, route }) => {
+      if (path === "/folders" && method === "GET" && failFolders) {
+        await route.fulfill({
+          status: 500,
+          json: { code: "ERROR", message: "文件夹服务暂时不可用" },
+        });
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  await expect(
+    page.getByRole("heading", { name: "创建你的第一个知识库", exact: true }),
+  ).toHaveCount(0);
+  await expect(page.locator(".overview-hero h1")).toContainText(kb.name);
+  const sidebar = page.getByRole("complementary", { name: "工作区导航" });
+  await expect(
+    sidebar.getByRole("button", { name: "账户菜单", exact: true }),
+  ).toBeVisible();
+  const trigger = sidebar.locator(".kb-switcher-trigger");
+  await expect(trigger).toHaveAttribute("aria-label", `切换知识库：${kb.name}`);
+  await trigger.click();
+  const panel = sidebar.locator("#kb-switcher-panel");
+  await expect(panel).toBeVisible();
+  await expect(panel).toContainText("文件夹分组加载失败");
+  await expect(
+    panel.locator("section[aria-label='未分组']"),
+  ).toContainText(kb.name);
+  await expect(
+    panel.locator("section[aria-label='未分组']"),
+  ).toContainText(kbTwo.name);
+  await expect(
+    panel.locator("section[aria-label='文件夹 学习资料']"),
+  ).toHaveCount(0);
+  await page.screenshot({
+    path: testInfo.outputPath("p0-folders-degraded.png"),
+    animations: "disabled",
+  });
+  await panel.getByRole("button", { name: kbTwo.name, exact: true }).click();
+  await expect(page.locator(".workspace-topbar")).toContainText(kbTwo.name);
+
+  await trigger.click();
+  const panelAgain = sidebar.locator("#kb-switcher-panel");
+  await expect(panelAgain).toBeVisible();
+  failFolders = false;
+  await panelAgain
+    .getByRole("button", { name: "重试文件夹分组", exact: true })
+    .click();
+  await expect(panelAgain).not.toContainText("文件夹分组加载失败");
+  const groupedFolder = panelAgain.locator(
+    "section[aria-label='文件夹 学习资料']",
+  );
+  await expect(groupedFolder).toContainText(kb.name);
+  await groupedFolder
+    .getByRole("button", { name: kb.name, exact: true })
+    .click();
+  await expect(page.locator(".workspace-topbar")).toContainText(kb.name);
+});
+
+test("knowledge base load failure is not shown as first-library onboarding and can retry", async ({
+  page,
+}, testInfo) => {
+  let failKb = true;
+  await mockP0Workspace(page, {
+    kbs: [kb, kbTwo],
+    contentsByKb: { [kb.id]: [], [kbTwo.id]: [] },
+    knowledgePointsByKb: { [kb.id]: 0, [kbTwo.id]: 0 },
+    intercept: async ({ path, method, route }) => {
+      if (path === "/kb" && method === "GET" && failKb) {
+        await route.fulfill({
+          status: 500,
+          json: { code: "ERROR", message: "知识库服务暂时不可用" },
+        });
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  await expect(
+    page.getByRole("heading", { name: "知识库加载失败", exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "创建你的第一个知识库", exact: true }),
+  ).toHaveCount(0);
+  const sidebar = page.getByRole("complementary", { name: "工作区导航" });
+  await expect(
+    sidebar.getByRole("button", { name: "账户菜单", exact: true }),
+  ).toBeVisible();
+  const trigger = sidebar.locator(".kb-switcher-trigger");
+  await expect(trigger).toHaveAttribute(
+    "aria-label",
+    "切换知识库：知识库读取失败",
+  );
+  await trigger.click();
+  const panel = sidebar.locator("#kb-switcher-panel");
+  await expect(panel).toContainText("知识库读取失败");
+  await expect(
+    panel.getByRole("button", {
+      name: "创建你的第一个知识库",
+      exact: true,
+    }),
+  ).toHaveCount(0);
+  await page.screenshot({
+    path: testInfo.outputPath("p0-kb-load-error.png"),
+    animations: "disabled",
+  });
+  failKb = false;
+  await panel
+    .getByRole("button", { name: "重试读取知识库", exact: true })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "知识库加载失败", exact: true }),
+  ).toHaveCount(0);
+  await expect(page.locator(".overview-hero h1")).toContainText(kb.name);
+  await expect(
+    panel.getByRole("button", { name: kbTwo.name, exact: true }),
+  ).toBeVisible();
+  await panel.getByRole("button", { name: kbTwo.name, exact: true }).click();
+  await expect(page.locator(".workspace-topbar")).toContainText(kbTwo.name);
+});
+
+test("folders endpoint 401 still clears the session and returns to login", async ({
+  page,
+}) => {
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [] },
+    knowledgePointsByKb: { [kb.id]: 0 },
+    intercept: async ({ path, method, route }) => {
+      if (path === "/folders" && method === "GET") {
+        await route.fulfill({
+          status: 401,
+          json: { code: "AUTH_ERROR", message: "登录状态已失效，请重新登录" },
+        });
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  await expect(page).toHaveURL(/\/login$/);
+  expect(
+    await page.evaluate(() => localStorage.getItem("knowflow-token")),
+  ).toBeNull();
+});
+
+test("folder rename and sort stay in sync between my space and switcher without stale overwrite", async ({
+  page,
+}, testInfo) => {
+  const staleFolders = [
+    {
+      id: "folder-a",
+      name: "旧组",
+      position: 1,
+      auto_classify: false,
+      version: 0,
+    },
+    {
+      id: "folder-b",
+      name: "乙组",
+      position: 2,
+      auto_classify: false,
+      version: 0,
+    },
+  ];
+  await mockP0Workspace(page, {
+    kbs: [
+      { ...kb, folder_id: "folder-a" },
+      { ...kbTwo, folder_id: "folder-b" },
+    ],
+    folders: staleFolders,
+    contentsByKb: { [kb.id]: [], [kbTwo.id]: [] },
+    knowledgePointsByKb: { [kb.id]: 0, [kbTwo.id]: 0 },
+  });
+  await expect(page.locator(".overview-hero h1")).toContainText(kb.name);
+  let folderGetCalls = 0;
+  await page.route("**/api/v1/folders**", async (route) => {
+    const request = route.request();
+    const method = request.method();
+    const path = new URL(request.url()).pathname;
+    if (method === "GET" && path.endsWith("/folders")) {
+      folderGetCalls += 1;
+      await route.fulfill({
+        json: { code: "OK", message: "", data: staleFolders },
+      });
+      return;
+    }
+    if (method === "PATCH" && path.endsWith("/folders/folder-a")) {
+      const payload = request.postDataJSON() as {
+        name: string;
+        position: number;
+        auto_classify: boolean;
+      };
+      await route.fulfill({
+        json: {
+          code: "OK",
+          message: "",
+          data: {
+            id: "folder-a",
+            name: payload.name,
+            position: payload.position,
+            auto_classify: payload.auto_classify,
+            version: 1,
+          },
+        },
+      });
+      return;
+    }
+    await route.fulfill({
+      status: 404,
+      json: { code: "NOT_FOUND", message: "unexpected folder request" },
+    });
+  });
+  const sidebar = page.getByRole("complementary", { name: "工作区导航" });
+  await sidebar.getByRole("button", { name: "我的空间", exact: true }).click();
+  await expect(
+    page.getByRole("heading", { name: "旧组", exact: true }),
+  ).toBeVisible();
+  await page
+    .getByRole("button", { name: "编辑文件夹", exact: true })
+    .first()
+    .click();
+  const dialog = page.locator(".ant-modal").filter({ hasText: "编辑文件夹" });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("textbox", { name: "文件夹名称" }).fill("新组");
+  await dialog.getByRole("spinbutton").fill("0");
+  await dialog.getByRole("button", { name: "保存文件夹", exact: true }).click();
+  await expect(dialog).toBeHidden();
+  await expect(
+    page.getByRole("heading", { name: "新组", exact: true }),
+  ).toBeVisible();
+  await expect(page.getByText("旧组", { exact: true })).toHaveCount(0);
+
+  const panel = await openLibrarySwitcher(page);
+  await expect(panel.locator(".kb-switcher-group-title")).toHaveText([
+    "新组",
+    "乙组",
+  ]);
+  await expect(
+    panel.locator("section[aria-label='文件夹 新组']"),
+  ).toContainText(kb.name);
+  await expect(
+    panel.locator("section[aria-label='文件夹 乙组']"),
+  ).toContainText(kbTwo.name);
+  await page.waitForTimeout(200);
+  await expect(panel.locator(".kb-switcher-group-title")).toHaveText([
+    "新组",
+    "乙组",
+  ]);
+  await expect(panel.getByText("旧组", { exact: true })).toHaveCount(0);
+  await page.screenshot({
+    path: testInfo.outputPath("p0-folder-rename-synced.png"),
+    fullPage: true,
+    animations: "disabled",
+  });
+  expect(folderGetCalls).toBe(0);
+});
+
+test("fixed add material stays visible while scrolling and account is in viewport at 1100x360", async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 1100, height: 360 });
+  await mockP0Workspace(page, {
+    kbs: [kb, kbTwo],
+    contentsByKb: { [kb.id]: [makeMockContent(kb.id, 0, "资料")] },
+    knowledgePointsByKb: { [kb.id]: 1 },
+  });
+  const sidebar = page.getByRole("complementary", { name: "工作区导航" });
+  const addButton = sidebar.getByRole("button", {
+    name: "添加资料",
+    exact: true,
+  });
+  const settings = sidebar.getByRole("button", { name: "设置", exact: true });
+  const account = sidebar.getByRole("button", {
+    name: "账户菜单",
+    exact: true,
+  });
+  expect(
+    await sidebar.evaluate(
+      (element) => element.scrollHeight > element.clientHeight,
+    ),
+  ).toBe(true);
+  await expect(addButton).toBeInViewport();
+  await sidebar.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+  });
+  await expect(addButton).toBeInViewport();
+  await expect(settings).toBeInViewport();
+  await expect(account).toBeInViewport();
+  const boxOf = async (locator: typeof addButton) => {
+    const box = await locator.boundingBox();
+    expect(box).toBeTruthy();
+    return box!;
+  };
+  const addBox = await boxOf(addButton);
+  const settingsBox = await boxOf(settings);
+  const accountBox = await boxOf(account);
+  for (const box of [addBox, settingsBox, accountBox]) {
+    expect(box.y).toBeGreaterThanOrEqual(0);
+    expect(box.y + box.height).toBeLessThanOrEqual(360);
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(1100);
+  }
+  const overlaps = (
+    left: { x: number; y: number; width: number; height: number },
+    right: { x: number; y: number; width: number; height: number },
+  ) =>
+    !(
+      left.x + left.width <= right.x ||
+      right.x + right.width <= left.x ||
+      left.y + left.height <= right.y ||
+      right.y + right.height <= left.y
+    );
+  expect(overlaps(addBox, settingsBox)).toBe(false);
+  expect(overlaps(addBox, accountBox)).toBe(false);
+  for (const locator of [addButton, settings, account]) {
+    expect(
+      await locator.evaluate((element) => {
+        const rect = element.getBoundingClientRect();
+        const hit = document.elementFromPoint(
+          rect.left + rect.width / 2,
+          rect.top + rect.height / 2,
+        );
+        return Boolean(hit && (hit === element || element.contains(hit)));
+      }),
+    ).toBe(true);
+  }
+  await page.screenshot({
+    path: testInfo.outputPath("p0-short-1100x360-add-account.png"),
+    animations: "disabled",
+  });
+  await addButton.click();
+  const drawer = page.locator(".ant-drawer-content").filter({ hasText: "资料标题" });
+  await expect(drawer).toBeVisible();
+  await drawer.locator(".ant-drawer-close").click();
+  await expect(page.locator(".ant-drawer-open")).toHaveCount(0);
+  await sidebar.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+  });
+  await settings.click();
+  await expect(page.locator(".topbar-page")).toHaveText("设置");
+  await account.click({ position: { x: 160, y: 26 } });
+  await expect(
+    page
+      .locator(".ant-dropdown-menu")
+      .last()
+      .getByText("退出登录", { exact: true }),
+  ).toBeVisible();
+});
+
+test.describe("mobile touch interactions", () => {
+  test.use({ hasTouch: true, viewport: { width: 390, height: 600 } });
+
+  test("Escape closes the switcher to the visible trigger and closing the sidebar restores menu button focus", async ({
+    page,
+  }, testInfo) => {
+    await mockP0Workspace(page, {
+      kbs: [kb, kbTwo],
+      contentsByKb: { [kb.id]: [], [kbTwo.id]: [] },
+      knowledgePointsByKb: { [kb.id]: 0, [kbTwo.id]: 0 },
+    });
+    await page.getByRole("button", { name: "打开侧栏" }).tap();
+    const sidebar = page.getByRole("complementary", { name: "工作区导航" });
+    await expect(sidebar).toBeVisible();
+    const trigger = sidebar.locator(".kb-switcher-trigger");
+    await trigger.tap();
+    const panel = sidebar.locator("#kb-switcher-panel");
+    await expect(panel).toBeVisible();
+    const search = panel.getByRole("textbox", { name: "按库名搜索知识库" });
+    await expect(search).toBeFocused();
+    await search.fill("zz");
+    await expect(panel.getByText("没有匹配的知识库", { exact: true })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(panel).toHaveCount(0);
+    await expect(sidebar).toBeVisible();
+    await expect(trigger).toBeVisible();
+    await expect(trigger).toBeFocused();
+    await page.screenshot({
+      path: testInfo.outputPath("p0-mobile-390x600-switcher-focus.png"),
+      animations: "disabled",
+    });
+    await page.keyboard.press("Escape");
+    await expect(sidebar).toBeHidden();
+    const menuButton = page.getByRole("button", { name: "打开侧栏" });
+    await expect(menuButton).toBeVisible();
+    await expect(menuButton).toBeFocused();
+  });
+
+  test("touch selects a long-named library, adds material and opens the account menu without overflow", async ({
+    page,
+  }, testInfo) => {
+    await page.setViewportSize({ width: 360, height: 600 });
+    const longName =
+      "这是一个用于触屏测试的很长很长很长很长很长很长很长很长的知识库名称";
+    const nonGetRequests: string[] = [];
+    page.on("request", (request) => {
+      if (request.method() !== "GET")
+        nonGetRequests.push(`${request.method()} ${request.url()}`);
+    });
+    await mockP0Workspace(page, {
+      kbs: [kb, kbTwo, { ...kb, id: "kb-long", name: longName }],
+      contentsByKb: {
+        [kb.id]: [makeMockContent(kb.id, 0, "触屏资料")],
+        [kbTwo.id]: [],
+        ["kb-long"]: [],
+      },
+      knowledgePointsByKb: { [kb.id]: 1, [kbTwo.id]: 0, ["kb-long"]: 0 },
+    });
+    await page.getByRole("button", { name: "打开侧栏" }).tap();
+    const sidebar = page.getByRole("complementary", { name: "工作区导航" });
+    await sidebar.locator(".kb-switcher-trigger").tap();
+    const panel = sidebar.locator("#kb-switcher-panel");
+    await expect(panel).toBeVisible();
+    await panel
+      .getByRole("textbox", { name: "按库名搜索知识库" })
+      .fill("很长");
+    await panel.getByRole("button", { name: longName, exact: true }).tap();
+    await expect(sidebar).toBeHidden();
+    await expect(page.locator(".mobile-context small")).toHaveText(longName);
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= window.innerWidth + 1,
+      ),
+    ).toBe(true);
+
+    await page.getByRole("button", { name: "打开侧栏" }).tap();
+    await sidebar.getByRole("button", { name: "添加资料", exact: true }).tap();
+    const drawer = page.locator(".ant-drawer-content").filter({ hasText: "资料标题" });
+    await expect(drawer).toBeVisible();
+    await drawer.locator(".ant-drawer-close").tap();
+    await expect(page.locator(".ant-drawer-open")).toHaveCount(0);
+    await expect(sidebar).toBeHidden();
+
+    await page.getByRole("button", { name: "打开侧栏" }).tap();
+    await sidebar.evaluate((element) => {
+      element.scrollTop = element.scrollHeight;
+    });
+    const account = sidebar.getByRole("button", {
+      name: "账户菜单",
+      exact: true,
+    });
+    await expect(account).toBeInViewport();
+    await account.tap({ position: { x: 160, y: 26 } });
+    const accountMenu = page.locator(".ant-dropdown-menu").last();
+    await expect(
+      accountMenu.getByText("切换账号", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      accountMenu.getByText("退出登录", { exact: true }),
+    ).toBeVisible();
+    await page.screenshot({
+      path: testInfo.outputPath("p0-mobile-touch-long-account.png"),
+      animations: "disabled",
+    });
+    expect(
+      nonGetRequests.filter(
+        (entry) =>
+          entry.includes("/organization/") ||
+          entry.includes("/templates/preview") ||
+          entry.includes("/llm/test") ||
+          entry.includes("/points/ask") ||
+          (entry.includes("/contents/") && entry.includes("/process")),
+      ),
+    ).toEqual([]);
+  });
+});
+
+test("folder creation after initial folders failure refetches full list and survives a failed refetch", async ({
+  page,
+}, testInfo) => {
+  const folderA = {
+    id: "aa",
+    name: "旧组",
+    position: 1,
+    auto_classify: false,
+    version: 0,
+  };
+  const folderB = {
+    id: "bb",
+    name: "乙组",
+    position: 2,
+    auto_classify: false,
+    version: 0,
+  };
+  const folderNew = {
+    id: "cc",
+    name: "新增组",
+    position: 5,
+    auto_classify: false,
+    version: 0,
+  };
+  let getCalls = 0;
+  let postCalls = 0;
+  let kbPatchCalls = 0;
+  page.on("request", (request) => {
+    if (
+      request.method() === "PATCH" &&
+      /\/api\/v1\/kb\//.test(request.url())
+    )
+      kbPatchCalls += 1;
+  });
+  await mockP0Workspace(page, {
+    kbs: [
+      { ...kb, folder_id: "aa" },
+      { ...kbTwo, folder_id: "bb" },
+    ],
+    contentsByKb: { [kb.id]: [], [kbTwo.id]: [] },
+    knowledgePointsByKb: { [kb.id]: 0, [kbTwo.id]: 0 },
+    intercept: async ({ path, method, route, payload, respond }) => {
+      if (path !== "/folders") return "continue";
+      if (method === "POST") {
+        postCalls += 1;
+        const body = payload as {
+          name: string;
+          position: number;
+          auto_classify: boolean;
+        };
+        await respond({
+          id: "cc",
+          name: body.name,
+          position: body.position,
+          auto_classify: body.auto_classify,
+          version: 0,
+        });
+        return "handled";
+      }
+      if (method === "GET") {
+        getCalls += 1;
+        if (getCalls <= 2) {
+          await route.fulfill({
+            status: 500,
+            json: {
+              code: "ERROR",
+              message: getCalls === 1 ? "分组异常" : "分组仍异常",
+            },
+          });
+          return "handled";
+        }
+        await respond([folderA, folderB, folderNew]);
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  await expect(page.locator(".overview-hero h1")).toContainText(kb.name);
+  const sidebar = page.getByRole("complementary", { name: "工作区导航" });
+  await sidebar.getByRole("button", { name: "我的空间", exact: true }).click();
+  const space = page.locator(".templates-view");
+  await expect(
+    space.getByRole("button", { name: "新建文件夹", exact: true }),
+  ).toBeVisible();
+  await space.getByRole("button", { name: "新建文件夹", exact: true }).click();
+  const dialog = page.locator(".ant-modal").filter({ hasText: "保存文件夹" });
+  await dialog.getByRole("textbox", { name: "文件夹名称" }).fill("新增组");
+  await dialog.getByRole("spinbutton").fill("5");
+  await dialog.getByRole("button", { name: "保存文件夹", exact: true }).click();
+  await expect(dialog).toBeHidden();
+  await expect.poll(() => getCalls).toBe(2);
+  expect(postCalls).toBe(1);
+  await expect(
+    page.getByRole("heading", { name: "新增组", exact: true }),
+  ).toBeVisible();
+  await expect(
+    space.getByText("文件夹分组加载失败", { exact: true }),
+  ).toBeVisible();
+  const retry = space.locator(".ant-alert button");
+  await expect(retry).toBeVisible();
+  const selectA = space.getByRole("combobox", {
+    name: `移动知识库 ${kb.name}`,
+  });
+  await expect(selectA.locator("..").locator("..")).not.toContainText("aa");
+  await expect(selectA.locator("..").locator("..")).not.toContainText("bb");
+  expect(await space.innerText()).not.toMatch(/\b(?:aa|bb)\b/);
+  const panel = await openLibrarySwitcher(page);
+  await expect(panel).toContainText("文件夹分组加载失败");
+  await expect(
+    panel.locator("section[aria-label='文件夹 新增组']"),
+  ).toContainText("暂无知识库");
+  await page.screenshot({
+    path: testInfo.outputPath("p0-folder-create-refetch-failed.png"),
+    animations: "disabled",
+  });
+  await retry.click();
+  await expect.poll(() => getCalls).toBe(3);
+  await expect(
+    space.getByText("文件夹分组加载失败", { exact: true }),
+  ).toHaveCount(0);
+  const folderHeadings = await space
+    .getByRole("heading", { level: 3 })
+    .evaluateAll((elements) =>
+      elements
+        .map((element) => element.textContent?.trim())
+        .filter(
+          (text) => text === "旧组" || text === "乙组" || text === "新增组",
+        ),
+    );
+  expect(folderHeadings).toEqual(["旧组", "乙组", "新增组"]);
+  const groupSection = (name: string) =>
+    page
+      .getByRole("heading", { name, exact: true })
+      .locator("xpath=ancestor::section[1]");
+  await expect(groupSection("旧组")).toContainText(kb.name);
+  await expect(groupSection("乙组")).toContainText(kbTwo.name);
+  await expect(
+    space
+      .getByRole("combobox", { name: `移动知识库 ${kb.name}` })
+      .locator("..")
+      .locator(".."),
+  ).toContainText("旧组");
+  await expect(
+    space
+      .getByRole("combobox", { name: `移动知识库 ${kbTwo.name}` })
+      .locator("..")
+      .locator(".."),
+  ).toContainText("乙组");
+  const panelAgain = await openLibrarySwitcher(page);
+  await expect(panelAgain.locator(".kb-switcher-group-title")).toHaveText([
+    "旧组",
+    "乙组",
+    "新增组",
+  ]);
+  await expect(
+    panelAgain.locator("section[aria-label='文件夹 旧组']"),
+  ).toContainText(kb.name);
+  await expect(
+    panelAgain.locator("section[aria-label='文件夹 乙组']"),
+  ).toContainText(kbTwo.name);
+  await expect(panelAgain).not.toContainText("文件夹分组加载失败");
+  expect(postCalls).toBe(1);
+  expect(kbPatchCalls).toBe(0);
+  await page.screenshot({
+    path: testInfo.outputPath("p0-folder-create-recovered.png"),
+    fullPage: true,
+    animations: "disabled",
+  });
+});
+
+test("folder creation while retry GET is pending ignores stale list and restores full groups", async ({
+  page,
+}, testInfo) => {
+  const folderA = {
+    id: "aa",
+    name: "旧组",
+    position: 1,
+    auto_classify: false,
+    version: 0,
+  };
+  const folderB = {
+    id: "bb",
+    name: "乙组",
+    position: 2,
+    auto_classify: false,
+    version: 0,
+  };
+  const folderNew = {
+    id: "cc",
+    name: "新增组",
+    position: 5,
+    auto_classify: false,
+    version: 0,
+  };
+  let getCalls = 0;
+  let postCalls = 0;
+  let kbPatchCalls = 0;
+  let releaseRetry!: () => void;
+  const retryGate = new Promise<void>((resolve) => {
+    releaseRetry = resolve;
+  });
+  let releaseRefetch!: () => void;
+  const refetchGate = new Promise<void>((resolve) => {
+    releaseRefetch = resolve;
+  });
+  page.on("request", (request) => {
+    if (
+      request.method() === "PATCH" &&
+      /\/api\/v1\/kb\//.test(request.url())
+    )
+      kbPatchCalls += 1;
+  });
+  await mockP0Workspace(page, {
+    kbs: [
+      { ...kb, folder_id: "aa" },
+      { ...kbTwo, folder_id: "bb" },
+    ],
+    contentsByKb: { [kb.id]: [], [kbTwo.id]: [] },
+    knowledgePointsByKb: { [kb.id]: 0, [kbTwo.id]: 0 },
+    intercept: async ({ path, method, route, payload, respond }) => {
+      if (path !== "/folders") return "continue";
+      if (method === "POST") {
+        postCalls += 1;
+        const body = payload as {
+          name: string;
+          position: number;
+          auto_classify: boolean;
+        };
+        await respond({
+          id: "cc",
+          name: body.name,
+          position: body.position,
+          auto_classify: body.auto_classify,
+          version: 0,
+        });
+        return "handled";
+      }
+      if (method === "GET") {
+        getCalls += 1;
+        if (getCalls === 1) {
+          await route.fulfill({
+            status: 500,
+            json: { code: "ERROR", message: "分组异常" },
+          });
+          return "handled";
+        }
+        if (getCalls === 2) {
+          await retryGate;
+          await respond([folderA, folderB]);
+          return "handled";
+        }
+        await refetchGate;
+        await respond([folderA, folderB, folderNew]);
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  await expect(page.locator(".overview-hero h1")).toContainText(kb.name);
+  const sidebar = page.getByRole("complementary", { name: "工作区导航" });
+  await sidebar.getByRole("button", { name: "我的空间", exact: true }).click();
+  const space = page.locator(".templates-view");
+  await expect(
+    space.getByText("文件夹分组加载失败", { exact: true }),
+  ).toBeVisible();
+  await space.locator(".ant-alert button").click();
+  await expect.poll(() => getCalls).toBe(2);
+  await expect(
+    space.getByRole("button", { name: "新建文件夹", exact: true }),
+  ).toBeEnabled();
+  await space.getByRole("button", { name: "新建文件夹", exact: true }).click();
+  const dialog = page.locator(".ant-modal").filter({ hasText: "保存文件夹" });
+  await dialog.getByRole("textbox", { name: "文件夹名称" }).fill("新增组");
+  await dialog.getByRole("spinbutton").fill("5");
+  await dialog.getByRole("button", { name: "保存文件夹", exact: true }).click();
+  await expect(dialog).toBeHidden();
+  await expect.poll(() => getCalls).toBe(3);
+  expect(postCalls).toBe(1);
+
+  releaseRetry();
+  await page.waitForTimeout(150);
+  await expect(
+    page.getByRole("heading", { name: "新增组", exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "旧组", exact: true }),
+  ).toHaveCount(0);
+
+  releaseRefetch();
+  await expect(
+    space.getByRole("heading", { name: "旧组", exact: true }),
+  ).toBeVisible();
+  await expect(
+    space.getByRole("heading", { name: "乙组", exact: true }),
+  ).toBeVisible();
+  await expect(
+    space.getByRole("heading", { name: "新增组", exact: true }),
+  ).toBeVisible();
+  await expect(
+    space.getByText("文件夹分组加载失败", { exact: true }),
+  ).toHaveCount(0);
+  const folderHeadings = await space
+    .getByRole("heading", { level: 3 })
+    .evaluateAll((elements) =>
+      elements
+        .map((element) => element.textContent?.trim())
+        .filter(
+          (text) => text === "旧组" || text === "乙组" || text === "新增组",
+        ),
+    );
+  expect(folderHeadings).toEqual(["旧组", "乙组", "新增组"]);
+  const groupSection = (name: string) =>
+    page
+      .getByRole("heading", { name, exact: true })
+      .locator("xpath=ancestor::section[1]");
+  await expect(groupSection("旧组")).toContainText(kb.name);
+  await expect(groupSection("乙组")).toContainText(kbTwo.name);
+  await expect(
+    space
+      .getByRole("combobox", { name: `移动知识库 ${kb.name}` })
+      .locator("..")
+      .locator(".."),
+  ).toContainText("旧组");
+  await expect(
+    space
+      .getByRole("combobox", { name: `移动知识库 ${kbTwo.name}` })
+      .locator("..")
+      .locator(".."),
+  ).toContainText("乙组");
+  const panel = await openLibrarySwitcher(page);
+  await expect(panel.locator(".kb-switcher-group-title")).toHaveText([
+    "旧组",
+    "乙组",
+    "新增组",
+  ]);
+  await expect(
+    panel.locator("section[aria-label='文件夹 旧组']"),
+  ).toContainText(kb.name);
+  await expect(
+    panel.locator("section[aria-label='文件夹 乙组']"),
+  ).toContainText(kbTwo.name);
+  expect(postCalls).toBe(1);
+  expect(kbPatchCalls).toBe(0);
+  expect(await space.innerText()).not.toMatch(/\b(?:aa|bb)\b/);
+  await page.screenshot({
+    path: testInfo.outputPath("p0-folder-create-retry-stale.png"),
+    fullPage: true,
+    animations: "disabled",
+  });
 });

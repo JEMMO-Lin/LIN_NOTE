@@ -44,7 +44,7 @@ export function KnowledgeBaseModal({ open, editing, onClose, onSaved }: Props) {
       const result = editing
         ? await knowledgeBaseApi.update(editing.id, values)
         : await knowledgeBaseApi.create(values);
-      message.success(editing ? "知识库已更新" : "新的知识库已种下");
+      message.success(editing ? "知识库已更新" : "新的知识库已创建");
       onSaved(result.data);
       onClose();
     } catch (error) {
