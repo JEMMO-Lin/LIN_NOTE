@@ -4,15 +4,19 @@ import {
   ArrowRightOutlined,
   BookOutlined,
   BranchesOutlined,
+  CheckCircleOutlined,
+  ExclamationCircleOutlined,
   FileImageOutlined,
   FileTextOutlined,
   LinkOutlined,
   MessageOutlined,
+  PauseCircleOutlined,
   PlusOutlined,
   ReadOutlined,
   ReloadOutlined,
   SearchOutlined,
   StarOutlined,
+  SyncOutlined,
 } from "@ant-design/icons";
 import {
   Alert,
@@ -23,9 +27,15 @@ import {
   Tag,
   Typography,
 } from "antd";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 
-import { ApiError, contentApi, topicApi, type TopicNode } from "@/services/api";
+import {
+  ApiError,
+  contentApi,
+  topicApi,
+  type OrganizationJob,
+  type TopicNode,
+} from "@/services/api";
 import type { ContentItem, KnowledgeBase, KnowledgeBaseStats } from "@/types";
 import { formatRelativeDate, sourceMeta, truncate } from "@/utils/format";
 
@@ -48,9 +58,11 @@ type Props = {
   onRefresh: () => void;
   onViewMaterials: (status?: MaterialsStatusPreset) => void;
   onNavigate: (view: "knowledge" | "ask" | "wiki" | "search") => void;
+  onOpenProposal: (kbId: string, jobId: string) => void;
 };
 
 type ContentCounts = {
+  processed: number;
   pending: number;
   finalizing: number;
   failed: number;
@@ -69,6 +81,7 @@ export function OverviewView({
   onRefresh,
   onViewMaterials,
   onNavigate,
+  onOpenProposal,
 }: Props) {
   const [recent, setRecent] = useState<ContentItem[]>([]);
   const [recentTotal, setRecentTotal] = useState(0);
@@ -76,31 +89,49 @@ export function OverviewView({
   const [countsLoading, setCountsLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [topics, setTopics] = useState<TopicNode[]>([]);
+  const [treeVersion, setTreeVersion] = useState<number | null>(null);
   const [topicsLoading, setTopicsLoading] = useState(true);
   const [topicsError, setTopicsError] = useState("");
+  const [organizationJob, setOrganizationJob] =
+    useState<OrganizationJob | null>(null);
+  const [jobsLoading, setJobsLoading] = useState(true);
+  const [jobsError, setJobsError] = useState("");
+  const [treeRetryKey, setTreeRetryKey] = useState(0);
+  const [jobsRetryKey, setJobsRetryKey] = useState(0);
 
   useEffect(() => {
     if (!knowledgeBase) return;
     let active = true;
     Promise.all([
       contentApi.list(knowledgeBase.id, 1, 5, { sort_by: "newest" }),
+      contentApi.list(knowledgeBase.id, 1, 1, { status: "processed" }),
       contentApi.list(knowledgeBase.id, 1, 1, { status: "pending" }),
       contentApi.list(knowledgeBase.id, 1, 1, { status: "finalizing" }),
       contentApi.list(knowledgeBase.id, 1, 1, { status: "failed" }),
       contentApi.list(knowledgeBase.id, 1, 1, { status: "cancelled" }),
     ])
-      .then(([recentResult, pending, finalizing, failed, cancelled]) => {
-        if (!active) return;
-        setLoadError("");
-        setRecent(recentResult.data);
-        setRecentTotal(recentResult.total);
-        setCounts({
-          pending: pending.total,
-          finalizing: finalizing.total,
-          failed: failed.total,
-          cancelled: cancelled.total,
-        });
-      })
+      .then(
+        ([
+          recentResult,
+          processed,
+          pending,
+          finalizing,
+          failed,
+          cancelled,
+        ]) => {
+          if (!active) return;
+          setLoadError("");
+          setRecent(recentResult.data);
+          setRecentTotal(recentResult.total);
+          setCounts({
+            processed: processed.total,
+            pending: pending.total,
+            finalizing: finalizing.total,
+            failed: failed.total,
+            cancelled: cancelled.total,
+          });
+        },
+      )
       .catch((error) => {
         if (!active) return;
         setRecent([]);
@@ -127,10 +158,12 @@ export function OverviewView({
         if (!active) return;
         setTopicsError("");
         setTopics(result.data.nodes);
+        setTreeVersion(result.data.version);
       })
       .catch((error) => {
         if (!active) return;
         setTopics([]);
+        setTreeVersion(null);
         setTopicsError(
           error instanceof ApiError ? error.message : "章节概况加载失败",
         );
@@ -141,7 +174,35 @@ export function OverviewView({
     return () => {
       active = false;
     };
-  }, [knowledgeBase, refreshKey]);
+  }, [knowledgeBase, refreshKey, treeRetryKey]);
+
+  useEffect(() => {
+    if (!knowledgeBase) return;
+    let active = true;
+    topicApi
+      .jobs(knowledgeBase.id)
+      .then((result) => {
+        if (!active) return;
+        const relevant = result.data.filter(
+          (job) => job.kind === "generate" || job.kind === "classify",
+        );
+        setOrganizationJob(relevant[0] || null);
+        setJobsError("");
+      })
+      .catch((error) => {
+        if (!active) return;
+        setOrganizationJob(null);
+        setJobsError(
+          error instanceof ApiError ? error.message : "整理任务读取失败",
+        );
+      })
+      .finally(() => {
+        if (active) setJobsLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [knowledgeBase, refreshKey, jobsRetryKey]);
 
   useEffect(() => {
     if (!counts) return;
@@ -149,6 +210,32 @@ export function OverviewView({
     const timer = window.setTimeout(onRefresh, 1500);
     return () => window.clearTimeout(timer);
   }, [counts, onRefresh]);
+
+  useEffect(() => {
+    if (!knowledgeBase || !organizationJob) return;
+    if (!["pending", "running", "finalizing"].includes(organizationJob.status))
+      return;
+    let active = true;
+    const timer = window.setTimeout(() => {
+      topicApi
+        .job(organizationJob.id)
+        .then((result) => {
+          if (!active) return;
+          setOrganizationJob(result.data);
+          if (
+            !["pending", "running", "finalizing"].includes(result.data.status)
+          )
+            onRefresh();
+        })
+        .catch(() => {
+          if (active) onRefresh();
+        });
+    }, 1500);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [knowledgeBase, organizationJob, onRefresh]);
 
   const growth = buildGrowthData(stats?.daily_growth || []);
   const growthTotal = growth.reduce((sum, item) => sum + item.value, 0);
@@ -161,7 +248,502 @@ export function OverviewView({
     : statsLoading
       ? "loading"
       : "error";
+  const processedCount = counts?.processed ?? 0;
+  const processingContentCount = counts
+    ? counts.pending + counts.finalizing
+    : 0;
+  const failedCount = counts?.failed ?? 0;
+  const cancelledCount = counts?.cancelled ?? 0;
+  const structureJob = organizationJob;
+  const activeStructureJob = Boolean(
+    structureJob &&
+      ["pending", "running", "finalizing"].includes(structureJob.status),
+  );
+  const proposal = structureJob?.scope.proposal ?? null;
+  const proposalPending = Boolean(
+    structureJob &&
+      structureJob.status === "succeeded" &&
+      proposal &&
+      !structureJob.scope.applied &&
+      !structureJob.scope.rejected,
+  );
+  const proposalApplied = Boolean(
+    structureJob &&
+      structureJob.status === "succeeded" &&
+      structureJob.scope.applied,
+  );
+  const proposalRejected = Boolean(
+    structureJob &&
+      structureJob.status === "succeeded" &&
+      structureJob.scope.rejected,
+  );
+  const proposalPointCount = new Set(
+    (proposal?.placements ?? []).map((item) => item.point_id),
+  ).size;
+  const automaticStructure =
+    structureJob?.kind === "classify" &&
+    structureJob.scope.automatic === true;
+  const structureKindLabel =
+    structureJob?.kind === "classify" ? "整理新增资料" : "生成知识脉络";
+  const treeState: "loading" | "error" | "ready" = topicsError
+    ? "error"
+    : treeVersion === null
+      ? "loading"
+      : "ready";
+  const treeReady = treeState === "ready" && !topicsLoading;
+  const proposalStale = Boolean(
+    proposalPending &&
+      structureJob &&
+      treeReady &&
+      treeVersion !== null &&
+      structureJob.input_version !== treeVersion,
+  );
+  const retryTree = () => {
+    setTreeVersion(null);
+    setTopics([]);
+    setTopicsError("");
+    setTopicsLoading(true);
+    setTreeRetryKey((value) => value + 1);
+  };
+  const retryJobs = () => {
+    setOrganizationJob(null);
+    setJobsError("");
+    setJobsLoading(true);
+    setJobsRetryKey((value) => value + 1);
+  };
+  type MaterialStage =
+    | "empty"
+    | "extracting"
+    | "content-ready"
+    | "content-attention";
+  type StructureStage =
+    | "structuring"
+    | "structure-failed"
+    | "structure-stopped"
+    | "structure-rejected"
+    | "structure-stale"
+    | "proposal"
+    | "applied"
+    | "job-status-error";
+  const materialStage: MaterialStage =
+    recentTotal === 0
+      ? "empty"
+      : processingContentCount > 0
+        ? "extracting"
+        : processedCount > 0
+          ? "content-ready"
+          : "content-attention";
+  let structureStage: StructureStage | null = null;
+  if (jobsError) structureStage = "job-status-error";
+  else if (structureJob) {
+    if (activeStructureJob) structureStage = "structuring";
+    else if (structureJob.status === "failed") structureStage = "structure-failed";
+    else if (structureJob.status === "cancelled") structureStage = "structure-stopped";
+    else if (proposalRejected) structureStage = "structure-rejected";
+    else if (proposalPending)
+      structureStage = proposalStale ? "structure-stale" : "proposal";
+    else if (proposalApplied) structureStage = "applied";
+  }
 
+  let materialKicker = "";
+  let materialTitle = "";
+  let materialDescription: ReactNode = "";
+  let materialMetrics: ReactNode = null;
+  let materialActions: ReactNode = null;
+  let materialIcon: ReactNode = <BookOutlined />;
+
+  if (materialStage === "empty") {
+    materialIcon = <PlusOutlined />;
+    materialKicker = "第 1 步 · 添加资料";
+    materialTitle = "先添加第一份资料";
+    materialDescription =
+      "知识库还是空的。保存资料后，AI 会先提炼摘要与知识点；知识脉络需要在之后到知识脉络页主动生成，不会随导入自动创建。";
+    materialActions = (
+      <Button
+        type="primary"
+        aria-label="添加第一份资料"
+        icon={<PlusOutlined />}
+        onClick={onImport}
+      >
+        添加第一份资料
+      </Button>
+    );
+  } else if (materialStage === "extracting") {
+    materialIcon = <SyncOutlined />;
+    materialKicker = "资料提炼中";
+    materialTitle = "正在提炼资料";
+    materialDescription = `${processingContentCount} 份资料的摘要与知识点正在整理中；完成后再决定是否生成知识脉络。`;
+    materialMetrics = (
+      <div className="workflow-metrics">
+        <span>
+          <strong>{processingContentCount}</strong> 份等待完成
+        </span>
+        <span>
+          <strong>{processedCount}</strong> 份已完成提炼
+        </span>
+      </div>
+    );
+    materialActions = (
+      <Button onClick={() => onViewMaterials()}>查看资料</Button>
+    );
+  } else if (materialStage === "content-ready") {
+    materialIcon = <CheckCircleOutlined />;
+    materialKicker = "资料提炼完成";
+    materialTitle = "资料提炼已完成";
+    materialDescription = (
+      <>
+        已完成 {processedCount} 份资料的提炼
+        {statsReady
+          ? `，当前共 ${stats?.knowledge_point_count ?? 0} 个知识点`
+          : statsLoading
+            ? "，知识点数量读取中"
+            : "，知识点数量暂时不可用"}
+        。资料提炼和知识脉络生成是两个独立步骤；需要时可到知识脉络页主动生成。
+        {failedCount + cancelledCount > 0
+          ? `另有 ${failedCount + cancelledCount} 份资料整理失败或已停止，可在上方提示中处理。`
+          : ""}
+      </>
+    );
+    materialMetrics = (
+      <div className="workflow-metrics">
+        <span>
+          <strong>{processedCount}</strong> 份资料已完成提炼
+        </span>
+        {statsReady ? (
+          <span>
+            <strong>{stats?.knowledge_point_count ?? 0}</strong> 个知识点
+          </span>
+        ) : (
+          <span>{statsLoading ? "知识点数量读取中" : "知识点数量暂时不可用"}</span>
+        )}
+        {treeReady ? (
+          <span>
+            <strong>{topics.length}</strong> 个已保存章节
+          </span>
+        ) : (
+          <span>
+            {treeState === "loading"
+              ? "已保存章节数量读取中"
+              : "已保存章节数量暂时不可用"}
+          </span>
+        )}
+      </div>
+    );
+    materialActions = (
+      <>
+        <Button onClick={() => onViewMaterials()}>查看资料</Button>
+        {failedCount + cancelledCount > 0 ? (
+          <Button
+            onClick={() =>
+              onViewMaterials(failedCount > 0 ? "failed" : "cancelled")
+            }
+          >
+            查看并处理
+          </Button>
+        ) : null}
+        {!structureStage ? (
+          treeReady ? (
+            <Button type="primary" onClick={() => onNavigate("knowledge")}>
+              {topics.length > 0 ? "浏览知识脉络" : "建立知识脉络"}
+            </Button>
+          ) : treeState === "error" ? (
+            <Button onClick={retryTree}>重试读取章节</Button>
+          ) : null
+        ) : null}
+      </>
+    );
+  } else {
+    materialIcon = <ExclamationCircleOutlined />;
+    materialKicker = "资料提炼需处理";
+    materialTitle =
+      failedCount > 0 && cancelledCount > 0
+        ? "部分资料未能完成提炼"
+        : failedCount > 0
+          ? "有资料提炼失败"
+          : "资料提炼已停止";
+    materialDescription =
+      "失败或停止的资料不会生成摘要与知识点；已保存的原文仍在，可打开资料查看原因并重新整理。";
+    materialMetrics = (
+      <div className="workflow-metrics">
+        {failedCount > 0 && (
+          <span>
+            <strong>{failedCount}</strong> 份整理失败
+          </span>
+        )}
+        {cancelledCount > 0 && (
+          <span>
+            <strong>{cancelledCount}</strong> 份已停止
+          </span>
+        )}
+      </div>
+    );
+    materialActions = (
+      <Button
+        type="primary"
+        onClick={() =>
+          onViewMaterials(failedCount > 0 ? "failed" : "cancelled")
+        }
+      >
+        查看并处理
+      </Button>
+    );
+  }
+
+  let structureKicker = "";
+  let structureTitle = "";
+  let structureDescription: ReactNode = "";
+  let structureMetrics: ReactNode = null;
+  let structureActions: ReactNode = null;
+  let structureIcon: ReactNode = <BranchesOutlined />;
+
+  if (structureStage === "job-status-error") {
+    structureIcon = <ExclamationCircleOutlined />;
+    structureKicker = "结构任务状态不可用";
+    structureTitle = "暂时无法确认结构建议状态";
+    structureDescription = `${jobsError}。已完成的资料提炼不受影响；可重试读取任务状态。`;
+    structureActions = (
+      <Button onClick={retryJobs}>重试读取状态</Button>
+    );
+  } else if (structureJob && structureStage === "structuring") {
+    structureIcon = <BranchesOutlined />;
+    structureKicker = "结构生成中";
+    structureTitle = automaticStructure
+      ? "AI 正在自动归类新增资料"
+      : `AI 正在${structureKindLabel}`;
+    structureDescription = automaticStructure
+      ? `当前进度 ${structureJob.progress}%。符合自动应用条件时会直接写入知识脉络；不满足条件时会保留建议等待你确认。`
+      : `当前进度 ${structureJob.progress}%。这是知识结构任务，与资料提炼分开进行；完成后会保留建议，需要预览确认后才会写入。`;
+    structureActions = (
+      <Button onClick={() => onNavigate("knowledge")}>查看知识脉络</Button>
+    );
+  } else if (structureJob && structureStage === "structure-failed") {
+    structureIcon = <ExclamationCircleOutlined />;
+    structureKicker = "结构生成失败";
+    structureTitle = `${structureKindLabel}没有完成`;
+    structureDescription = (
+      <>
+        {structureJob.error ||
+          "模型、输出结构或输入版本发生变化，旧结构已保留。可到知识脉络查看后重新发起。"}
+        结构任务与当前资料提炼相互独立，资料提炼结果见上方。
+      </>
+    );
+    structureActions = (
+      <Button onClick={() => onNavigate("knowledge")}>去知识脉络处理</Button>
+    );
+  } else if (structureJob && structureStage === "structure-stopped") {
+    structureIcon = <PauseCircleOutlined />;
+    structureKicker = "结构生成已停止";
+    structureTitle = `${structureKindLabel}已停止`;
+    structureDescription =
+      "已停止的任务不会修改已保存的章节和知识点，可到知识脉络重新发起。";
+    structureActions = (
+      <Button onClick={() => onNavigate("knowledge")}>
+        去知识脉络重新开始
+      </Button>
+    );
+  } else if (structureJob && structureStage === "structure-rejected") {
+    structureIcon = <ExclamationCircleOutlined />;
+    structureKicker = "结构建议已拒绝";
+    structureTitle = "上次结构建议已被拒绝";
+    structureDescription =
+      "当前知识脉络保持不变；需要时可到知识脉络重新整理资料。";
+    structureActions = (
+      <Button onClick={() => onNavigate("knowledge")}>去知识脉络</Button>
+    );
+  } else if (structureJob && structureStage === "structure-stale") {
+    structureIcon = <ExclamationCircleOutlined />;
+    structureKicker = "结构建议已过期";
+    structureTitle = "结构建议基于旧版本";
+    structureDescription =
+      "资料或章节在建议生成后发生了变化，这份建议不能直接接受，请到知识脉络重新整理。";
+    structureActions = (
+      <Button onClick={() => onNavigate("knowledge")}>
+        去知识脉络重新整理
+      </Button>
+    );
+  } else if (structureJob && structureStage === "proposal") {
+    structureIcon = <StarOutlined />;
+    structureKicker = automaticStructure ? "自动归类待确认" : "结构建议待确认";
+    structureTitle = automaticStructure
+      ? "自动归类建议需要你确认"
+      : "AI 已生成结构建议，等待你预览确认";
+    structureDescription = automaticStructure ? (
+      "自动归类遇到需要人工判断的新增章节、位置或范围，没有直接写入知识脉络；请先预览，再决定接受或拒绝。"
+    ) : (
+      "接受建议前不会改动当前知识脉络；你可以先预览归类与新增章节，再决定接受或拒绝。"
+    );
+    if (treeState === "error") {
+      structureDescription = (
+        <>
+          {structureDescription}
+          <br />
+          章节结构读取失败，暂时无法核对建议版本；请重试读取章节后再预览。
+        </>
+      );
+    } else if (treeState === "loading") {
+      structureDescription = (
+        <>
+          {structureDescription}
+          <br />
+          正在核对当前章节版本，读取完成后才可预览。
+        </>
+      );
+    }
+    structureMetrics = (
+      <div className="workflow-metrics">
+        <span>
+          <strong>{structureJob.scope.proposal?.nodes.length ?? 0}</strong>{" "}
+          个新增章节
+        </span>
+        <span>
+          <strong>{proposalPointCount}</strong> 个涉及知识点
+        </span>
+      </div>
+    );
+    structureActions =
+      treeState === "error" ? (
+        <Button onClick={retryTree}>重试读取章节</Button>
+      ) : treeState === "loading" ? null : (
+        <>
+          <Button
+            type="primary"
+            onClick={() => {
+              if (knowledgeBase) onOpenProposal(knowledgeBase.id, structureJob.id);
+            }}
+          >
+            预览并确认建议
+          </Button>
+          <Button onClick={() => onNavigate("knowledge")}>
+            查看知识脉络
+          </Button>
+        </>
+      );
+  } else if (structureJob && structureStage === "applied") {
+    structureIcon = <CheckCircleOutlined />;
+    structureKicker = automaticStructure ? "自动归类已应用" : "结构已应用";
+    structureTitle = automaticStructure
+      ? "自动归类已应用"
+      : "知识结构建议已确认";
+    structureDescription = automaticStructure
+      ? "自动归类任务的结果已写入知识脉络。你可以浏览当前已保存的章节，或直接向资料提问。"
+      : "你已确认的结构建议已写入知识脉络。你可以浏览当前已保存的章节，或直接向资料提问。";
+    structureMetrics = (
+      <div className="workflow-metrics">
+        {treeReady ? (
+          <span>
+            <strong>{topics.length}</strong> 个已保存章节
+          </span>
+        ) : (
+          <span>
+            {treeState === "loading"
+              ? "已保存章节数量读取中"
+              : "已保存章节数量暂时不可用"}
+          </span>
+        )}
+        {statsReady ? (
+          <span>
+            <strong>{stats?.knowledge_point_count ?? 0}</strong> 个知识点
+          </span>
+        ) : (
+          <span>{statsLoading ? "知识点数量读取中" : "知识点数量暂时不可用"}</span>
+        )}
+      </div>
+    );
+    structureActions = (
+      <>
+        {treeReady ? (
+          <Button type="primary" onClick={() => onNavigate("knowledge")}>
+            浏览知识脉络
+          </Button>
+        ) : null}
+        {treeState === "error" ? (
+          <Button onClick={retryTree}>重试读取章节</Button>
+        ) : null}
+        <Button onClick={() => onNavigate("ask")}>去 AI 问答</Button>
+      </>
+    );
+  }
+
+  const stage =
+    materialStage === "empty" || materialStage === "extracting"
+      ? materialStage
+      : structureStage ?? materialStage;
+
+  const workflowGuide = (() => {
+    if (countsLoading) {
+      return (
+        <section
+          className="workflow-guide is-loading"
+          aria-label="下一步引导"
+        >
+          <Skeleton active paragraph={{ rows: 2 }} />
+        </section>
+      );
+    }
+    if (loadError || !counts) return null;
+
+    return (
+      <section
+        className={`workflow-guide stage-${stage}`}
+        aria-label="下一步引导"
+        data-stage={stage}
+        data-tree-state={treeState}
+        data-jobs-state={
+          jobsError ? "error" : jobsLoading ? "loading" : "ready"
+        }
+        aria-busy={jobsLoading || topicsLoading || undefined}
+      >
+        <article
+          className={`workflow-card workflow-card-materials stage-${materialStage}`}
+          data-stage={materialStage}
+          aria-label="资料提炼状态"
+        >
+          <span className="workflow-guide-icon">{materialIcon}</span>
+          <div className="workflow-guide-copy">
+            <span className="workflow-guide-kicker">{materialKicker}</span>
+            <Typography.Title level={3}>{materialTitle}</Typography.Title>
+            <Typography.Paragraph>{materialDescription}</Typography.Paragraph>
+            {materialMetrics}
+          </div>
+          <div className="workflow-guide-actions">{materialActions}</div>
+        </article>
+        {structureStage && structureJob ? (
+          <article
+            className={`workflow-card workflow-card-structure stage-${structureStage}`}
+            data-stage={structureStage}
+            aria-label="知识结构状态"
+          >
+            <span className="workflow-guide-icon">{structureIcon}</span>
+            <div className="workflow-guide-copy">
+              <span className="workflow-guide-kicker">{structureKicker}</span>
+              <Typography.Title level={3}>{structureTitle}</Typography.Title>
+              <Typography.Paragraph>
+                {structureDescription}
+              </Typography.Paragraph>
+              {structureMetrics}
+            </div>
+            <div className="workflow-guide-actions">{structureActions}</div>
+          </article>
+        ) : structureStage === "job-status-error" ? (
+          <article
+            className="workflow-card workflow-card-structure stage-job-status-error"
+            data-stage="job-status-error"
+            aria-label="知识结构状态"
+          >
+            <span className="workflow-guide-icon">{structureIcon}</span>
+            <div className="workflow-guide-copy">
+              <span className="workflow-guide-kicker">{structureKicker}</span>
+              <Typography.Title level={3}>{structureTitle}</Typography.Title>
+              <Typography.Paragraph>
+                {structureDescription}
+              </Typography.Paragraph>
+            </div>
+            <div className="workflow-guide-actions">{structureActions}</div>
+          </article>
+        ) : null}
+      </section>
+    );
+  })();
   if (!knowledgeBase) {
     return (
       <div className="empty-workspace">
@@ -414,6 +996,8 @@ export function OverviewView({
         </>
       )}
 
+      {workflowGuide}
+
       <section className="content-section overview-recent">
         <div className="section-heading-row">
           <div>
@@ -582,7 +1166,7 @@ export function OverviewView({
               <Button
                 type="link"
                 className="panel-link-button"
-                onClick={onRefresh}
+                onClick={retryTree}
               >
                 重试
               </Button>

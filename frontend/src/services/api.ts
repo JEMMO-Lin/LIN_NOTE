@@ -441,6 +441,7 @@ export type TopicSummary = {
 export type OrganizationJob = {
   input_version: number;
   id: string;
+  kb_id: string;
   kind: string;
   status: string;
   progress: number;
@@ -448,6 +449,8 @@ export type OrganizationJob = {
   scope: {
     destinations?: Record<string, { name: string; kb_id: string }>;
     topic_id?: string | null;
+    content_id?: string | null;
+    automatic?: boolean;
     applied?: boolean;
     rejected?: boolean;
     proposal?: {

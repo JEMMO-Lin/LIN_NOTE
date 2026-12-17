@@ -5,7 +5,6 @@ import { ModelSourceNotice } from "@/components/model-source-notice";
 import { useRef, useState } from "react";
 import {
   CopyOutlined,
-  FileImageOutlined,
   LinkOutlined,
   LoadingOutlined,
   ReadOutlined,
@@ -16,6 +15,7 @@ import {
   Alert,
   App,
   Button,
+  Collapse,
   Drawer,
   Form,
   Input,
@@ -60,6 +60,7 @@ function isSupportedImage(file: File) {
 type Props = {
   open: boolean;
   knowledgeBase: KnowledgeBase | null;
+  knowledgeBases?: KnowledgeBase[];
   onClose: () => void;
   onImported: (item: ContentItem) => void;
 };
@@ -67,6 +68,7 @@ type Props = {
 export function ImportDrawer({
   open,
   knowledgeBase,
+  knowledgeBases = [],
   onClose,
   onImported,
 }: Props) {
@@ -82,44 +84,88 @@ export function ImportDrawer({
     total: number;
   } | null>(null);
   const [bookmarklet, setBookmarklet] = useState("");
+  const [selectedKbId, setSelectedKbId] = useState<string | null>(null);
+  const [advancedKeys, setAdvancedKeys] = useState<string[]>([]);
+  const [templateState, setTemplateState] = useState<
+    "idle" | "loading" | "success" | "error"
+  >("idle");
   const bookmarkletRef = useRef<HTMLAnchorElement>(null);
+  const submittingRef = useRef(false);
+  const templateRequestSeq = useRef(0);
+  const explicitStyleRef = useRef(false);
+  const explicitTemplateRef = useRef(false);
+  const libraries =
+    knowledgeBases.length > 0
+      ? knowledgeBases
+      : knowledgeBase
+        ? [knowledgeBase]
+        : [];
+  const targetKnowledgeBase =
+    libraries.find((kb) => kb.id === selectedKbId) ||
+    libraries.find((kb) => kb.id === knowledgeBase?.id) ||
+    libraries[0] ||
+    null;
 
   const reset = () => {
+    templateRequestSeq.current += 1;
+    explicitStyleRef.current = false;
+    explicitTemplateRef.current = false;
     form.resetFields();
     setFileList([]);
     setMode("text");
     setFeedback(null);
     setImageProgress(null);
+    setSelectedKbId(null);
+    setAdvancedKeys([]);
+    setTemplates([]);
+    setTemplateState("idle");
   };
 
   const loadTemplates = async () => {
+    const requestId = ++templateRequestSeq.current;
+    setTemplateState("loading");
     try {
       const result = await templateApi.list();
+      if (requestId !== templateRequestSeq.current) return;
       setTemplates(result.data);
+      setTemplateState("success");
       const defaultTemplate = result.data.find((item) => item.is_default);
       if (defaultTemplate) {
-        form.setFieldsValue({
-          template_id: defaultTemplate.id,
-          summary_style: defaultTemplate.default_style,
-        });
-      } else {
-        form.setFieldValue("summary_style", "medium");
+        if (!explicitTemplateRef.current) {
+          form.setFieldValue("template_id", defaultTemplate.id);
+        }
+        if (!explicitStyleRef.current) {
+          form.setFieldValue("summary_style", defaultTemplate.default_style);
+        }
+      } else if (!explicitStyleRef.current) {
+        form.setFieldValue("summary_style", undefined);
       }
     } catch {
-      form.setFieldValue("summary_style", "medium");
+      if (requestId !== templateRequestSeq.current) return;
+      setTemplateState("error");
     }
   };
 
+  const selectTargetLibrary = (id: string) => {
+    if (!targetKnowledgeBase || id === targetKnowledgeBase.id) return;
+    setSelectedKbId(id);
+    form.setFieldValue("collection_topic_id", null);
+    setFeedback(null);
+  };
+
   const submit = async () => {
+    if (loading || submittingRef.current) return;
     if (mode === "browser") {
       window.open("/capture", "_blank", "noopener,noreferrer");
       return;
     }
-    if (!knowledgeBase) {
+    const destinationKb = targetKnowledgeBase;
+    if (!destinationKb) {
       message.info("请先创建一个知识库");
       return;
     }
     setFeedback(null);
+    submittingRef.current = true;
     setLoading(true);
     try {
       const common = await form.validateFields([
@@ -134,11 +180,14 @@ export function ImportDrawer({
           "template_id",
         ]);
         const result = await contentApi.importText({
-          kb_id: knowledgeBase.id,
+          kb_id: destinationKb.id,
           title: common.title.trim(),
           collection_topic_id: common.collection_topic_id || null,
           text: values.text.trim(),
-          summary_style: values.summary_style || "medium",
+          summary_style:
+            values.summary_style && values.summary_style !== "__default__"
+              ? values.summary_style
+              : undefined,
           template_id: values.template_id || undefined,
         });
         onImported(result.data);
@@ -147,7 +196,7 @@ export function ImportDrawer({
         const result = await contentApi.importUrl({
           title: common.title.trim(),
           collection_topic_id: common.collection_topic_id || null,
-          kb_id: knowledgeBase.id,
+          kb_id: destinationKb.id,
           url: values.url.trim(),
         });
         onImported(result.data);
@@ -170,7 +219,7 @@ export function ImportDrawer({
           setImageProgress({ current: index + 1, total: selectedFiles.length });
           try {
             const result = await contentApi.importImage(
-              knowledgeBase.id,
+              destinationKb.id,
               uploadFile.originFileObj,
               common.title.trim(),
               common.collection_topic_id || null,
@@ -201,31 +250,38 @@ export function ImportDrawer({
           });
           if (imported.length) {
             message.success(`已成功导入 ${imported.length} 张图片`);
+          } else {
+            message.error(failed[0].reason);
           }
           return;
         }
 
         message.success(
           selectedFiles.length === 1
-            ? "图片已添加，AI 正在整理"
-            : `${selectedFiles.length} 张图片已添加，AI 正在整理`,
+            ? `图片已保存到「${destinationKb.name}」，正在提炼摘要与知识点`
+            : `${selectedFiles.length} 张图片已保存到「${destinationKb.name}」，正在提炼摘要与知识点`,
         );
         reset();
         onClose();
         return;
       }
 
-      message.success("资料已添加，AI 正在整理");
+      message.success(
+        `资料已保存到「${destinationKb.name}」，正在提炼摘要与知识点`,
+      );
       reset();
       onClose();
     } catch (error) {
       if ((error as { errorFields?: unknown }).errorFields) return;
+      const detail = errorMessage(error);
       setFeedback({
         type: "error",
-        message: mode === "url" ? "链接导入失败" : "内容导入失败",
-        description: errorMessage(error),
+        message: mode === "url" ? "网页导入失败" : "资料保存失败",
+        description: detail,
       });
+      message.error(detail);
     } finally {
+      submittingRef.current = false;
       setLoading(false);
       setImageProgress(null);
     }
@@ -243,7 +299,7 @@ export function ImportDrawer({
         if (isOpen) void loadTemplates();
         else reset();
       }}
-      width={560}
+      width="min(560px, 100vw)"
       title={null}
       className="import-drawer"
       closable={!loading}
@@ -253,11 +309,14 @@ export function ImportDrawer({
         <div className="drawer-footer">
           <div className="ai-hint">
             <StarOutlined />
-            <span>保存后会自动生成摘要与知识点</span>
+            <span>
+              保存后先提炼摘要与知识点；已有章节时系统可能自动归类，结果请在知识脉络查看
+            </span>
           </div>
           <Button
             type="primary"
             size="large"
+            aria-label={mode === "browser" ? "打开采集接收页" : "保存并整理"}
             loading={loading}
             onClick={submit}
             icon={
@@ -274,22 +333,22 @@ export function ImportDrawer({
               ? `正在识别 ${imageProgress.current}/${imageProgress.total}`
               : mode === "browser"
                 ? "打开采集接收页"
-                : "开始整理"}
+                : "保存并整理"}
           </Button>
         </div>
       }
     >
       <div className="drawer-heading">
         <Typography.Title level={2}>添加资料</Typography.Title>
-        {open && <ModelSourceNotice />}
         <Typography.Paragraph>
-          将保存到「{knowledgeBase?.name || "尚未选择知识库"}
-          」，整理完成后即可搜索和回看。
+          先填写要保存的内容，再确认保存到哪个知识库和章节。保存后先提炼摘要与知识点；知识脉络的首次生成需到知识脉络页主动发起，已有章节时的归类结果请在知识脉络查看或确认。
         </Typography.Paragraph>
+        {open && <ModelSourceNotice />}
       </div>
 
       <Segmented
         block
+        disabled={loading}
         value={mode}
         onChange={(value) => {
           setMode(value as ImportMode);
@@ -303,10 +362,10 @@ export function ImportDrawer({
           }
         }}
         options={[
-          { label: "粘贴文本", value: "text" },
-          { label: "导入链接", value: "url" },
-          { label: "识别图片", value: "image" },
-          { label: "浏览器采集", value: "browser" },
+          { label: "文本", value: "text" },
+          { label: "网页", value: "url" },
+          { label: "图片", value: "image" },
+          { label: "网页采集", value: "browser" },
         ]}
       />
 
@@ -315,7 +374,15 @@ export function ImportDrawer({
         layout="vertical"
         requiredMark={false}
         className="import-form"
-        onValuesChange={() => setFeedback(null)}
+        onValuesChange={(changedValues) => {
+          if (changedValues.summary_style !== undefined) {
+            explicitStyleRef.current = true;
+          }
+          if ("template_id" in changedValues) {
+            explicitTemplateRef.current = true;
+          }
+          setFeedback(null);
+        }}
       >
         {feedback && (
           <Alert
@@ -328,91 +395,39 @@ export function ImportDrawer({
             onClose={() => setFeedback(null)}
           />
         )}
+
         {mode !== "browser" && (
-          <>
-            <Form.Item
-              name="title"
-              label="资料标题"
-              rules={[
-                { required: true, whitespace: true, message: "请填写资料标题" },
-                { max: 500 },
-              ]}
-            >
-              <Input placeholder="为这份资料填写清楚的标题" />
-            </Form.Item>
-            {knowledgeBase && (
-              <Form.Item
-                name="collection_topic_id"
-                label="所属章节"
-                extra="这是归类倾向，资料中的知识点仍可分属不同章节。"
-              >
-                <TopicPicker kbId={knowledgeBase.id} />
-              </Form.Item>
-            )}
-          </>
+          <Form.Item
+            name="title"
+            label="资料标题"
+            rules={[
+              { required: true, whitespace: true, message: "请填写资料标题" },
+              { max: 500 },
+            ]}
+          >
+            <Input placeholder="为这份资料填写清楚的标题" />
+          </Form.Item>
         )}
+
         {mode === "text" && (
-          <>
-            <div className="summary-options">
-              <Form.Item
-                name="summary_style"
-                label="整理详略"
-                initialValue="medium"
-              >
-                <Segmented
-                  block
-                  options={[
-                    { label: "简明", value: "brief" },
-                    { label: "中等", value: "medium" },
-                    { label: "详细", value: "detailed" },
-                  ]}
-                />
-              </Form.Item>
-              <Form.Item name="template_id" label="总结模板">
-                <Select
-                  allowClear
-                  placeholder="使用系统默认结构"
-                  options={templates.map((item) => ({
-                    value: item.id,
-                    label: item.name,
-                  }))}
-                  onChange={(id) => {
-                    const selected = templates.find((item) => item.id === id);
-                    if (selected) {
-                      form.setFieldValue(
-                        "summary_style",
-                        selected.default_style,
-                      );
-                    }
-                  }}
-                />
-              </Form.Item>
-            </div>
-            <Form.Item
-              name="text"
-              label="内容"
-              rules={[{ required: true, message: "粘贴或输入一些内容吧" }]}
-            >
-              <Input.TextArea
-                placeholder="一段文章、课堂笔记、会议记录，或刚刚冒出来的想法……"
-                autoSize={{ minRows: 12, maxRows: 20 }}
-                showCount
-              />
-            </Form.Item>
-          </>
+          <Form.Item
+            name="text"
+            label="正文"
+            rules={[{ required: true, message: "粘贴或输入一些内容吧" }]}
+          >
+            <Input.TextArea
+              placeholder="一段文章、课堂笔记、会议记录，或刚刚冒出来的想法……"
+              autoSize={{ minRows: 10, maxRows: 18 }}
+              showCount
+            />
+          </Form.Item>
         )}
 
         {mode === "url" && (
-          <div className="import-mode-panel">
-            <div className="mode-illustration mode-link">
-              <LinkOutlined />
-            </div>
-            <Typography.Title level={4}>导入链接内容</Typography.Title>
-            <Typography.Paragraph type="secondary">
-              支持常见网页内容。若平台限制读取，系统会提示你改用文本方式。
-            </Typography.Paragraph>
+          <>
             <Form.Item
               name="url"
+              label="网页链接"
               rules={[
                 { required: true, message: "请粘贴链接" },
                 { type: "url", message: "请输入完整的网址" },
@@ -424,22 +439,19 @@ export function ImportDrawer({
                 size="large"
               />
             </Form.Item>
-          </div>
+            <p className="import-mode-hint">
+              系统会尝试读取网页正文；若平台限制读取，请改用文本方式粘贴内容。
+            </p>
+          </>
         )}
 
         {mode === "image" && (
-          <div className="import-mode-panel">
-            <div className="mode-illustration mode-image">
-              <FileImageOutlined />
-            </div>
-            <Typography.Title level={4}>上传图片并识别</Typography.Title>
-            <Typography.Paragraph type="secondary">
-              适合课件、书页、聊天截图和无法复制的内容。
-            </Typography.Paragraph>
+          <div className="import-upload-block">
             <Upload.Dragger
               accept="image/png,image/jpeg,image/webp"
               multiple
               maxCount={MAX_IMAGE_COUNT}
+              disabled={loading}
               fileList={fileList}
               beforeUpload={(file) => {
                 if (!isSupportedImage(file)) {
@@ -475,6 +487,59 @@ export function ImportDrawer({
               </p>
             </Upload.Dragger>
           </div>
+        )}
+
+        {mode !== "browser" && (
+          <section className="import-destination" aria-label="保存位置">
+            <div className="import-section-heading">
+              <strong>保存位置</strong>
+              <span>资料先保存到所选知识库，并按所属章节归类。</span>
+            </div>
+            {targetKnowledgeBase ? (
+              <div className="import-destination-grid">
+                <div className="import-destination-field">
+                  <label htmlFor="import-library-select">保存到知识库</label>
+                  <Select
+                    id="import-library-select"
+                    aria-label="保存到知识库"
+                    value={targetKnowledgeBase.id}
+                    onChange={selectTargetLibrary}
+                    disabled={loading}
+                    options={libraries.map((kb) => ({
+                      value: kb.id,
+                      label: kb.name,
+                    }))}
+                  />
+                </div>
+                <Form.Item
+                  name="collection_topic_id"
+                  label="所属章节"
+                  className="import-topic-field"
+                  extra="只决定这份资料的默认收藏位置，不会把整份资料拆开。"
+                >
+                  <TopicPicker
+                    key={targetKnowledgeBase.id}
+                    kbId={targetKnowledgeBase.id}
+                    disabled={loading}
+                  />
+                </Form.Item>
+              </div>
+            ) : (
+              <p className="import-destination-note">
+                请先在「我的空间」创建知识库，再回来保存资料。
+              </p>
+            )}
+            <p className="import-destination-note">
+              <strong>所属章节</strong>是整份资料的默认收藏位置；
+              <strong>知识点</strong>
+              是整理后得到的独立内容，同一个知识点可以归到多个章节，原始资料只保存在当前知识库一份。
+            </p>
+            {mode !== "text" && (
+              <p className="import-destination-note">
+                当前导入方式沿用系统默认总结模板与整理详略，保存后开始提炼。
+              </p>
+            )}
+          </section>
         )}
 
         {mode === "browser" && (
@@ -538,7 +603,107 @@ export function ImportDrawer({
               message="多图与视频的处理范围"
               description="多图会逐张 OCR 并合并为一条内容；视频会采集标题、文案、封面及网页已有字幕。页面没有字幕时暂不转写音轨，并会在导入前明确提示。"
             />
+            <section
+              className="import-destination import-destination-browser"
+              aria-label="保存位置"
+            >
+              <div className="import-section-heading">
+                <strong>保存位置</strong>
+                <span>
+                  打开采集接收页并检查预览后，再选择保存到哪个知识库与章节。
+                </span>
+              </div>
+              <p className="import-destination-note">
+                采集页会先让你核对标题、正文、图片和字幕，确认后再保存并开始整理；所属章节和知识点的关系与文本导入相同。
+              </p>
+            </section>
           </div>
+        )}
+
+        {mode === "text" && (
+          <Collapse
+            ghost
+            className="import-advanced"
+            activeKey={advancedKeys}
+            onChange={(keys) =>
+              setAdvancedKeys(
+                (Array.isArray(keys) ? keys : [keys]).map((key) => String(key)),
+              )
+            }
+            items={[
+              {
+                key: "advanced",
+                label: "更多整理选项（模板与详略）",
+                forceRender: true,
+                children: (
+                  <>
+                    <div className="summary-options import-advanced-grid">
+                    <Form.Item
+                      name="summary_style"
+                      label="整理详略"
+                      extra="未手动选择时，沿用默认总结模板的整理详略。"
+                    >
+                      <Segmented
+                        block
+                        onChange={() => {
+                          explicitStyleRef.current = true;
+                        }}
+                        options={[
+                          { label: "跟随默认", value: "__default__" },
+                          { label: "简明", value: "brief" },
+                          { label: "中等", value: "medium" },
+                          { label: "详细", value: "detailed" },
+                        ]}
+                      />
+                    </Form.Item>
+                    <Form.Item name="template_id" label="总结模板">
+                      <Select
+                        allowClear
+                        loading={templateState === "loading"}
+                        disabled={templateState === "loading"}
+                        placeholder={
+                          templateState === "loading"
+                            ? "正在读取模板…"
+                            : "使用系统默认结构"
+                        }
+                        options={templates.map((item) => ({
+                          value: item.id,
+                          label: item.name,
+                        }))}
+                        onChange={(id) => {
+                          explicitTemplateRef.current = true;
+                          const selected = templates.find(
+                            (item) => item.id === id,
+                          );
+                          if (selected) {
+                            explicitStyleRef.current = true;
+                            form.setFieldValue(
+                              "summary_style",
+                              selected.default_style,
+                            );
+                          }
+                        }}
+                      />
+                    </Form.Item>
+                  </div>
+                  {templateState === "error" && (
+                    <div className="import-template-error" role="alert">
+                      <span>
+                        总结模板加载失败，将使用系统默认模板与整理详略。
+                      </span>
+                      <Button
+                        size="small"
+                        onClick={() => void loadTemplates()}
+                      >
+                        重试加载模板
+                      </Button>
+                    </div>
+                  )}
+                </>
+                ),
+              },
+            ]}
+          />
         )}
       </Form>
     </Drawer>

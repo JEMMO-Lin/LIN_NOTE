@@ -822,6 +822,31 @@ const kbTwo = {
 
 type MockKb = typeof kb & { folder_id?: string | null };
 
+type MockJob = {
+  id: string;
+  kb_id: string;
+  kind: string;
+  input_version: number;
+  status: string;
+  progress: number;
+  error: string | null;
+  scope: Record<string, unknown>;
+};
+
+function makeOrganizationJob(overrides: Partial<MockJob> = {}): MockJob {
+  return {
+    id: "job-1",
+    kb_id: kb.id,
+    kind: "generate",
+    input_version: 0,
+    status: "succeeded",
+    progress: 100,
+    error: null,
+    scope: {},
+    ...overrides,
+  };
+}
+
 type MockContent = {
   id: string;
   kb_id: string;
@@ -924,6 +949,8 @@ async function mockP0Workspace(
       auto_classify: boolean;
       version: number;
     }>;
+    jobsByKb?: Record<string, Array<MockJob>>;
+    onboardingDone?: boolean;
     intercept?: (context: {
       path: string;
       method: string;
@@ -947,14 +974,17 @@ async function mockP0Workspace(
   );
   const nodesByKb = options.nodesByKb ?? {};
   await page.addInitScript(
-    ({ collapsed }) => {
+    ({ collapsed, onboardingDone }) => {
       localStorage.setItem("knowflow-token", "test-session");
-      localStorage.setItem("knowflow-onboarding-done", "true");
+      localStorage.setItem("knowflow-onboarding-done", String(onboardingDone));
       if (!localStorage.getItem("knowflow-sidebar-collapsed")) {
         localStorage.setItem("knowflow-sidebar-collapsed", String(collapsed));
       }
     },
-    { collapsed: Boolean(options.collapsed) },
+    {
+      collapsed: Boolean(options.collapsed),
+      onboardingDone: options.onboardingDone ?? true,
+    },
   );
   let profile = { ...user };
   const callCounts = new Map<string, number>();
@@ -1063,7 +1093,15 @@ async function mockP0Workspace(
         placements: [],
       });
     }
-    if (/^\/organization\/kb\/[^/]+\/jobs$/.test(path)) return respond([]);
+    const jobsMatch = path.match(/^\/organization\/kb\/([^/]+)\/jobs$/);
+    if (jobsMatch && method === "GET") {
+      return respond(options.jobsByKb?.[jobsMatch[1]] ?? []);
+    }
+    const jobMatch = path.match(/^\/organization\/jobs\/([^/]+)$/);
+    if (jobMatch && method === "GET") {
+      const allJobs = Object.values(options.jobsByKb ?? {}).flat();
+      return respond(allJobs.find((job) => job.id === jobMatch[1]) ?? null);
+    }
     if (/^\/organization\/kb\/[^/]+\/review$/.test(path)) return respond([]);
     if (path.startsWith("/organization/")) return respond([]);
     if (path === "/folders") return respond(options.folders ?? []);
@@ -3233,4 +3271,2878 @@ test("folder creation while retry GET is pending ignores stale list and restores
     fullPage: true,
     animations: "disabled",
   });
+});
+
+test("import drawer puts content first, folds defaults, preserves failed input and avoids cross-library chapter leaks", async ({
+  page,
+}, testInfo) => {
+  const textCalls: Array<Record<string, unknown>> = [];
+  let failFirstText = true;
+  await mockP0Workspace(page, {
+    kbs: [kb, kbTwo],
+    contentsByKb: { [kb.id]: [], [kbTwo.id]: [] },
+    knowledgePointsByKb: { [kb.id]: 0, [kbTwo.id]: 0 },
+    nodesByKb: {
+      [kb.id]: [makeTopicNode(kb.id, "topic-one", "测试章节")],
+      [kbTwo.id]: [makeTopicNode(kbTwo.id, "topic-two", "绘画章节")],
+    },
+    intercept: async ({ path, method, route, payload, respond }) => {
+      if (path === "/templates" && method === "GET") {
+        await respond([
+          {
+            id: "tpl-default",
+            user_id: "user-one",
+            name: "默认学习模板",
+            description: "",
+            fields: [
+              {
+                name: "summary",
+                label: "摘要",
+                required: true,
+                max_length: null,
+              },
+            ],
+            default_style: "detailed",
+            is_default: true,
+            created_at: stamp,
+            updated_at: stamp,
+          },
+        ]);
+        return "handled";
+      }
+      if (path === "/contents/text" && method === "POST") {
+        const body = payload as { kb_id: string; title: string };
+        textCalls.push(body as Record<string, unknown>);
+        if (failFirstText) {
+          failFirstText = false;
+          await route.fulfill({
+            status: 500,
+            json: { code: "ERROR", message: "保存超时，请重试" },
+          });
+          return "handled";
+        }
+        const item = makeMockContent(
+          body.kb_id,
+          0,
+          body.title,
+          "pending",
+          null,
+        );
+        await respond({
+          ...item,
+          id: "imported-new",
+          kb_id: body.kb_id,
+          status: "pending",
+          summary: null,
+        });
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  await expect(page.locator(".overview-hero h1")).toContainText(kb.name);
+  const sidebar = page.getByRole("complementary", { name: "工作区导航" });
+  await sidebar.getByRole("button", { name: "添加资料", exact: true }).click();
+  const drawer = page.locator(".ant-drawer-open .ant-drawer-content");
+  await expect(drawer).toBeVisible();
+  const titleInput = drawer.getByLabel("资料标题");
+  const bodyInput = drawer.getByLabel("正文");
+  const destination = drawer.locator(".import-destination");
+  const advanced = drawer.locator(".import-advanced");
+  await expect(titleInput).toBeVisible();
+  await expect(bodyInput).toBeVisible();
+  await expect(destination).toBeVisible();
+  await expect(advanced).toBeVisible();
+  const boxes = await Promise.all(
+    [titleInput, bodyInput, destination, advanced].map(async (locator) =>
+      locator.boundingBox(),
+    ),
+  );
+  expect(boxes.every(Boolean)).toBe(true);
+  expect(boxes[0]!.y).toBeLessThan(boxes[1]!.y);
+  expect(boxes[1]!.y).toBeLessThan(boxes[2]!.y);
+  expect(boxes[2]!.y).toBeLessThan(boxes[3]!.y);
+  const librarySelect = drawer.getByRole("combobox", {
+    name: "保存到知识库",
+  });
+  await expect(librarySelect.locator("..").locator("..")).toContainText(kb.name);
+  await expect(destination).toContainText("知识点");
+  await expect(destination).toContainText("多个章节");
+  await expect(destination).toContainText("原始资料只保存在当前知识库一份");
+  await expect(
+    drawer.getByText("更多整理选项（模板与详略）", { exact: true }),
+  ).toBeVisible();
+  await expect(drawer.getByText("整理详略", { exact: true })).toBeHidden();
+  await advanced.locator(".ant-collapse-header").click();
+  await expect(drawer.getByText("整理详略", { exact: true })).toBeVisible();
+  await expect(drawer.locator(".import-advanced-grid")).toContainText(
+    "默认学习模板",
+  );
+  await expect(drawer.locator(".import-advanced-grid")).toContainText("详细");
+  await advanced.locator(".ant-collapse-header").click();
+  await expect(drawer.getByText("整理详略", { exact: true })).toBeHidden();
+  await page.screenshot({
+    path: testInfo.outputPath("p1-import-drawer-default.png"),
+    animations: "disabled",
+  });
+
+  const submitButton = drawer.getByRole("button", {
+    name: "保存并整理",
+    exact: true,
+  });
+  await submitButton.click();
+  await expect(drawer.getByText("请填写资料标题", { exact: true })).toBeVisible();
+  expect(textCalls.length).toBe(0);
+  await titleInput.fill("跨库导入资料");
+  await submitButton.click();
+  await expect(
+    drawer.getByText("粘贴或输入一些内容吧", { exact: true }),
+  ).toBeVisible();
+  expect(textCalls.length).toBe(0);
+  await bodyInput.fill("这是一段用于跨库导入的正文。");
+
+  await drawer.getByRole("combobox", { name: "所属章节" }).click();
+  await page.getByTitle("测试章节", { exact: true }).click();
+  await drawer.locator(".import-destination-field .ant-select").click();
+  await page.getByTitle(kbTwo.name, { exact: true }).click();
+  await expect(drawer.locator(".import-topic-field")).not.toContainText(
+    "测试章节",
+  );
+  await drawer.getByRole("combobox", { name: "所属章节" }).click();
+  await expect(page.getByTitle("测试章节", { exact: true })).toHaveCount(0);
+  await page.getByTitle("绘画章节", { exact: true }).click();
+  await expect(drawer.locator(".import-topic-field")).toContainText("绘画章节");
+
+  await submitButton.click();
+  await expect(drawer.getByText("资料保存失败", { exact: true })).toBeVisible();
+  await expect(drawer.getByText("保存超时，请重试", { exact: true })).toBeVisible();
+  expect(textCalls.length).toBe(1);
+  await expect(titleInput).toHaveValue("跨库导入资料");
+  await expect(bodyInput).toHaveValue("这是一段用于跨库导入的正文。");
+  await expect(drawer.locator(".import-destination-field")).toContainText(
+    kbTwo.name,
+  );
+  await expect(drawer.locator(".import-topic-field")).toContainText("绘画章节");
+  await drawer.evaluate((element) => {
+    const body = element.querySelector(".ant-drawer-body");
+    if (body) body.scrollTop = 0;
+  });
+  await page.screenshot({
+    path: testInfo.outputPath("p1-import-failed-retained.png"),
+    animations: "disabled",
+  });
+
+  await submitButton.click();
+  await expect.poll(() => textCalls.length).toBe(2);
+  expect(textCalls[0]).toEqual({
+    kb_id: kbTwo.id,
+    title: "跨库导入资料",
+    collection_topic_id: "topic-two",
+    text: "这是一段用于跨库导入的正文。",
+    summary_style: "detailed",
+    template_id: "tpl-default",
+  });
+  expect(textCalls[1]).toEqual(textCalls[0]);
+  await expect(page.locator(".ant-drawer-open")).toHaveCount(0);
+  await expect(page.locator(".overview-hero h1")).toContainText(kb.name);
+});
+
+test("import drawer validates url and image entries and preserves browser capture preview", async ({
+  page,
+}, testInfo) => {
+  const urlCalls: Array<Record<string, unknown>> = [];
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [] },
+    knowledgePointsByKb: { [kb.id]: 0 },
+    intercept: async ({ path, method, payload, respond }) => {
+      if (path === "/contents/url" && method === "POST") {
+        const body = payload as { kb_id: string; title: string };
+        urlCalls.push(body as Record<string, unknown>);
+        await respond(
+          makeMockContent(body.kb_id, 0, body.title, "pending", null),
+        );
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  await expect(page.locator(".overview-hero h1")).toContainText(kb.name);
+  const sidebar = page.getByRole("complementary", { name: "工作区导航" });
+  await sidebar.getByRole("button", { name: "添加资料", exact: true }).click();
+  let drawer = page.locator(".ant-drawer-open .ant-drawer-content");
+  await expect(drawer).toBeVisible();
+  await drawer
+    .locator(".ant-segmented-item")
+    .filter({ hasText: /^网页$/ })
+    .click();
+  await drawer.getByLabel("资料标题").fill("网页资料");
+  await drawer.getByLabel("网页链接").fill("not-a-url");
+  await drawer.getByRole("button", { name: "保存并整理", exact: true }).click();
+  await expect(drawer.getByText("请输入完整的网址", { exact: true })).toBeVisible();
+  expect(urlCalls.length).toBe(0);
+  await drawer.getByLabel("网页链接").fill("https://example.com/article");
+  await drawer.getByRole("button", { name: "保存并整理", exact: true }).click();
+  await expect.poll(() => urlCalls.length).toBe(1);
+  expect(urlCalls[0]).toEqual({
+    title: "网页资料",
+    collection_topic_id: null,
+    kb_id: kb.id,
+    url: "https://example.com/article",
+  });
+  await expect(page.locator(".ant-drawer-open")).toHaveCount(0);
+
+  await sidebar.getByRole("button", { name: "添加资料", exact: true }).click();
+  drawer = page.locator(".ant-drawer-open .ant-drawer-content");
+  await expect(drawer).toBeVisible();
+  await drawer
+    .locator(".ant-segmented-item")
+    .filter({ hasText: /^图片$/ })
+    .click();
+  await drawer.getByLabel("资料标题").fill("图片资料");
+  await drawer.getByRole("button", { name: "保存并整理", exact: true }).click();
+  await expect(
+    drawer.getByText("请先选择至少一张图片", { exact: true }),
+  ).toBeVisible();
+  await drawer.locator('input[type="file"]').setInputFiles({
+    name: "bad.txt",
+    mimeType: "text/plain",
+    buffer: Buffer.from("not an image"),
+  });
+  await expect(
+    drawer.getByText("bad.txt 不是支持的图片格式", { exact: true }),
+  ).toBeVisible();
+
+  await drawer
+    .locator(".ant-segmented-item")
+    .filter({ hasText: /^网页采集$/ })
+    .click();
+  await expect(drawer).toContainText("从已登录的网页采集内容");
+  await expect(drawer).toContainText("保存到 KnowFlow");
+  await expect(drawer).toContainText("多图与视频的处理范围");
+  await expect(drawer).toContainText(
+    "打开采集接收页并检查预览后，再选择保存到哪个知识库与章节",
+  );
+  await expect(
+    drawer.getByRole("button", { name: "打开采集接收页", exact: true }),
+  ).toBeVisible();
+  await page.screenshot({
+    path: testInfo.outputPath("p1-import-browser-capture.png"),
+    animations: "disabled",
+  });
+});
+
+test("import drawer ignores duplicate submit while saving", async ({ page }) => {
+  let releaseSubmit!: () => void;
+  const submitGate = new Promise<void>((resolve) => {
+    releaseSubmit = resolve;
+  });
+  let textCalls = 0;
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [] },
+    knowledgePointsByKb: { [kb.id]: 0 },
+    intercept: async ({ path, method, payload, respond }) => {
+      if (path === "/contents/text" && method === "POST") {
+        textCalls += 1;
+        await submitGate;
+        const body = payload as { kb_id: string; title: string };
+        await respond(
+          makeMockContent(body.kb_id, 0, body.title, "pending", null),
+        );
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  await expect(page.locator(".overview-hero h1")).toContainText(kb.name);
+  const sidebar = page.getByRole("complementary", { name: "工作区导航" });
+  await sidebar.getByRole("button", { name: "添加资料", exact: true }).click();
+  const drawer = page.locator(".ant-drawer-content").filter({ hasText: "资料标题" });
+  await expect(drawer).toBeVisible();
+  await drawer.getByLabel("资料标题").fill("只提交一次");
+  await drawer.getByLabel("正文").fill("避免重复提交的正文内容。");
+  const submitButton = drawer.getByRole("button", {
+    name: "保存并整理",
+    exact: true,
+  });
+  await submitButton.evaluate((element) => {
+    (element as HTMLButtonElement).click();
+    (element as HTMLButtonElement).click();
+  });
+  await expect.poll(() => textCalls).toBe(1);
+  releaseSubmit();
+  await expect(page.locator(".ant-drawer-open")).toHaveCount(0);
+  expect(textCalls).toBe(1);
+});
+
+test("mobile import drawer keeps content input before destination and avoids horizontal overflow", async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 600 });
+  await mockP0Workspace(page, {
+    kbs: [
+      kb,
+      {
+        ...kbTwo,
+        name: "一个名字非常非常长的绘画知识库用于手机布局测试",
+      },
+    ],
+    contentsByKb: { [kb.id]: [], [kbTwo.id]: [] },
+    knowledgePointsByKb: { [kb.id]: 0, [kbTwo.id]: 0 },
+  });
+  await page.getByRole("button", { name: "打开侧栏" }).click();
+  const sidebar = page.getByRole("complementary", { name: "工作区导航" });
+  const addButton = sidebar.getByRole("button", {
+    name: "添加资料",
+    exact: true,
+  });
+  await addButton.focus();
+  await page.keyboard.press("Enter");
+  const drawer = page.locator(".ant-drawer-content").filter({ hasText: "资料标题" });
+  await expect(drawer).toBeVisible();
+  const titleBox = await drawer.getByLabel("资料标题").boundingBox();
+  const bodyBox = await drawer.getByLabel("正文").boundingBox();
+  const destinationBox = await drawer.locator(".import-destination").boundingBox();
+  const advancedBox = await drawer.locator(".import-advanced").boundingBox();
+  expect(titleBox).toBeTruthy();
+  expect(bodyBox).toBeTruthy();
+  expect(destinationBox).toBeTruthy();
+  expect(advancedBox).toBeTruthy();
+  expect(titleBox!.y).toBeLessThan(bodyBox!.y);
+  expect(bodyBox!.y).toBeLessThan(destinationBox!.y);
+  expect(destinationBox!.y).toBeLessThan(advancedBox!.y);
+  expect(
+    await drawer.evaluate(
+      (element) => element.scrollWidth <= element.clientWidth + 1,
+    ),
+  ).toBe(true);
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth + 1,
+    ),
+  ).toBe(true);
+  await drawer.locator(".import-advanced .ant-collapse-header").click();
+  await expect(drawer.getByText("整理详略", { exact: true })).toBeVisible();
+  expect(
+    await drawer.evaluate(
+      (element) => element.scrollWidth <= element.clientWidth + 1,
+    ),
+  ).toBe(true);
+  await page.screenshot({
+    path: testInfo.outputPath("p1-mobile-import-drawer.png"),
+    animations: "disabled",
+  });
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".ant-drawer-open")).toHaveCount(0);
+});
+
+test("overview guides an empty library to add material and welcome copy distinguishes extraction from structure", async ({
+  page,
+}, testInfo) => {
+  const nonGetRequests: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() !== "GET")
+      nonGetRequests.push(`${request.method()} ${request.url()}`);
+  });
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [] },
+    knowledgePointsByKb: { [kb.id]: 0 },
+    jobsByKb: { [kb.id]: [] },
+  });
+  await expect(page.locator(".overview-hero h1")).toContainText(kb.name);
+  const guide = page.locator(".workflow-guide");
+  await expect(guide).toHaveAttribute("data-stage", "empty");
+  await expect(guide).toContainText("先添加第一份资料");
+  await expect(guide).toContainText(
+    "知识脉络需要在之后到知识脉络页主动生成",
+  );
+  await page.screenshot({
+    path: testInfo.outputPath("p1-overview-empty-guide.png"),
+    animations: "disabled",
+  });
+  await guide
+    .getByRole("button", { name: "添加第一份资料", exact: true })
+    .click();
+  const drawer = page.locator(".ant-drawer-content").filter({ hasText: "资料标题" });
+  await expect(drawer).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".ant-drawer-open")).toHaveCount(0);
+  expect(nonGetRequests).toEqual([]);
+});
+
+test("welcome modal copy separates material extraction from knowledge structure generation", async ({
+  page,
+}) => {
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [] },
+    knowledgePointsByKb: { [kb.id]: 0 },
+    jobsByKb: { [kb.id]: [] },
+    onboardingDone: false,
+  });
+  const modal = page.locator(".onboarding-modal");
+  await expect(modal).toBeVisible();
+  await expect(modal).toContainText("保存后 AI 会先提炼摘要与知识点");
+  await expect(modal).toContainText(
+    "在知识脉络页主动生成结构，预览并确认后再浏览或提问",
+  );
+  await modal.getByRole("button", { name: "开始探索", exact: true }).click();
+  await expect(modal).toBeHidden();
+});
+
+test("overview shows real extraction counts and actions to view materials or establish knowledge map", async ({
+  page,
+}, testInfo) => {
+  const nonGetRequests: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() !== "GET")
+      nonGetRequests.push(`${request.method()} ${request.url()}`);
+  });
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: {
+      [kb.id]: [
+        makeMockContent(kb.id, 0, "资料甲"),
+        makeMockContent(kb.id, 1, "资料乙"),
+      ],
+    },
+    knowledgePointsByKb: { [kb.id]: 5 },
+    jobsByKb: { [kb.id]: [] },
+  });
+  const guide = page.locator(".workflow-guide");
+  await expect(guide).toHaveAttribute("data-stage", "content-ready");
+  await expect(guide).toContainText("资料提炼已完成");
+  await expect(guide).toContainText("已完成 2 份资料的提炼");
+  await expect(guide).toContainText("5 个知识点");
+  await expect(guide).toContainText("2 份资料已完成提炼");
+  await expect(
+    guide.getByRole("button", { name: "建立知识脉络", exact: true }),
+  ).toBeVisible();
+  await expect(
+    guide.getByRole("button", { name: "查看资料", exact: true }),
+  ).toBeVisible();
+  await page.screenshot({
+    path: testInfo.outputPath("p1-overview-content-ready.png"),
+    animations: "disabled",
+  });
+  await guide
+    .getByRole("button", { name: "建立知识脉络", exact: true })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "知识脉络", exact: true }),
+  ).toBeVisible();
+  const sidebar = page.getByRole("complementary", { name: "工作区导航" });
+  await sidebar.getByRole("button", { name: "概览", exact: true }).click();
+  await expect(guide).toHaveAttribute("data-stage", "content-ready");
+  await guide.getByRole("button", { name: "查看资料", exact: true }).click();
+  await expect(
+    page.getByRole("heading", { name: "我的资料", exact: true }),
+  ).toBeVisible();
+  expect(
+    nonGetRequests.filter(
+      (entry) =>
+        entry.includes("/organization/") ||
+        entry.includes("/templates/preview") ||
+        entry.includes("/llm/test") ||
+        entry.includes("/points/ask") ||
+        (entry.includes("/contents/") && entry.includes("/process")),
+    ),
+  ).toEqual([]);
+});
+
+test("overview shows extracting state separately from structure generation", async ({
+  page,
+}) => {
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: {
+      [kb.id]: [makeMockContent(kb.id, 0, "待提炼资料", "pending", null)],
+    },
+    knowledgePointsByKb: { [kb.id]: 0 },
+    jobsByKb: { [kb.id]: [] },
+  });
+  const guide = page.locator(".workflow-guide");
+  await expect(guide).toHaveAttribute("data-stage", "extracting");
+  await expect(guide).toContainText("正在提炼资料");
+  await expect(guide).toContainText("1 份等待完成");
+  await expect(guide).not.toContainText("等待你预览确认");
+});
+
+test("overview distinguishes failed and stopped material extraction", async ({
+  page,
+}) => {
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: {
+      [kb.id]: [
+        makeMockContent(kb.id, 0, "失败资料", "failed", null),
+        makeMockContent(kb.id, 1, "停止资料", "cancelled", null),
+      ],
+    },
+    knowledgePointsByKb: { [kb.id]: 0 },
+    jobsByKb: { [kb.id]: [] },
+  });
+  const guide = page.locator(".workflow-guide");
+  await expect(guide).toHaveAttribute("data-stage", "content-attention");
+  await expect(guide).toContainText("部分资料未能完成提炼");
+  await expect(guide).toContainText("1 份整理失败");
+  await expect(guide).toContainText("1 份已停止");
+  await guide.getByRole("button", { name: "查看并处理", exact: true }).click();
+  await expect(
+    page.getByRole("heading", { name: "我的资料", exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("combobox", { name: "整理状态" }).locator("..").locator(".."),
+  ).toContainText("整理失败");
+});
+
+test("overview shows real proposal counts and opens preview confirmation flow", async ({
+  page,
+}, testInfo) => {
+  const nonGetRequests: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() !== "GET")
+      nonGetRequests.push(`${request.method()} ${request.url()}`);
+  });
+  const proposalJob = makeOrganizationJob({
+    id: "job-proposal",
+    kind: "generate",
+    input_version: 0,
+    status: "succeeded",
+    progress: 100,
+    scope: {
+      applied: false,
+      rejected: false,
+      proposal: {
+        nodes: [
+          { key: "n1", name: "新章节一", parent_key: null },
+          { key: "n2", name: "新章节二", parent_key: null },
+        ],
+        placements: [
+          { point_id: "p1", topic_key: "n1", ambiguous: false, reason: "" },
+          {
+            point_id: "p1",
+            topic_key: "topic-existing",
+            ambiguous: true,
+            reason: "",
+          },
+          { point_id: "p2", topic_key: "n2", ambiguous: false, reason: "" },
+        ],
+      },
+    },
+  });
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [makeMockContent(kb.id, 0, "资料一")] },
+    knowledgePointsByKb: { [kb.id]: 2 },
+    nodesByKb: {
+      [kb.id]: [makeTopicNode(kb.id, "topic-existing", "已有章节")],
+    },
+    jobsByKb: { [kb.id]: [proposalJob] },
+  });
+  let acceptCalls = 0;
+  await page.route(
+    "**/api/v1/organization/jobs/job-proposal/accept",
+    async (route) => {
+      acceptCalls += 1;
+      const updatedJob: MockJob = {
+        ...proposalJob,
+        scope: { ...proposalJob.scope, applied: true },
+      };
+      await route.fulfill({
+        json: { code: "OK", message: "", data: updatedJob },
+      });
+    },
+  );
+  const guide = page.locator(".workflow-guide");
+  await expect(guide).toHaveAttribute("data-stage", "proposal");
+  await expect(guide).toContainText("AI 已生成结构建议，等待你预览确认");
+  await expect(guide).toContainText("2 个新增章节");
+  await expect(guide).toContainText("2 个涉及知识点");
+  await expect(guide).not.toContainText("3 个涉及知识点");
+  await page.screenshot({
+    path: testInfo.outputPath("p1-overview-proposal-guide.png"),
+    animations: "disabled",
+  });
+  await guide
+    .getByRole("button", { name: "预览并确认建议", exact: true })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "知识脉络", exact: true }),
+  ).toBeVisible();
+  const modal = page.locator(".ant-modal").filter({ hasText: "检查整理建议" });
+  await expect(modal).toBeVisible();
+  await expect(modal).toContainText("新章节一");
+  await expect(modal).toContainText("新章节二");
+  await page.screenshot({
+    path: testInfo.outputPath("p1-proposal-preview-modal.png"),
+    animations: "disabled",
+  });
+  await modal.getByRole("button", { name: "接受建议", exact: true }).click();
+  await expect.poll(() => acceptCalls).toBe(1);
+  await expect(modal).toBeHidden();
+  await expect(
+    page.getByText("已接受建议，可浏览知识脉络或向资料提问", { exact: true }),
+  ).toBeVisible();
+  expect(
+    nonGetRequests.filter(
+      (entry) =>
+        !entry.endsWith("/organization/jobs/job-proposal/accept") &&
+        (entry.includes("/organization/") ||
+          entry.includes("/templates/preview") ||
+          entry.includes("/llm/test") ||
+          entry.includes("/points/ask") ||
+          (entry.includes("/contents/") && entry.includes("/process"))),
+    ),
+  ).toEqual([]);
+});
+
+test("overview shows applied structure state with browse and ask actions", async ({
+  page,
+}) => {
+  const nonGetRequests: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() !== "GET")
+      nonGetRequests.push(`${request.method()} ${request.url()}`);
+  });
+  const appliedJob = makeOrganizationJob({
+    id: "job-applied",
+    status: "succeeded",
+    scope: {
+      applied: true,
+      proposal: { nodes: [], placements: [] },
+    },
+  });
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: {
+      [kb.id]: [
+        makeMockContent(kb.id, 0, "资料一"),
+        makeMockContent(kb.id, 1, "资料二"),
+      ],
+    },
+    knowledgePointsByKb: { [kb.id]: 5 },
+    nodesByKb: {
+      [kb.id]: [
+        makeTopicNode(kb.id, "topic-one", "章节一"),
+        makeTopicNode(kb.id, "topic-two", "章节二"),
+      ],
+    },
+    jobsByKb: { [kb.id]: [appliedJob] },
+  });
+  const guide = page.locator(".workflow-guide");
+  await expect(guide).toHaveAttribute("data-stage", "applied");
+  await expect(guide).toContainText("知识结构建议已确认");
+  await expect(guide).toContainText("2 个已保存章节");
+  await expect(guide).toContainText("5 个知识点");
+  await guide.getByRole("button", { name: "去 AI 问答", exact: true }).click();
+  await expect(
+    page.getByRole("heading", { name: "AI 问答", exact: true }),
+  ).toBeVisible();
+  const sidebar = page.getByRole("complementary", { name: "工作区导航" });
+  await sidebar.getByRole("button", { name: "概览", exact: true }).click();
+  await expect(guide).toHaveAttribute("data-stage", "applied");
+  await guide
+    .getByRole("button", { name: "浏览知识脉络", exact: true })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "知识脉络", exact: true }),
+  ).toBeVisible();
+  expect(
+    nonGetRequests.filter(
+      (entry) =>
+        entry.includes("/organization/") ||
+        entry.includes("/templates/preview") ||
+        entry.includes("/llm/test") ||
+        entry.includes("/points/ask") ||
+        (entry.includes("/contents/") && entry.includes("/process")),
+    ),
+  ).toEqual([]);
+});
+
+for (const scenario of [
+  {
+    name: "failed structure task",
+    job: makeOrganizationJob({
+      id: "job-failed",
+      status: "failed",
+      progress: 40,
+      error: "整理未完成：模型配置错误",
+      scope: {},
+    }),
+    stage: "structure-failed",
+    expected: ["结构生成失败", "整理未完成：模型配置错误"],
+  },
+  {
+    name: "cancelled structure task",
+    job: makeOrganizationJob({
+      id: "job-cancelled",
+      status: "cancelled",
+      progress: 30,
+      scope: {},
+    }),
+    stage: "structure-stopped",
+    expected: ["结构生成已停止", "生成知识脉络已停止"],
+  },
+  {
+    name: "rejected structure proposal",
+    job: makeOrganizationJob({
+      id: "job-rejected",
+      status: "succeeded",
+      scope: {
+        rejected: true,
+        proposal: {
+          nodes: [{ key: "n1", name: "新章节", parent_key: null }],
+          placements: [],
+        },
+      },
+    }),
+    stage: "structure-rejected",
+    expected: ["结构建议已拒绝", "上次结构建议已被拒绝"],
+  },
+]) {
+  test(`overview distinguishes ${scenario.name}`, async ({ page }) => {
+    const nonGetRequests: string[] = [];
+    page.on("request", (request) => {
+      if (request.method() !== "GET")
+        nonGetRequests.push(`${request.method()} ${request.url()}`);
+    });
+    await mockP0Workspace(page, {
+      kbs: [kb],
+      contentsByKb: {
+        [kb.id]: [makeMockContent(kb.id, 0, "已提炼资料")],
+      },
+      knowledgePointsByKb: { [kb.id]: 1 },
+      jobsByKb: { [kb.id]: [scenario.job] },
+    });
+    const guide = page.locator(".workflow-guide");
+    await expect(guide).toHaveAttribute("data-stage", scenario.stage);
+    for (const text of scenario.expected) {
+      await expect(guide).toContainText(text);
+    }
+    expect(nonGetRequests).toEqual([]);
+  });
+}
+
+test("overview polls an active structure job and transitions guidance to preview", async ({
+  page,
+}) => {
+  const runningJob = makeOrganizationJob({
+    id: "job-run",
+    status: "running",
+    progress: 40,
+    scope: { applied: false, rejected: false },
+  });
+  const doneJob = makeOrganizationJob({
+    id: "job-run",
+    status: "succeeded",
+    progress: 100,
+    scope: {
+      applied: false,
+      rejected: false,
+      proposal: {
+        nodes: [{ key: "n1", name: "新章节", parent_key: null }],
+        placements: [
+          { point_id: "p1", topic_key: "n1", ambiguous: false, reason: "" },
+        ],
+      },
+    },
+  });
+  let jobCalls = 0;
+  let finished = false;
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [makeMockContent(kb.id, 0, "资料")] },
+    knowledgePointsByKb: { [kb.id]: 1 },
+    nodesByKb: { [kb.id]: [] },
+    jobsByKb: { [kb.id]: [runningJob] },
+    intercept: async ({ path, method, respond }) => {
+      if (path === `/organization/kb/${kb.id}/jobs` && method === "GET") {
+        if (finished) {
+          await respond([doneJob]);
+          return "handled";
+        }
+        return "continue";
+      }
+      if (path === "/organization/jobs/job-run" && method === "GET") {
+        jobCalls += 1;
+        finished = true;
+        await respond(doneJob);
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  const guide = page.locator(".workflow-guide");
+  await expect(guide).toHaveAttribute("data-stage", "structuring");
+  await expect(guide).toContainText("AI 正在生成知识脉络");
+  await expect(guide).toContainText("40%");
+  await expect(guide).toHaveAttribute("data-stage", "proposal", {
+    timeout: 5000,
+  });
+  expect(jobCalls).toBe(1);
+  await expect(guide).toContainText("1 个新增章节");
+  await expect(guide).toContainText("1 个涉及知识点");
+});
+
+test("overview job state is isolated per library and ignores late responses after switching", async ({
+  page,
+}) => {
+  let releaseAJobs!: () => void;
+  const aJobsGate = new Promise<void>((resolve) => {
+    releaseAJobs = resolve;
+  });
+  const gateAJobs = true;
+  const nonGetRequests: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() !== "GET")
+      nonGetRequests.push(`${request.method()} ${request.url()}`);
+  });
+  const jobA = makeOrganizationJob({
+    id: "job-a",
+    kb_id: kb.id,
+    status: "succeeded",
+    scope: {
+      applied: false,
+      rejected: false,
+      proposal: {
+        nodes: [{ key: "n1", name: "A新章节", parent_key: null }],
+        placements: [],
+      },
+    },
+  });
+  await mockP0Workspace(page, {
+    kbs: [kb, kbTwo],
+    contentsByKb: {
+      [kb.id]: [makeMockContent(kb.id, 0, "A资料")],
+      [kbTwo.id]: [makeMockContent(kbTwo.id, 0, "B资料")],
+    },
+    knowledgePointsByKb: { [kb.id]: 3, [kbTwo.id]: 1 },
+    jobsByKb: { [kb.id]: [jobA], [kbTwo.id]: [] },
+    intercept: async ({ path, method, respond }) => {
+      if (
+        gateAJobs &&
+        path === `/organization/kb/${kb.id}/jobs` &&
+        method === "GET"
+      ) {
+        await aJobsGate;
+        await respond([jobA]);
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  await expect(page.locator(".overview-hero h1")).toContainText(kb.name);
+  await switchLibrary(page, kbTwo.name);
+  await expect(page.locator(".overview-hero h1")).toContainText(kbTwo.name);
+  const guide = page.locator(".workflow-guide");
+  await expect(guide).toHaveAttribute("data-stage", "content-ready");
+  await expect(guide).toContainText("已完成 1 份资料的提炼");
+  await expect(guide).toContainText("1 个知识点");
+  releaseAJobs();
+  await page.waitForTimeout(150);
+  await expect(guide).toHaveAttribute("data-stage", "content-ready");
+  await expect(guide).not.toContainText("等待你预览确认");
+  await expect(page.locator(".overview-hero h1")).toContainText(kbTwo.name);
+  expect(nonGetRequests).toEqual([]);
+});
+
+async function openImportDrawerForTest(page: Page) {
+  const sidebar = page.getByRole("complementary", { name: "工作区导航" });
+  await sidebar.getByRole("button", { name: "添加资料", exact: true }).click();
+  const drawer = page.locator(".ant-drawer-open .ant-drawer-content");
+  await expect(drawer).toBeVisible();
+  return drawer;
+}
+
+const defaultStyleTemplate = {
+  id: "tpl-default",
+  user_id: "user-one",
+  name: "默认学习模板",
+  description: "",
+  fields: [
+    {
+      name: "summary",
+      label: "摘要",
+      required: true,
+      max_length: null,
+    },
+  ],
+  default_style: "detailed",
+  is_default: true,
+  created_at: stamp,
+  updated_at: stamp,
+};
+
+async function respondWithTreeVersion(
+  respond: (data: unknown, total?: number) => Promise<void>,
+  version: number,
+  nodes: Array<ReturnType<typeof makeTopicNode>>,
+) {
+  await respond({ version, nodes, placements: [] });
+}
+
+test("import drawer quick submit before templates load keeps backend default style", async ({
+  page,
+}) => {
+  let releaseTemplates!: () => void;
+  const templatesGate = new Promise<void>((resolve) => {
+    releaseTemplates = resolve;
+  });
+  let templateCalls = 0;
+  const textCalls: Array<Record<string, unknown>> = [];
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [] },
+    knowledgePointsByKb: { [kb.id]: 0 },
+    jobsByKb: { [kb.id]: [] },
+    intercept: async ({ path, method, payload, respond }) => {
+      if (path === "/templates" && method === "GET") {
+        templateCalls += 1;
+        if (templateCalls === 1) await templatesGate;
+        await respond([defaultStyleTemplate]);
+        return "handled";
+      }
+      if (path === "/contents/text" && method === "POST") {
+        textCalls.push(structuredClone(payload as Record<string, unknown>));
+        const body = payload as { kb_id: string; title: string };
+        await respond(
+          makeMockContent(body.kb_id, 0, body.title, "pending", null),
+        );
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  await expect(page.locator(".overview-hero h1")).toContainText(kb.name);
+  let drawer = await openImportDrawerForTest(page);
+  await drawer.getByLabel("资料标题").fill("快速提交资料");
+  await drawer.getByLabel("正文").fill("模板还没回来时提交的正文。");
+  await drawer.getByRole("button", { name: "保存并整理", exact: true }).click();
+  await expect.poll(() => textCalls.length).toBe(1);
+  expect(textCalls[0]).toEqual({
+    kb_id: kb.id,
+    title: "快速提交资料",
+    collection_topic_id: null,
+    text: "模板还没回来时提交的正文。",
+  });
+  expect(textCalls[0]).not.toHaveProperty("summary_style");
+  expect(textCalls[0]).not.toHaveProperty("template_id");
+  await expect(page.locator(".ant-drawer-open")).toHaveCount(0);
+  releaseTemplates();
+  await expect.poll(() => templateCalls).toBe(1);
+  await page.waitForTimeout(100);
+  drawer = await openImportDrawerForTest(page);
+  await drawer.locator(".import-advanced .ant-collapse-header").click();
+  await expect(drawer.locator(".import-advanced-grid")).toContainText(
+    "默认学习模板",
+  );
+  await expect(drawer.locator(".import-advanced-grid")).toContainText("详细");
+  await drawer.getByLabel("资料标题").fill("模板已加载资料");
+  await drawer.getByLabel("正文").fill("模板加载后提交的正文。");
+  await drawer.getByRole("button", { name: "保存并整理", exact: true }).click();
+  await expect.poll(() => textCalls.length).toBe(2);
+  expect(textCalls[1]).toMatchObject({
+    summary_style: "detailed",
+    template_id: "tpl-default",
+  });
+});
+
+test("import drawer preserves explicit style when templates arrive late", async ({
+  page,
+}) => {
+  let releaseTemplates!: () => void;
+  const templatesGate = new Promise<void>((resolve) => {
+    releaseTemplates = resolve;
+  });
+  let templateCalls = 0;
+  const textCalls: Array<Record<string, unknown>> = [];
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [] },
+    knowledgePointsByKb: { [kb.id]: 0 },
+    jobsByKb: { [kb.id]: [] },
+    intercept: async ({ path, method, payload, respond }) => {
+      if (path === "/templates" && method === "GET") {
+        templateCalls += 1;
+        await templatesGate;
+        await respond([defaultStyleTemplate]);
+        return "handled";
+      }
+      if (path === "/contents/text" && method === "POST") {
+        textCalls.push(structuredClone(payload as Record<string, unknown>));
+        const body = payload as { kb_id: string; title: string };
+        await respond(
+          makeMockContent(body.kb_id, 0, body.title, "pending", null),
+        );
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  await expect(page.locator(".overview-hero h1")).toContainText(kb.name);
+  const drawer = await openImportDrawerForTest(page);
+  await drawer.locator(".import-advanced .ant-collapse-header").click();
+  await drawer
+    .locator(".ant-segmented-item")
+    .filter({ hasText: /^简明$/ })
+    .click();
+  await expect(
+    drawer.locator(".ant-segmented-item-selected").filter({ hasText: /^简明$/ }),
+  ).toBeVisible();
+  releaseTemplates();
+  await expect.poll(() => templateCalls).toBe(1);
+  await expect(drawer.locator(".import-advanced-grid")).toContainText(
+    "默认学习模板",
+  );
+  await expect(
+    drawer.locator(".ant-segmented-item-selected").filter({ hasText: /^简明$/ }),
+  ).toBeVisible();
+  await drawer.getByLabel("资料标题").fill("显式详略资料");
+  await drawer.getByLabel("正文").fill("显式选择简明后模板才返回。");
+  await drawer.getByRole("button", { name: "保存并整理", exact: true }).click();
+  await expect.poll(() => textCalls.length).toBe(1);
+  expect(textCalls[0]).toMatchObject({
+    summary_style: "brief",
+    template_id: "tpl-default",
+  });
+});
+
+test("import drawer retries template loading failure and then uses loaded defaults", async ({
+  page,
+}) => {
+  let shouldFail = true;
+  const textCalls: Array<Record<string, unknown>> = [];
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [] },
+    knowledgePointsByKb: { [kb.id]: 0 },
+    jobsByKb: { [kb.id]: [] },
+    intercept: async ({ path, method, route, payload, respond }) => {
+      if (path === "/templates" && method === "GET") {
+        if (shouldFail) {
+          shouldFail = false;
+          await route.fulfill({
+            status: 500,
+            json: { code: "ERROR", message: "模板读取失败" },
+          });
+          return "handled";
+        }
+        await respond([defaultStyleTemplate]);
+        return "handled";
+      }
+      if (path === "/contents/text" && method === "POST") {
+        textCalls.push(structuredClone(payload as Record<string, unknown>));
+        const body = payload as { kb_id: string; title: string };
+        await respond(
+          makeMockContent(body.kb_id, 0, body.title, "pending", null),
+        );
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  await expect(page.locator(".overview-hero h1")).toContainText(kb.name);
+  const drawer = await openImportDrawerForTest(page);
+  await drawer.locator(".import-advanced .ant-collapse-header").click();
+  const templateAlert = drawer.locator(".import-template-error");
+  await expect(templateAlert).toBeVisible();
+  await expect(templateAlert).toContainText("总结模板加载失败");
+  await templateAlert
+    .getByRole("button", { name: "重试加载模板", exact: true })
+    .click();
+  await expect(drawer.locator(".import-advanced-grid")).toContainText(
+    "默认学习模板",
+  );
+  await expect(drawer.locator(".import-advanced-grid")).toContainText("详细");
+  await drawer.getByLabel("资料标题").fill("模板重试资料");
+  await drawer.getByLabel("正文").fill("重试加载模板后再提交。");
+  await drawer.getByRole("button", { name: "保存并整理", exact: true }).click();
+  await expect.poll(() => textCalls.length).toBe(1);
+  expect(textCalls[0]).toMatchObject({
+    summary_style: "detailed",
+    template_id: "tpl-default",
+  });
+});
+
+test("overview separates current material result from old failed structure task", async ({
+  page,
+}) => {
+  const failedJob = makeOrganizationJob({
+    id: "job-old-failed",
+    input_version: 1,
+    status: "failed",
+    error: "旧结构错误",
+    scope: {},
+  });
+  const treeNodes = [makeTopicNode(kb.id, "topic-a", "旧章节")];
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: {
+      [kb.id]: [
+        makeMockContent(kb.id, 0, "资料甲"),
+        makeMockContent(kb.id, 1, "资料乙"),
+      ],
+    },
+    knowledgePointsByKb: { [kb.id]: 5 },
+    jobsByKb: { [kb.id]: [failedJob] },
+    intercept: async ({ path, method, respond }) => {
+      if (path === `/organization/kb/${kb.id}/tree` && method === "GET") {
+        await respondWithTreeVersion(respond, 4, treeNodes);
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  const guide = page.locator(".workflow-guide");
+  await expect(guide).toHaveAttribute("data-stage", "structure-failed");
+  const materials = guide.locator(".workflow-card-materials");
+  const structure = guide.locator(".workflow-card-structure");
+  await expect(structure).toContainText("旧结构错误");
+  await expect(materials).toHaveAttribute("data-stage", "content-ready");
+  await expect(materials).toContainText("已完成 2 份资料的提炼");
+  await expect(materials).toContainText("5 个知识点");
+  await expect(materials).not.toContainText("0 个已保存章节");
+  await materials.getByRole("button", { name: "查看资料", exact: true }).click();
+  await expect(
+    page.getByRole("heading", { name: "我的资料", exact: true }),
+  ).toBeVisible();
+});
+
+test("overview keeps old applied structure while material extraction progresses to ready", async ({
+  page,
+}) => {
+  let promoted = false;
+  const oldItem = makeMockContent(kb.id, 0, "旧资料");
+  const pendingItem = makeMockContent(kb.id, 1, "新增资料", "pending", null);
+  const appliedJob = makeOrganizationJob({
+    id: "job-old-applied",
+    input_version: 1,
+    status: "succeeded",
+    scope: { applied: true, proposal: { nodes: [], placements: [] } },
+  });
+  const treeNodes = [
+    makeTopicNode(kb.id, "topic-one", "章节一"),
+    makeTopicNode(kb.id, "topic-two", "章节二"),
+  ];
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: {
+      [kb.id]: [oldItem, pendingItem],
+    },
+    knowledgePointsByKb: { [kb.id]: 5 },
+    jobsByKb: { [kb.id]: [appliedJob] },
+    intercept: async ({ path, method, url, respond }) => {
+      if (path === `/organization/kb/${kb.id}/tree` && method === "GET") {
+        await respondWithTreeVersion(respond, 4, treeNodes);
+        return "handled";
+      }
+      if (path === "/contents" && method === "GET" && promoted) {
+        const status = url.searchParams.get("status");
+        const all = [oldItem, { ...pendingItem, status: "processed" }];
+        const filtered = status
+          ? all.filter((item) => item.status === status)
+          : all;
+        const pageNumber = Number(url.searchParams.get("page") || 1);
+        const pageSize = Number(url.searchParams.get("page_size") || 20);
+        const offset = (pageNumber - 1) * pageSize;
+        await respond(filtered.slice(offset, offset + pageSize), filtered.length);
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  const guide = page.locator(".workflow-guide");
+  const materials = guide.locator(".workflow-card-materials");
+  const structure = guide.locator(".workflow-card-structure");
+  await expect(guide).toHaveAttribute("data-stage", "extracting");
+  await expect(materials).toHaveAttribute("data-stage", "extracting");
+  await expect(materials).toContainText("1 份等待完成");
+  await expect(structure).toContainText("知识结构建议已确认");
+  await expect(structure).toContainText("2 个已保存章节");
+  promoted = true;
+  await expect(materials).toHaveAttribute("data-stage", "content-ready", {
+    timeout: 5000,
+  });
+  await expect(materials).toContainText("已完成 2 份资料的提炼");
+  await expect(
+    materials.getByRole("button", { name: "查看资料", exact: true }),
+  ).toBeVisible();
+  await expect(structure).toContainText("知识结构建议已确认");
+  await expect(structure).toContainText("2 个已保存章节");
+});
+
+test("overview keeps historical applied structure while showing current material result", async ({
+  page,
+}) => {
+  const appliedJob = makeOrganizationJob({
+    id: "job-old-applied",
+    input_version: 1,
+    status: "succeeded",
+    scope: {
+      applied: true,
+      proposal: { nodes: [], placements: [] },
+    },
+  });
+  const treeNodes = [
+    makeTopicNode(kb.id, "topic-one", "章节一"),
+    makeTopicNode(kb.id, "topic-two", "章节二"),
+  ];
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: {
+      [kb.id]: [
+        makeMockContent(kb.id, 0, "资料甲"),
+        makeMockContent(kb.id, 1, "资料乙"),
+      ],
+    },
+    knowledgePointsByKb: { [kb.id]: 5 },
+    jobsByKb: { [kb.id]: [appliedJob] },
+    intercept: async ({ path, method, respond }) => {
+      if (path === `/organization/kb/${kb.id}/tree` && method === "GET") {
+        await respondWithTreeVersion(respond, 4, treeNodes);
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  const guide = page.locator(".workflow-guide");
+  await expect(guide).toHaveAttribute("data-stage", "applied");
+  const materials = guide.locator(".workflow-card-materials");
+  const structure = guide.locator(".workflow-card-structure");
+  await expect(structure).toContainText("知识结构建议已确认");
+  await expect(structure).toContainText("2 个已保存章节");
+  await expect(structure).toContainText("5 个知识点");
+  await expect(materials).toContainText("已完成 2 份资料的提炼");
+  await expect(
+    materials.getByRole("button", { name: "查看资料", exact: true }),
+  ).toBeVisible();
+  await expect(
+    structure.getByRole("button", { name: "浏览知识脉络", exact: true }),
+  ).toBeVisible();
+});
+
+for (const scenario of [
+  {
+    name: "running automatic classification copy",
+    job: makeOrganizationJob({
+      id: "job-auto-run",
+      kind: "classify",
+      input_version: 4,
+      status: "running",
+      progress: 30,
+      scope: { automatic: true, applied: false, rejected: false },
+    }),
+    stage: "structuring",
+    expected: [
+      "AI 正在自动归类新增资料",
+      "符合自动应用条件时会直接写入",
+      "等待你确认",
+    ],
+    absent: ["完成后会进入预览确认"],
+  },
+  {
+    name: "applied automatic classification",
+    job: makeOrganizationJob({
+      id: "job-auto-applied",
+      kind: "classify",
+      input_version: 4,
+      status: "succeeded",
+      scope: {
+        automatic: true,
+        applied: true,
+        proposal: { nodes: [], placements: [] },
+      },
+    }),
+    stage: "applied",
+    expected: ["自动归类已应用"],
+    absent: ["等待你确认", "知识结构建议已确认"],
+  },
+  {
+    name: "pending automatic classification",
+    job: makeOrganizationJob({
+      id: "job-auto-pending",
+      kind: "classify",
+      input_version: 4,
+      status: "succeeded",
+      scope: {
+        automatic: true,
+        applied: false,
+        rejected: false,
+        proposal: {
+          nodes: [{ key: "n1", name: "自动新章节", parent_key: null }],
+          placements: [],
+        },
+      },
+    }),
+    stage: "proposal",
+    expected: ["自动归类建议需要你确认"],
+    absent: ["AI 已生成结构建议，等待你预览确认"],
+  },
+]) {
+  test(`overview handles ${scenario.name}`, async ({ page }) => {
+    await mockP0Workspace(page, {
+      kbs: [kb],
+      contentsByKb: { [kb.id]: [makeMockContent(kb.id, 0, "已提炼资料")] },
+      knowledgePointsByKb: { [kb.id]: 1 },
+      jobsByKb: { [kb.id]: [scenario.job] },
+      intercept: async ({ path, method, respond }) => {
+        if (path === `/organization/kb/${kb.id}/tree` && method === "GET") {
+          await respondWithTreeVersion(respond, 4, [
+            makeTopicNode(kb.id, "topic-a", "已有章节"),
+          ]);
+          return "handled";
+        }
+        return "continue";
+      },
+    });
+    const guide = page.locator(".workflow-guide");
+    await expect(guide).toHaveAttribute("data-stage", scenario.stage);
+    await expect(guide.locator(".workflow-card-structure")).toContainText(
+      scenario.expected[0],
+    );
+    for (const text of scenario.expected) {
+      await expect(guide.locator(".workflow-card-structure")).toContainText(
+        text,
+      );
+    }
+    for (const text of scenario.absent) {
+      await expect(guide.locator(".workflow-card-structure")).not.toContainText(
+        text,
+      );
+    }
+  });
+}
+
+test("overview tree loading does not fabricate zero chapters and reveals count after load", async ({
+  page,
+}) => {
+  let releaseTree!: () => void;
+  const treeGate = new Promise<void>((resolve) => {
+    releaseTree = resolve;
+  });
+  const appliedJob = makeOrganizationJob({
+    id: "job-applied",
+    input_version: 0,
+    status: "succeeded",
+    scope: { applied: true, proposal: { nodes: [], placements: [] } },
+  });
+  const treeNodes = [
+    makeTopicNode(kb.id, "topic-one", "章节一"),
+    makeTopicNode(kb.id, "topic-two", "章节二"),
+  ];
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [makeMockContent(kb.id, 0, "已提炼资料")] },
+    knowledgePointsByKb: { [kb.id]: 5 },
+    jobsByKb: { [kb.id]: [appliedJob] },
+    intercept: async ({ path, method, respond }) => {
+      if (path === `/organization/kb/${kb.id}/tree` && method === "GET") {
+        await treeGate;
+        await respondWithTreeVersion(respond, 0, treeNodes);
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  const guide = page.locator(".workflow-guide");
+  const structure = guide.locator(".workflow-card-structure");
+  await expect(guide).toHaveAttribute("data-stage", "applied");
+  await expect(guide).toHaveAttribute("data-tree-state", "loading");
+  await expect(guide).not.toContainText("0 个已保存章节");
+  await expect(structure).not.toContainText("个已保存章节");
+  await expect(
+    structure.getByRole("button", { name: "浏览知识脉络", exact: true }),
+  ).toHaveCount(0);
+  releaseTree();
+  await expect(guide).toHaveAttribute("data-tree-state", "ready");
+  await expect(structure).toContainText("2 个已保存章节");
+  await expect(
+    structure.getByRole("button", { name: "浏览知识脉络", exact: true }),
+  ).toBeVisible();
+});
+
+test("overview tree failure blocks proposal preview until retry succeeds", async ({
+  page,
+}) => {
+  let failTree = true;
+  const proposalJob = makeOrganizationJob({
+    id: "job-proposal",
+    input_version: 4,
+    status: "succeeded",
+    scope: {
+      applied: false,
+      rejected: false,
+      proposal: {
+        nodes: [{ key: "n1", name: "待确认章节", parent_key: null }],
+        placements: [],
+      },
+    },
+  });
+  const treeNodes = [makeTopicNode(kb.id, "topic-a", "已有章节")];
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [makeMockContent(kb.id, 0, "已提炼资料")] },
+    knowledgePointsByKb: { [kb.id]: 1 },
+    jobsByKb: { [kb.id]: [proposalJob] },
+    intercept: async ({ path, method, route, respond }) => {
+      if (path === `/organization/kb/${kb.id}/tree` && method === "GET") {
+        if (failTree) {
+          await route.fulfill({
+            status: 500,
+            json: { code: "ERROR", message: "章节服务不可用" },
+          });
+          return "handled";
+        }
+        await respondWithTreeVersion(respond, 4, treeNodes);
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  const guide = page.locator(".workflow-guide");
+  const structure = guide.locator(".workflow-card-structure");
+  await expect(guide).toHaveAttribute("data-stage", "proposal");
+  await expect(guide).toHaveAttribute("data-tree-state", "error");
+  await expect(guide).not.toContainText("0 个已保存章节");
+  await expect(
+    structure.getByRole("button", { name: "预览并确认建议", exact: true }),
+  ).toHaveCount(0);
+  await expect(structure).toContainText("暂时无法核对");
+  const retry = structure.getByRole("button", {
+    name: "重试读取章节",
+    exact: true,
+  });
+  await expect(retry).toBeVisible();
+  failTree = false;
+  await retry.click();
+  await expect(guide).toHaveAttribute("data-tree-state", "ready");
+  await expect(guide).toContainText("1 个已保存章节");
+  await expect(
+    structure.getByRole("button", { name: "预览并确认建议", exact: true }),
+  ).toBeVisible();
+});
+
+test("overview tree failure hides applied chapter count and recovers entry after retry", async ({
+  page,
+}) => {
+  let failTree = true;
+  const appliedJob = makeOrganizationJob({
+    id: "job-applied",
+    input_version: 4,
+    status: "succeeded",
+    scope: { applied: true, proposal: { nodes: [], placements: [] } },
+  });
+  const treeNodes = [
+    makeTopicNode(kb.id, "topic-one", "章节一"),
+    makeTopicNode(kb.id, "topic-two", "章节二"),
+  ];
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [makeMockContent(kb.id, 0, "已提炼资料")] },
+    knowledgePointsByKb: { [kb.id]: 5 },
+    jobsByKb: { [kb.id]: [appliedJob] },
+    intercept: async ({ path, method, route, respond }) => {
+      if (path === `/organization/kb/${kb.id}/tree` && method === "GET") {
+        if (failTree) {
+          await route.fulfill({
+            status: 500,
+            json: { code: "ERROR", message: "章节服务不可用" },
+          });
+          return "handled";
+        }
+        await respondWithTreeVersion(respond, 4, treeNodes);
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  const guide = page.locator(".workflow-guide");
+  const structure = guide.locator(".workflow-card-structure");
+  await expect(guide).toHaveAttribute("data-stage", "applied");
+  await expect(guide).toHaveAttribute("data-tree-state", "error");
+  await expect(guide).not.toContainText("0 个已保存章节");
+  await expect(structure).not.toContainText("个已保存章节");
+  await expect(
+    structure.getByRole("button", { name: "浏览知识脉络", exact: true }),
+  ).toHaveCount(0);
+  failTree = false;
+  await structure
+    .getByRole("button", { name: "重试读取章节", exact: true })
+    .click();
+  await expect(guide).toHaveAttribute("data-tree-state", "ready");
+  await expect(structure).toContainText("2 个已保存章节");
+  await expect(
+    structure.getByRole("button", { name: "浏览知识脉络", exact: true }),
+  ).toBeVisible();
+});
+
+test("overview proposal jump opens exact target job despite summary on top", async ({
+  page,
+}) => {
+  const proposalJob = makeOrganizationJob({
+    id: "job-target",
+    input_version: 4,
+    status: "succeeded",
+    scope: {
+      applied: false,
+      rejected: false,
+      proposal: {
+        nodes: [{ key: "n1", name: "目标建议章节", parent_key: null }],
+        placements: [],
+      },
+    },
+  });
+  const summaryJob = makeOrganizationJob({
+    id: "sum-failed",
+    kind: "summary",
+    input_version: 4,
+    status: "failed",
+    error: "综述失败",
+    scope: { topic_id: "topic-a" },
+  });
+  const treeNodes = [makeTopicNode(kb.id, "topic-a", "旧章节")];
+  const writes: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() !== "GET") {
+      writes.push(`${request.method()} ${request.url()}`);
+    }
+  });
+  let acceptUrl = "";
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [makeMockContent(kb.id, 0, "已提炼资料")] },
+    knowledgePointsByKb: { [kb.id]: 1 },
+    jobsByKb: { [kb.id]: [summaryJob, proposalJob] },
+    intercept: async ({ path, method, respond }) => {
+      if (path === `/organization/kb/${kb.id}/tree` && method === "GET") {
+        await respondWithTreeVersion(respond, 4, treeNodes);
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  await page.route(
+    "**/api/v1/organization/jobs/job-target/accept",
+    async (route) => {
+      acceptUrl = route.request().url();
+      await route.fulfill({
+        json: {
+          code: "OK",
+          message: "",
+          data: { ...proposalJob, scope: { ...proposalJob.scope, applied: true } },
+        },
+      });
+    },
+  );
+  const guide = page.locator(".workflow-guide");
+  await expect(guide).toHaveAttribute("data-stage", "proposal");
+  await guide
+    .getByRole("button", { name: "预览并确认建议", exact: true })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "知识脉络", exact: true }),
+  ).toBeVisible();
+  const modal = page.locator(".ant-modal").filter({ hasText: "检查整理建议" });
+  await expect(modal).toBeVisible();
+  await expect(modal).toContainText("目标建议章节");
+  await expect(modal).not.toContainText("综述失败");
+  await modal.getByRole("button", { name: "接受建议", exact: true }).click();
+  await expect.poll(() => Boolean(acceptUrl)).toBe(true);
+  expect(acceptUrl).toContain("/organization/jobs/job-target/accept");
+  expect(writes.filter((entry) => !entry.includes("/accept"))).toEqual([]);
+});
+
+test("overview proposal jump keeps target suggestion when a newer suggestion appears", async ({
+  page,
+}) => {
+  const proposalA = makeOrganizationJob({
+    id: "job-a",
+    input_version: 4,
+    status: "succeeded",
+    scope: {
+      applied: false,
+      rejected: false,
+      proposal: {
+        nodes: [{ key: "a1", name: "建议A章节", parent_key: null }],
+        placements: [],
+      },
+    },
+  });
+  const proposalB = makeOrganizationJob({
+    id: "job-b",
+    input_version: 4,
+    status: "succeeded",
+    scope: {
+      applied: false,
+      rejected: false,
+      proposal: {
+        nodes: [
+          { key: "b1", name: "建议B第一章", parent_key: null },
+          { key: "b2", name: "建议B第二章", parent_key: null },
+        ],
+        placements: [],
+      },
+    },
+  });
+  const treeNodes = [makeTopicNode(kb.id, "topic-a", "旧章节")];
+  let returnNewer = false;
+  let sawNewerList = false;
+  let acceptUrl = "";
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [makeMockContent(kb.id, 0, "已提炼资料")] },
+    knowledgePointsByKb: { [kb.id]: 1 },
+    jobsByKb: { [kb.id]: [proposalA] },
+    intercept: async ({ path, method, respond }) => {
+      if (path === `/organization/kb/${kb.id}/tree` && method === "GET") {
+        await respondWithTreeVersion(respond, 4, treeNodes);
+        return "handled";
+      }
+      if (
+        path === `/organization/kb/${kb.id}/jobs` &&
+        method === "GET"
+      ) {
+        if (returnNewer) sawNewerList = true;
+        await respond(returnNewer ? [proposalB, proposalA] : [proposalA]);
+        return "handled";
+      }
+      if (path === "/organization/jobs/job-a" && method === "GET") {
+        await respond(proposalA);
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  await page.route(
+    "**/api/v1/organization/jobs/job-a/accept",
+    async (route) => {
+      acceptUrl = route.request().url();
+      await route.fulfill({
+        json: {
+          code: "OK",
+          message: "",
+          data: { ...proposalA, scope: { ...proposalA.scope, applied: true } },
+        },
+      });
+    },
+  );
+  const guide = page.locator(".workflow-guide");
+  await expect(guide).toHaveAttribute("data-stage", "proposal");
+  await expect(guide).toContainText("1 个新增章节");
+  returnNewer = true;
+  await guide
+    .getByRole("button", { name: "预览并确认建议", exact: true })
+    .click();
+  const modal = page.locator(".ant-modal").filter({ hasText: "检查整理建议" });
+  await expect(modal).toBeVisible();
+  await expect(modal).toContainText("建议A章节");
+  await expect(modal).not.toContainText("建议B第一章");
+  await expect.poll(() => sawNewerList).toBe(true);
+  await modal.getByRole("button", { name: "接受建议", exact: true }).click();
+  await expect.poll(() => Boolean(acceptUrl)).toBe(true);
+  expect(acceptUrl).toContain("/organization/jobs/job-a/accept");
+});
+
+for (const scenario of [
+  {
+    name: "stale target",
+    overrides: { input_version: 3 },
+    notice: "基于旧版本",
+  },
+  {
+    name: "applied target",
+    overrides: {
+      scope: {
+        applied: true,
+        rejected: false,
+        proposal: {
+          nodes: [{ key: "n1", name: "目标建议章节", parent_key: null }],
+          placements: [],
+        },
+      },
+    },
+    notice: "已应用",
+  },
+  {
+    name: "failed target",
+    overrides: { status: "failed", error: "目标任务失败" },
+    notice: "已失败",
+  },
+  {
+    name: "summary target",
+    overrides: { kind: "summary" },
+    notice: "不是结构生成或归类建议",
+  },
+  {
+    name: "foreign library target",
+    overrides: { kb_id: kbTwo.id },
+    notice: "不属于当前知识库",
+  },
+]) {
+  test(`overview proposal jump refuses ${scenario.name} and offers refresh`, async ({
+    page,
+  }) => {
+    const proposalJob = makeOrganizationJob({
+      id: "job-target",
+      input_version: 4,
+      status: "succeeded",
+      scope: {
+        applied: false,
+        rejected: false,
+        proposal: {
+          nodes: [{ key: "n1", name: "目标建议章节", parent_key: null }],
+          placements: [],
+        },
+      },
+    });
+    const targetJob = { ...proposalJob, ...scenario.overrides };
+    const treeNodes = [makeTopicNode(kb.id, "topic-a", "旧章节")];
+    let treeCalls = 0;
+    const writes: string[] = [];
+    page.on("request", (request) => {
+      if (request.method() !== "GET") {
+        writes.push(`${request.method()} ${request.url()}`);
+      }
+    });
+    await mockP0Workspace(page, {
+      kbs: [kb],
+      contentsByKb: { [kb.id]: [makeMockContent(kb.id, 0, "已提炼资料")] },
+      knowledgePointsByKb: { [kb.id]: 1 },
+      jobsByKb: { [kb.id]: [proposalJob] },
+      intercept: async ({ path, method, respond }) => {
+        if (path === `/organization/kb/${kb.id}/tree` && method === "GET") {
+          treeCalls += 1;
+          await respondWithTreeVersion(respond, 4, treeNodes);
+          return "handled";
+        }
+        if (path === "/organization/jobs/job-target" && method === "GET") {
+          await respond(targetJob);
+          return "handled";
+        }
+        return "continue";
+      },
+    });
+    const guide = page.locator(".workflow-guide");
+    await guide
+      .getByRole("button", { name: "预览并确认建议", exact: true })
+      .click();
+    await expect(
+      page.getByRole("heading", { name: "知识脉络", exact: true }),
+    ).toBeVisible();
+    const notice = page.locator(".proposal-target-notice");
+    await expect(notice).toBeVisible();
+    await expect(notice).toContainText("无法打开该结构建议");
+    await expect(notice).toContainText(scenario.notice);
+    await expect(page.locator(".ant-modal:visible")).toHaveCount(0);
+    const beforeRetry = treeCalls;
+    await notice
+      .getByRole("button", { name: "刷新并重试", exact: true })
+      .click();
+    await expect.poll(() => treeCalls).toBeGreaterThan(beforeRetry);
+    expect(writes).toEqual([]);
+  });
+}
+
+test("overview proposal jump cancels safely when library changes while target is loading", async ({
+  page,
+}) => {
+  let releaseTarget!: () => void;
+  const targetGate = new Promise<void>((resolve) => {
+    releaseTarget = resolve;
+  });
+  let targetRequested = false;
+  const proposalJob = makeOrganizationJob({
+    id: "job-target",
+    input_version: 4,
+    status: "succeeded",
+    scope: {
+      applied: false,
+      rejected: false,
+      proposal: {
+        nodes: [{ key: "n1", name: "旧库建议章节", parent_key: null }],
+        placements: [],
+      },
+    },
+  });
+  const writes: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() !== "GET") {
+      writes.push(`${request.method()} ${request.url()}`);
+    }
+  });
+  await mockP0Workspace(page, {
+    kbs: [kb, kbTwo],
+    contentsByKb: {
+      [kb.id]: [makeMockContent(kb.id, 0, "已提炼资料")],
+      [kbTwo.id]: [],
+    },
+    knowledgePointsByKb: { [kb.id]: 1, [kbTwo.id]: 0 },
+    jobsByKb: { [kb.id]: [proposalJob], [kbTwo.id]: [] },
+    intercept: async ({ path, method, respond }) => {
+      if (path === `/organization/kb/${kb.id}/tree` && method === "GET") {
+        await respondWithTreeVersion(respond, 4, [
+          makeTopicNode(kb.id, "topic-a", "旧章节"),
+        ]);
+        return "handled";
+      }
+      if (
+        path === `/organization/kb/${kbTwo.id}/tree` &&
+        method === "GET"
+      ) {
+        await respondWithTreeVersion(respond, 0, []);
+        return "handled";
+      }
+      if (path === "/organization/jobs/job-target" && method === "GET") {
+        targetRequested = true;
+        await targetGate;
+        await respond(proposalJob);
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  const guide = page.locator(".workflow-guide");
+  await guide
+    .getByRole("button", { name: "预览并确认建议", exact: true })
+    .click();
+  await expect.poll(() => targetRequested).toBe(true);
+  await switchLibrary(page, kbTwo.name);
+  await expect(page.locator(".workspace-topbar")).toContainText(kbTwo.name);
+  releaseTarget();
+  await page.waitForTimeout(200);
+  await expect(page.locator(".ant-modal:visible")).toHaveCount(0);
+  await expect(page.locator(".proposal-target-notice")).toHaveCount(0);
+  expect(writes).toEqual([]);
+});
+
+test("knowledge panel retries tree loading before opening the targeted proposal", async ({
+  page,
+}) => {
+  let failTree = false;
+  let panelTreeCalls = 0;
+  const proposalJob = makeOrganizationJob({
+    id: "job-target",
+    input_version: 4,
+    status: "succeeded",
+    scope: {
+      applied: false,
+      rejected: false,
+      proposal: {
+        nodes: [{ key: "n1", name: "目标建议章节", parent_key: null }],
+        placements: [],
+      },
+    },
+  });
+  const treeNodes = [makeTopicNode(kb.id, "topic-a", "旧章节")];
+  const writes: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() !== "GET") {
+      writes.push(`${request.method()} ${request.url()}`);
+    }
+  });
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [makeMockContent(kb.id, 0, "已提炼资料")] },
+    knowledgePointsByKb: { [kb.id]: 1 },
+    jobsByKb: { [kb.id]: [proposalJob] },
+    intercept: async ({ path, method, route, respond }) => {
+      if (path === `/organization/kb/${kb.id}/tree` && method === "GET") {
+        panelTreeCalls += 1;
+        if (failTree) {
+          await route.fulfill({
+            status: 500,
+            json: { code: "ERROR", message: "章节服务不可用" },
+          });
+          return "handled";
+        }
+        await respondWithTreeVersion(respond, 4, treeNodes);
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  const guide = page.locator(".workflow-guide");
+  const preview = guide.getByRole("button", {
+    name: "预览并确认建议",
+    exact: true,
+  });
+  await expect(preview).toBeVisible();
+  failTree = true;
+  await preview.click();
+  await expect(
+    page.getByRole("heading", { name: "知识脉络", exact: true }),
+  ).toBeVisible();
+  const panelAlert = page.locator(".ant-alert").filter({
+    hasText: "章节加载失败",
+  });
+  await expect(panelAlert).toBeVisible();
+  expect(panelTreeCalls).toBeGreaterThanOrEqual(2);
+  await expect(page.locator(".ant-modal:visible")).toHaveCount(0);
+  failTree = false;
+  await panelAlert
+    .getByRole("button", { name: "重试读取章节", exact: true })
+    .click();
+  const modal = page.locator(".ant-modal").filter({ hasText: "检查整理建议" });
+  await expect(modal).toBeVisible();
+  await expect(modal).toContainText("目标建议章节");
+  expect(writes).toEqual([]);
+});
+
+function makeProposalJob(overrides: Partial<MockJob> = {}) {
+  return makeOrganizationJob({
+    id: "job-1",
+    kb_id: kb.id,
+    kind: "generate",
+    input_version: 4,
+    status: "succeeded",
+    progress: 100,
+    scope: {
+      applied: false,
+      rejected: false,
+      proposal: {
+        nodes: [{ key: "n1", name: "预览章节", parent_key: null }],
+        placements: [],
+      },
+    },
+    ...overrides,
+  });
+}
+
+async function expectProposalActionEntryUnavailable(page: Page) {
+  await expect
+    .poll(async () => {
+      const button = page.getByRole("button", {
+        name: "预览归类与结构建议",
+        exact: true,
+      });
+      if ((await button.count()) === 0) return true;
+      return !(await button.isEnabled());
+    })
+    .toBe(true);
+}
+
+async function openProposalModalFromOverview(page: Page) {
+  const guide = page.locator(".workflow-guide");
+  await expect(guide).toHaveAttribute("data-stage", "proposal");
+  await guide
+    .getByRole("button", { name: "预览并确认建议", exact: true })
+    .click();
+  const modal = page.locator(".ant-modal").filter({ hasText: "检查整理建议" });
+  await expect(modal).toBeVisible();
+  await expect(modal).toContainText("预览章节");
+  return modal;
+}
+
+test("proposal reject warns when response reports already applied", async ({
+  page,
+}) => {
+  const proposalJob = makeProposalJob();
+  let serverJob = structuredClone(proposalJob);
+  const treeNodes = [makeTopicNode(kb.id, "topic-a", "旧章节")];
+  let rejectCalls = 0;
+  let jobsGets = 0;
+  const posts: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() !== "GET") {
+      posts.push(new URL(request.url()).pathname);
+    }
+  });
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [makeMockContent(kb.id, 0, "已提炼资料")] },
+    knowledgePointsByKb: { [kb.id]: 1 },
+    jobsByKb: { [kb.id]: [proposalJob] },
+    intercept: async ({ path, method, route, respond }) => {
+      if (path === `/organization/kb/${kb.id}/tree` && method === "GET") {
+        await respondWithTreeVersion(respond, 4, treeNodes);
+        return "handled";
+      }
+      if (
+        path === `/organization/kb/${kb.id}/jobs` &&
+        method === "GET"
+      ) {
+        jobsGets += 1;
+        await respond([serverJob]);
+        return "handled";
+      }
+      if (path === "/organization/jobs/job-1" && method === "GET") {
+        await respond(serverJob);
+        return "handled";
+      }
+      if (path === "/organization/jobs/job-1/reject" && method === "POST") {
+        rejectCalls += 1;
+        serverJob = {
+          ...serverJob,
+          scope: { ...serverJob.scope, applied: true, rejected: false },
+        };
+        await respond(serverJob);
+        return "handled";
+      }
+      if (method === "POST") {
+        await route.fulfill({
+          status: 500,
+          json: { code: "ERROR", message: "不应调用其他 POST" },
+        });
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  const modal = await openProposalModalFromOverview(page);
+  const jobsBefore = jobsGets;
+  await modal
+    .getByRole("button", { name: "拒绝本次建议", exact: true })
+    .click();
+  await expect.poll(() => rejectCalls).toBe(1);
+  await expect(modal).toBeHidden();
+  await expect(page.locator(".ant-message")).toContainText(
+    "该建议已应用，此次未拒绝",
+  );
+  const notice = page.locator(".proposal-target-notice");
+  await expect(notice).toBeVisible();
+  await expect(notice).toContainText("该建议已应用，此次未拒绝");
+  await expect(page.getByText("已拒绝本次结构建议")).toHaveCount(0);
+  await expect.poll(() => jobsGets).toBeGreaterThan(jobsBefore);
+  await expectProposalActionEntryUnavailable(page);
+  expect(posts).toEqual(["/api/v1/organization/jobs/job-1/reject"]);
+});
+
+test("proposal reject pre-check blocks POST when target already applied", async ({
+  page,
+}) => {
+  const proposalJob = makeProposalJob();
+  let serverJob = structuredClone(proposalJob);
+  const treeNodes = [makeTopicNode(kb.id, "topic-a", "旧章节")];
+  let rejectCalls = 0;
+  let jobsGets = 0;
+  let treeGets = 0;
+  const posts: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() !== "GET") {
+      posts.push(new URL(request.url()).pathname);
+    }
+  });
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [makeMockContent(kb.id, 0, "已提炼资料")] },
+    knowledgePointsByKb: { [kb.id]: 1 },
+    jobsByKb: { [kb.id]: [proposalJob] },
+    intercept: async ({ path, method, respond }) => {
+      if (path === `/organization/kb/${kb.id}/tree` && method === "GET") {
+        treeGets += 1;
+        await respondWithTreeVersion(respond, 4, treeNodes);
+        return "handled";
+      }
+      if (
+        path === `/organization/kb/${kb.id}/jobs` &&
+        method === "GET"
+      ) {
+        jobsGets += 1;
+        await respond([serverJob]);
+        return "handled";
+      }
+      if (path === "/organization/jobs/job-1" && method === "GET") {
+        await respond(serverJob);
+        return "handled";
+      }
+      if (path === "/organization/jobs/job-1/reject" && method === "POST") {
+        rejectCalls += 1;
+        await respond({
+          ...serverJob,
+          scope: { ...serverJob.scope, rejected: true },
+        });
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  const modal = await openProposalModalFromOverview(page);
+  serverJob = {
+    ...serverJob,
+    scope: { ...serverJob.scope, applied: true, rejected: false },
+  };
+  const jobsBefore = jobsGets;
+  const treesBefore = treeGets;
+  await modal
+    .getByRole("button", { name: "拒绝本次建议", exact: true })
+    .click();
+  await expect(modal).toBeHidden();
+  await expect(page.locator(".ant-message")).toContainText(
+    "该建议已应用，无需重复拒绝",
+  );
+  const notice = page.locator(".proposal-target-notice");
+  await expect(notice).toContainText("该建议已应用，无需重复拒绝");
+  await expect(page.getByText("已拒绝本次结构建议")).toHaveCount(0);
+  expect(rejectCalls).toBe(0);
+  expect(posts).toEqual([]);
+  await expect.poll(() => jobsGets).toBeGreaterThan(jobsBefore);
+  await expect.poll(() => treeGets).toBeGreaterThan(treesBefore);
+  await expectProposalActionEntryUnavailable(page);
+});
+
+test("proposal accept pre-check blocks POST when target already rejected", async ({
+  page,
+}) => {
+  const proposalJob = makeProposalJob();
+  let serverJob = structuredClone(proposalJob);
+  const treeNodes = [makeTopicNode(kb.id, "topic-a", "旧章节")];
+  let acceptCalls = 0;
+  let jobsGets = 0;
+  const posts: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() !== "GET") {
+      posts.push(new URL(request.url()).pathname);
+    }
+  });
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [makeMockContent(kb.id, 0, "已提炼资料")] },
+    knowledgePointsByKb: { [kb.id]: 1 },
+    jobsByKb: { [kb.id]: [proposalJob] },
+    intercept: async ({ path, method, respond }) => {
+      if (path === `/organization/kb/${kb.id}/tree` && method === "GET") {
+        await respondWithTreeVersion(respond, 4, treeNodes);
+        return "handled";
+      }
+      if (
+        path === `/organization/kb/${kb.id}/jobs` &&
+        method === "GET"
+      ) {
+        jobsGets += 1;
+        await respond([serverJob]);
+        return "handled";
+      }
+      if (path === "/organization/jobs/job-1" && method === "GET") {
+        await respond(serverJob);
+        return "handled";
+      }
+      if (path === "/organization/jobs/job-1/accept" && method === "POST") {
+        acceptCalls += 1;
+        await respond({
+          ...serverJob,
+          scope: { ...serverJob.scope, applied: true },
+        });
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  const modal = await openProposalModalFromOverview(page);
+  serverJob = {
+    ...serverJob,
+    scope: { ...serverJob.scope, rejected: true, applied: false },
+  };
+  const jobsBefore = jobsGets;
+  await modal
+    .getByRole("button", { name: "接受建议", exact: true })
+    .click();
+  await expect(modal).toBeHidden();
+  await expect(page.locator(".ant-message")).toContainText(
+    "该建议已被拒绝，无法接受",
+  );
+  await expect(page.locator(".proposal-target-notice")).toContainText(
+    "该建议已被拒绝，无法接受",
+  );
+  await expect(page.getByText("已接受建议，可浏览知识脉络或向资料提问")).toHaveCount(
+    0,
+  );
+  expect(acceptCalls).toBe(0);
+  expect(posts).toEqual([]);
+  await expect.poll(() => jobsGets).toBeGreaterThan(jobsBefore);
+  await expectProposalActionEntryUnavailable(page);
+});
+
+for (const action of ["accept", "reject"] as const) {
+  test(`proposal ${action} pre-check blocks POST when tree version changed`, async ({
+    page,
+  }) => {
+    const proposalJob = makeProposalJob();
+    const serverJob = structuredClone(proposalJob);
+    const treeNodes = [makeTopicNode(kb.id, "topic-a", "旧章节")];
+    let version = 4;
+    let postCalls = 0;
+    let jobsGets = 0;
+    const posts: string[] = [];
+    page.on("request", (request) => {
+      if (request.method() !== "GET") {
+        posts.push(new URL(request.url()).pathname);
+      }
+    });
+    await mockP0Workspace(page, {
+      kbs: [kb],
+      contentsByKb: { [kb.id]: [makeMockContent(kb.id, 0, "已提炼资料")] },
+      knowledgePointsByKb: { [kb.id]: 1 },
+      jobsByKb: { [kb.id]: [proposalJob] },
+      intercept: async ({ path, method, respond }) => {
+        if (path === `/organization/kb/${kb.id}/tree` && method === "GET") {
+          await respondWithTreeVersion(respond, version, treeNodes);
+          return "handled";
+        }
+        if (
+          path === `/organization/kb/${kb.id}/jobs` &&
+          method === "GET"
+        ) {
+          jobsGets += 1;
+          await respond([serverJob]);
+          return "handled";
+        }
+        if (path === "/organization/jobs/job-1" && method === "GET") {
+          await respond(serverJob);
+          return "handled";
+        }
+        if (method === "POST") {
+          postCalls += 1;
+          await respond(serverJob);
+          return "handled";
+        }
+        return "continue";
+      },
+    });
+    const modal = await openProposalModalFromOverview(page);
+    version = 5;
+    const jobsBefore = jobsGets;
+    await modal
+      .getByRole("button", {
+        name: action === "accept" ? "接受建议" : "拒绝本次建议",
+        exact: true,
+      })
+      .click();
+    await expect(modal).toBeHidden();
+    const notice = page.locator(".proposal-target-notice");
+    await expect(notice).toContainText("目标建议基于旧版本");
+    await expect(notice).toContainText("未提交操作");
+    await expect(
+      page.getByText(
+        action === "accept"
+          ? "已接受建议，可浏览知识脉络或向资料提问"
+          : "已拒绝本次结构建议",
+      ),
+    ).toHaveCount(0);
+    expect(postCalls).toBe(0);
+    expect(posts).toEqual([]);
+    await expect.poll(() => jobsGets).toBeGreaterThan(jobsBefore);
+    await expectProposalActionEntryUnavailable(page);
+  });
+}
+
+test("proposal reject pre-check blocks POST when write re-read fails", async ({
+  page,
+}) => {
+  const proposalJob = makeProposalJob();
+  const serverJob = structuredClone(proposalJob);
+  const treeNodes = [makeTopicNode(kb.id, "topic-a", "旧章节")];
+  let failNextJobRead = false;
+  let rejectCalls = 0;
+  const posts: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() !== "GET") {
+      posts.push(new URL(request.url()).pathname);
+    }
+  });
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [makeMockContent(kb.id, 0, "已提炼资料")] },
+    knowledgePointsByKb: { [kb.id]: 1 },
+    jobsByKb: { [kb.id]: [proposalJob] },
+    intercept: async ({ path, method, route, respond }) => {
+      if (path === `/organization/kb/${kb.id}/tree` && method === "GET") {
+        await respondWithTreeVersion(respond, 4, treeNodes);
+        return "handled";
+      }
+      if (
+        path === `/organization/kb/${kb.id}/jobs` &&
+        method === "GET"
+      ) {
+        await respond([serverJob]);
+        return "handled";
+      }
+      if (path === "/organization/jobs/job-1" && method === "GET") {
+        if (failNextJobRead) {
+          failNextJobRead = false;
+          await route.fulfill({
+            status: 500,
+            json: { code: "ERROR", message: "任务读取异常" },
+          });
+          return "handled";
+        }
+        await respond(serverJob);
+        return "handled";
+      }
+      if (path === "/organization/jobs/job-1/reject" && method === "POST") {
+        rejectCalls += 1;
+        await respond({
+          ...serverJob,
+          scope: { ...serverJob.scope, rejected: true },
+        });
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  const modal = await openProposalModalFromOverview(page);
+  failNextJobRead = true;
+  await modal
+    .getByRole("button", { name: "拒绝本次建议", exact: true })
+    .click();
+  await expect(modal).toBeHidden();
+  const notice = page.locator(".proposal-target-notice");
+  await expect(notice).toContainText("写入前无法核对最新建议状态");
+  expect(rejectCalls).toBe(0);
+  expect(posts).toEqual([]);
+});
+
+test("proposal target GET 500 retry re-reads job, tree and panel jobs and opens target despite summary first", async ({
+  page,
+}) => {
+  const proposalJob = makeProposalJob();
+  const summaryJob = makeOrganizationJob({
+    id: "sum-1",
+    kind: "summary",
+    input_version: 4,
+    status: "failed",
+    error: "综述失败",
+    scope: { topic_id: "topic-a" },
+  });
+  const treeNodes = [makeTopicNode(kb.id, "topic-a", "旧章节")];
+  let failTarget = true;
+  let jobReads = 0;
+  let treeGets = 0;
+  let jobsGets = 0;
+  const posts: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() !== "GET") {
+      posts.push(new URL(request.url()).pathname);
+    }
+  });
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [makeMockContent(kb.id, 0, "已提炼资料")] },
+    knowledgePointsByKb: { [kb.id]: 1 },
+    jobsByKb: { [kb.id]: [summaryJob, proposalJob] },
+    intercept: async ({ path, method, route, respond }) => {
+      if (path === `/organization/kb/${kb.id}/tree` && method === "GET") {
+        treeGets += 1;
+        await respondWithTreeVersion(respond, 4, treeNodes);
+        return "handled";
+      }
+      if (
+        path === `/organization/kb/${kb.id}/jobs` &&
+        method === "GET"
+      ) {
+        jobsGets += 1;
+        await respond([summaryJob, proposalJob]);
+        return "handled";
+      }
+      if (path === "/organization/jobs/job-1" && method === "GET") {
+        jobReads += 1;
+        if (failTarget) {
+          await route.fulfill({
+            status: 500,
+            json: { code: "ERROR", message: "网络异常" },
+          });
+          return "handled";
+        }
+        await respond(proposalJob);
+        return "handled";
+      }
+      if (method === "POST") {
+        await route.fulfill({
+          status: 500,
+          json: { code: "ERROR", message: "不应自动重放 POST" },
+        });
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  const guide = page.locator(".workflow-guide");
+  await guide
+    .getByRole("button", { name: "预览并确认建议", exact: true })
+    .click();
+  const notice = page.locator(".proposal-target-notice");
+  await expect(notice).toBeVisible();
+  await expect(notice).toContainText("读取目标结构建议失败");
+  await expect(page.locator(".ant-modal:visible")).toHaveCount(0);
+  const readsBefore = jobReads;
+  const treesBefore = treeGets;
+  const jobsBefore = jobsGets;
+  failTarget = false;
+  await notice
+    .getByRole("button", { name: "刷新并重试", exact: true })
+    .click();
+  await expect.poll(() => jobReads).toBeGreaterThan(readsBefore);
+  await expect.poll(() => treeGets).toBeGreaterThan(treesBefore);
+  await expect.poll(() => jobsGets).toBeGreaterThan(jobsBefore);
+  const modal = page.locator(".ant-modal").filter({ hasText: "检查整理建议" });
+  await expect(modal).toBeVisible();
+  await expect(modal).toContainText("预览章节");
+  await expect(modal).not.toContainText("综述失败");
+  expect(posts).toEqual([]);
+});
+
+test("proposal 422 clears stale preview entry and retry never replays POST", async ({
+  page,
+}) => {
+  const proposalJob = makeProposalJob();
+  let serverJob = structuredClone(proposalJob);
+  const treeNodes = [makeTopicNode(kb.id, "topic-a", "旧章节")];
+  let acceptCalls = 0;
+  let jobReads = 0;
+  let treeGets = 0;
+  let jobsGets = 0;
+  const posts: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() !== "GET") {
+      posts.push(new URL(request.url()).pathname);
+    }
+  });
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [makeMockContent(kb.id, 0, "已提炼资料")] },
+    knowledgePointsByKb: { [kb.id]: 1 },
+    jobsByKb: { [kb.id]: [proposalJob] },
+    intercept: async ({ path, method, route, respond }) => {
+      if (path === `/organization/kb/${kb.id}/tree` && method === "GET") {
+        treeGets += 1;
+        await respondWithTreeVersion(respond, 4, treeNodes);
+        return "handled";
+      }
+      if (
+        path === `/organization/kb/${kb.id}/jobs` &&
+        method === "GET"
+      ) {
+        jobsGets += 1;
+        await respond([serverJob]);
+        return "handled";
+      }
+      if (path === "/organization/jobs/job-1" && method === "GET") {
+        jobReads += 1;
+        await respond(serverJob);
+        return "handled";
+      }
+      if (path === "/organization/jobs/job-1/accept" && method === "POST") {
+        acceptCalls += 1;
+        serverJob = {
+          ...serverJob,
+          scope: { ...serverJob.scope, rejected: true, applied: false },
+        };
+        await route.fulfill({
+          status: 422,
+          json: {
+            code: "VALIDATION_ERROR",
+            message: "该建议已被拒绝，请重新整理",
+          },
+        });
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  const modal = await openProposalModalFromOverview(page);
+  await modal
+    .getByRole("button", { name: "接受建议", exact: true })
+    .click();
+  await expect.poll(() => acceptCalls).toBe(1);
+  await expect(modal).toBeHidden();
+  const notice = page.locator(".proposal-target-notice");
+  await expect(notice).toBeVisible();
+  await expect(notice).toContainText("接受未生效");
+  await expect(page.getByText("已接受建议，可浏览知识脉络或向资料提问")).toHaveCount(
+    0,
+  );
+  await expectProposalActionEntryUnavailable(page);
+  expect(posts).toEqual(["/api/v1/organization/jobs/job-1/accept"]);
+  const readsBefore = jobReads;
+  const treesBefore = treeGets;
+  const jobsBefore = jobsGets;
+  await notice
+    .getByRole("button", { name: "刷新并重试", exact: true })
+    .click();
+  await expect.poll(() => jobReads).toBeGreaterThan(readsBefore);
+  await expect.poll(() => treeGets).toBeGreaterThan(treesBefore);
+  await expect.poll(() => jobsGets).toBeGreaterThan(jobsBefore);
+  await page.waitForTimeout(250);
+  expect(acceptCalls).toBe(1);
+  expect(posts).toEqual(["/api/v1/organization/jobs/job-1/accept"]);
+  await expect(page.locator(".ant-modal:visible")).toHaveCount(0);
+  await expectProposalActionEntryUnavailable(page);
+});
+
+test("proposal 409 clears stale preview entry and retry never replays POST", async ({
+  page,
+}) => {
+  const proposalJob = makeProposalJob();
+  const serverJob = structuredClone(proposalJob);
+  const treeNodes = [makeTopicNode(kb.id, "topic-a", "旧章节")];
+  let treeVersion = 4;
+  let acceptCalls = 0;
+  let jobReads = 0;
+  let treeGets = 0;
+  let jobsGets = 0;
+  const posts: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() !== "GET") {
+      posts.push(new URL(request.url()).pathname);
+    }
+  });
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [makeMockContent(kb.id, 0, "已提炼资料")] },
+    knowledgePointsByKb: { [kb.id]: 1 },
+    jobsByKb: { [kb.id]: [proposalJob] },
+    intercept: async ({ path, method, route, respond }) => {
+      if (path === `/organization/kb/${kb.id}/tree` && method === "GET") {
+        treeGets += 1;
+        await respondWithTreeVersion(respond, treeVersion, treeNodes);
+        return "handled";
+      }
+      if (
+        path === `/organization/kb/${kb.id}/jobs` &&
+        method === "GET"
+      ) {
+        jobsGets += 1;
+        await respond([serverJob]);
+        return "handled";
+      }
+      if (path === "/organization/jobs/job-1" && method === "GET") {
+        jobReads += 1;
+        await respond(serverJob);
+        return "handled";
+      }
+      if (path === "/organization/jobs/job-1/accept" && method === "POST") {
+        acceptCalls += 1;
+        treeVersion = 5;
+        await route.fulfill({
+          status: 409,
+          json: {
+            code: "VERSION_CONFLICT",
+            message: "知识结构已更新，请刷新后重试",
+          },
+        });
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  const modal = await openProposalModalFromOverview(page);
+  await modal
+    .getByRole("button", { name: "接受建议", exact: true })
+    .click();
+  await expect.poll(() => acceptCalls).toBe(1);
+  await expect(modal).toBeHidden();
+  const notice = page.locator(".proposal-target-notice");
+  await expect(notice).toContainText("接受未生效");
+  await expectProposalActionEntryUnavailable(page);
+  expect(posts).toEqual(["/api/v1/organization/jobs/job-1/accept"]);
+  const readsBefore = jobReads;
+  const treesBefore = treeGets;
+  const jobsBefore = jobsGets;
+  await notice
+    .getByRole("button", { name: "刷新并重试", exact: true })
+    .click();
+  await expect.poll(() => jobReads).toBeGreaterThan(readsBefore);
+  await expect.poll(() => treeGets).toBeGreaterThan(treesBefore);
+  await expect.poll(() => jobsGets).toBeGreaterThan(jobsBefore);
+  await page.waitForTimeout(250);
+  expect(acceptCalls).toBe(1);
+  expect(posts).toEqual(["/api/v1/organization/jobs/job-1/accept"]);
+  await expect(page.locator(".ant-modal:visible")).toHaveCount(0);
+  await expect(notice).toContainText("目标建议基于旧版本");
+  await expectProposalActionEntryUnavailable(page);
+});
+
+test("proposal retry discards late target response after switching library", async ({
+  page,
+}) => {
+  const proposalJob = makeProposalJob();
+  const treeNodes = [makeTopicNode(kb.id, "topic-a", "旧章节")];
+  let failTarget = true;
+  let gateNext = false;
+  let retryTargetRequested = false;
+  let releaseTarget!: () => void;
+  const targetGate = new Promise<void>((resolve) => {
+    releaseTarget = resolve;
+  });
+  const writes: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() !== "GET") {
+      writes.push(`${request.method()} ${request.url()}`);
+    }
+  });
+  await mockP0Workspace(page, {
+    kbs: [kb, kbTwo],
+    contentsByKb: {
+      [kb.id]: [makeMockContent(kb.id, 0, "已提炼资料")],
+      [kbTwo.id]: [],
+    },
+    knowledgePointsByKb: { [kb.id]: 1, [kbTwo.id]: 0 },
+    jobsByKb: { [kb.id]: [proposalJob], [kbTwo.id]: [] },
+    intercept: async ({ path, method, route, respond }) => {
+      if (path === `/organization/kb/${kb.id}/tree` && method === "GET") {
+        await respondWithTreeVersion(respond, 4, treeNodes);
+        return "handled";
+      }
+      if (path === `/organization/kb/${kbTwo.id}/tree` && method === "GET") {
+        await respondWithTreeVersion(respond, 0, []);
+        return "handled";
+      }
+      if (path === "/organization/jobs/job-1" && method === "GET") {
+        if (failTarget) {
+          await route.fulfill({
+            status: 500,
+            json: { code: "ERROR", message: "网络异常" },
+          });
+          return "handled";
+        }
+        if (gateNext) {
+          retryTargetRequested = true;
+          await targetGate;
+        }
+        await respond(proposalJob);
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  const guide = page.locator(".workflow-guide");
+  await guide
+    .getByRole("button", { name: "预览并确认建议", exact: true })
+    .click();
+  const notice = page.locator(".proposal-target-notice");
+  await expect(notice).toContainText("读取目标结构建议失败");
+  failTarget = false;
+  gateNext = true;
+  await notice
+    .getByRole("button", { name: "刷新并重试", exact: true })
+    .click();
+  await expect.poll(() => retryTargetRequested).toBe(true);
+  await switchLibrary(page, kbTwo.name);
+  await expect(page.locator(".workspace-topbar")).toContainText(kbTwo.name);
+  releaseTarget();
+  await page.waitForTimeout(250);
+  await expect(page.locator(".ant-modal:visible")).toHaveCount(0);
+  await expect(page.locator(".proposal-target-notice")).toHaveCount(0);
+  expect(writes).toEqual([]);
+});
+
+test("proposal malformed target ID blocks preview and write", async ({
+  page,
+}) => {
+  const proposalJob = makeProposalJob();
+  const malformedJob = { ...proposalJob, id: "job-other" };
+  const treeNodes = [makeTopicNode(kb.id, "topic-a", "旧章节")];
+  let jobReads = 0;
+  const posts: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() !== "GET") {
+      posts.push(new URL(request.url()).pathname);
+    }
+  });
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [makeMockContent(kb.id, 0, "已提炼资料")] },
+    knowledgePointsByKb: { [kb.id]: 1 },
+    jobsByKb: { [kb.id]: [proposalJob] },
+    intercept: async ({ path, method, respond }) => {
+      if (path === `/organization/kb/${kb.id}/tree` && method === "GET") {
+        await respondWithTreeVersion(respond, 4, treeNodes);
+        return "handled";
+      }
+      if (
+        path === `/organization/kb/${kb.id}/jobs` &&
+        method === "GET"
+      ) {
+        await respond([proposalJob]);
+        return "handled";
+      }
+      if (path === "/organization/jobs/job-1" && method === "GET") {
+        jobReads += 1;
+        await respond(malformedJob);
+        return "handled";
+      }
+      if (method === "POST") {
+        await respond(malformedJob);
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  const guide = page.locator(".workflow-guide");
+  await guide
+    .getByRole("button", { name: "预览并确认建议", exact: true })
+    .click();
+  const notice = page.locator(".proposal-target-notice");
+  await expect(notice).toBeVisible();
+  await expect(notice).toContainText("与目标建议不一致");
+  await expect(page.locator(".ant-modal:visible")).toHaveCount(0);
+  await expect.poll(() => jobReads).toBeGreaterThanOrEqual(1);
+  expect(posts).toEqual([]);
+});
+
+for (const scenario of [
+  {
+    name: "reject response without rejection or application",
+    action: "reject" as const,
+    response: makeProposalJob(),
+    expected: "无法确认拒绝结果",
+  },
+  {
+    name: "accept response with unrelated job identity",
+    action: "accept" as const,
+    response: makeProposalJob({
+      id: "job-other",
+      scope: {
+        applied: true,
+        rejected: false,
+        proposal: {
+          nodes: [{ key: "n1", name: "预览章节", parent_key: null }],
+          placements: [],
+        },
+      },
+    }),
+    expected: "无法确认接受结果",
+  },
+]) {
+  test(`proposal ${scenario.name} never reports success`, async ({ page }) => {
+    const proposalJob = makeProposalJob();
+    const treeNodes = [makeTopicNode(kb.id, "topic-a", "旧章节")];
+    let postCalls = 0;
+    let jobsGets = 0;
+    let treeGets = 0;
+    const posts: string[] = [];
+    page.on("request", (request) => {
+      if (request.method() !== "GET") {
+        posts.push(new URL(request.url()).pathname);
+      }
+    });
+    await mockP0Workspace(page, {
+      kbs: [kb],
+      contentsByKb: { [kb.id]: [makeMockContent(kb.id, 0, "已提炼资料")] },
+      knowledgePointsByKb: { [kb.id]: 1 },
+      jobsByKb: { [kb.id]: [proposalJob] },
+      intercept: async ({ path, method, respond }) => {
+        if (path === `/organization/kb/${kb.id}/tree` && method === "GET") {
+          treeGets += 1;
+          await respondWithTreeVersion(respond, 4, treeNodes);
+          return "handled";
+        }
+        if (
+          path === `/organization/kb/${kb.id}/jobs` &&
+          method === "GET"
+        ) {
+          jobsGets += 1;
+          await respond([proposalJob]);
+          return "handled";
+        }
+        if (path === "/organization/jobs/job-1" && method === "GET") {
+          await respond(proposalJob);
+          return "handled";
+        }
+        if (path === "/organization/jobs/job-1/accept" && method === "POST") {
+          postCalls += 1;
+          await respond(scenario.response);
+          return "handled";
+        }
+        if (path === "/organization/jobs/job-1/reject" && method === "POST") {
+          postCalls += 1;
+          await respond(scenario.response);
+          return "handled";
+        }
+        return "continue";
+      },
+    });
+    const modal = await openProposalModalFromOverview(page);
+    const jobsBefore = jobsGets;
+    const treesBefore = treeGets;
+    await modal
+      .getByRole("button", {
+        name: scenario.action === "accept" ? "接受建议" : "拒绝本次建议",
+        exact: true,
+      })
+      .click();
+    await expect.poll(() => postCalls).toBe(1);
+    await expect(modal).toBeHidden();
+    const notice = page.locator(".proposal-target-notice");
+    await expect(notice).toContainText(scenario.expected);
+    await expect(page.locator(".ant-message")).toContainText(scenario.expected);
+    await expect(page.getByText("已接受建议，可浏览知识脉络或向资料提问")).toHaveCount(
+      0,
+    );
+    await expect(page.getByText("已拒绝本次结构建议")).toHaveCount(0);
+    await expect.poll(() => jobsGets).toBeGreaterThan(jobsBefore);
+    await expect.poll(() => treeGets).toBeGreaterThan(treesBefore);
+    await page.waitForTimeout(200);
+    expect(postCalls).toBe(1);
+    expect(posts).toEqual([
+      `/api/v1/organization/jobs/job-1/${scenario.action}`,
+    ]);
+  });
+}
+
+test("proposal accept response rejected after write re-read warns and refreshes", async ({
+  page,
+}) => {
+  const proposalJob = makeProposalJob();
+  const treeNodes = [makeTopicNode(kb.id, "topic-a", "旧章节")];
+  let serverJob = structuredClone(proposalJob);
+  let acceptCalls = 0;
+  const posts: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() !== "GET") {
+      posts.push(new URL(request.url()).pathname);
+    }
+  });
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [makeMockContent(kb.id, 0, "已提炼资料")] },
+    knowledgePointsByKb: { [kb.id]: 1 },
+    jobsByKb: { [kb.id]: [proposalJob] },
+    intercept: async ({ path, method, respond }) => {
+      if (path === `/organization/kb/${kb.id}/tree` && method === "GET") {
+        await respondWithTreeVersion(respond, 4, treeNodes);
+        return "handled";
+      }
+      if (
+        path === `/organization/kb/${kb.id}/jobs` &&
+        method === "GET"
+      ) {
+        await respond([serverJob]);
+        return "handled";
+      }
+      if (path === "/organization/jobs/job-1" && method === "GET") {
+        await respond(serverJob);
+        return "handled";
+      }
+      if (path === "/organization/jobs/job-1/accept" && method === "POST") {
+        acceptCalls += 1;
+        serverJob = {
+          ...serverJob,
+          scope: { ...serverJob.scope, rejected: true, applied: false },
+        };
+        await respond(serverJob);
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  const modal = await openProposalModalFromOverview(page);
+  await modal
+    .getByRole("button", { name: "接受建议", exact: true })
+    .click();
+  await expect.poll(() => acceptCalls).toBe(1);
+  await expect(modal).toBeHidden();
+  await expect(page.locator(".ant-message")).toContainText(
+    "该建议已被拒绝，接受未生效",
+  );
+  await expect(page.locator(".proposal-target-notice")).toContainText(
+    "该建议已被拒绝，接受未生效",
+  );
+  await expect(page.getByText("已接受建议，可浏览知识脉络或向资料提问")).toHaveCount(
+    0,
+  );
+  expect(posts).toEqual(["/api/v1/organization/jobs/job-1/accept"]);
+  await expectProposalActionEntryUnavailable(page);
 });

@@ -2312,6 +2312,145 @@ a {
   border-radius: 14px;
 }
 
+.workflow-guide {
+  display: flex;
+  margin: 0 0 26px;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.workflow-guide.is-loading {
+  display: block;
+  padding: 18px 20px;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: #fff;
+  box-shadow: 0 6px 20px rgba(50, 70, 57, 0.035);
+}
+
+.workflow-card {
+  display: flex;
+  width: 100%;
+  padding: 18px 20px;
+  align-items: flex-start;
+  gap: 14px;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: #fff;
+  box-shadow: 0 6px 20px rgba(50, 70, 57, 0.035);
+}
+
+.workflow-guide-icon {
+  display: grid;
+  width: 38px;
+  height: 38px;
+  flex: 0 0 auto;
+  place-items: center;
+  border-radius: 12px;
+  color: #557060;
+  background: var(--sage);
+  font-size: 16px;
+}
+
+.workflow-card.stage-extracting .workflow-guide-icon,
+.workflow-card.stage-structuring .workflow-guide-icon {
+  color: #557a98;
+  background: var(--sky);
+}
+
+.workflow-card.stage-proposal .workflow-guide-icon,
+.workflow-card.stage-content-attention .workflow-guide-icon,
+.workflow-card.stage-structure-stopped .workflow-guide-icon,
+.workflow-card.stage-structure-stale .workflow-guide-icon,
+.workflow-card.stage-structure-rejected .workflow-guide-icon,
+.workflow-card.stage-job-status-error .workflow-guide-icon {
+  color: #8e7435;
+  background: var(--butter);
+}
+
+.workflow-card.stage-applied .workflow-guide-icon {
+  color: #3f6f4f;
+  background: #e3f0e5;
+}
+
+.workflow-card.stage-structure-failed .workflow-guide-icon {
+  color: #a8614e;
+  background: #f8e6df;
+}
+
+.workflow-guide-copy {
+  min-width: 0;
+  flex: 1;
+}
+
+.workflow-guide-kicker {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--sage-strong);
+  font-size: 11px;
+  font-weight: 750;
+  letter-spacing: 0.05em;
+}
+
+.workflow-guide h3.ant-typography {
+  margin: 0 0 5px;
+  font-size: 17px;
+  letter-spacing: -0.02em;
+}
+
+.workflow-guide p.ant-typography {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.workflow-metrics {
+  display: flex;
+  margin-top: 10px;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.workflow-metrics span {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+}
+
+.workflow-metrics strong {
+  color: var(--ink);
+  font-size: 15px;
+}
+
+.workflow-guide-actions {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+@media (max-width: 760px) {
+  .workflow-card {
+    flex-wrap: wrap;
+  }
+
+  .workflow-guide-actions {
+    width: 100%;
+    padding-left: 52px;
+    justify-content: flex-start;
+  }
+}
+
+.proposal-target-notice {
+  margin-bottom: 16px;
+  border-radius: 12px;
+}
+
 .overview-recent {
   margin-top: 8px;
 }
@@ -3273,6 +3412,167 @@ a {
   min-height: 38px;
   line-height: 38px;
   border-radius: 10px;
+}
+
+.import-mode-hint {
+  margin: -8px 0 16px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.import-upload-block {
+  margin-bottom: 16px;
+}
+
+.import-upload-block .ant-upload-wrapper {
+  display: block;
+}
+
+.import-upload-block .ant-upload-drag {
+  min-height: 168px;
+  border-color: #d8e2da;
+  border-radius: 17px;
+  background: #f7f9f7;
+}
+
+.import-upload-block .ant-upload-list {
+  max-height: 220px;
+  overflow-y: auto;
+  text-align: left;
+}
+
+.import-upload-block .ant-upload-drag-icon .anticon {
+  color: #78917e;
+}
+
+.import-destination {
+  margin: 8px 0 16px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: #f8faf8;
+}
+
+.import-section-heading {
+  display: flex;
+  margin-bottom: 12px;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.import-section-heading strong {
+  color: var(--ink);
+  font-size: 13px;
+}
+
+.import-section-heading span {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.import-destination-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+
+.import-destination-field {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.import-destination-field label {
+  color: #5f6d64;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.import-destination-field .ant-select {
+  width: 100%;
+}
+
+.import-destination-field .ant-select-selector {
+  border-color: var(--line) !important;
+  border-radius: 10px !important;
+}
+
+.import-destination .ant-form-item {
+  margin-bottom: 0;
+}
+
+.import-destination .import-topic-field .ant-form-item-label {
+  padding-bottom: 6px;
+}
+
+.import-destination .ant-form-item-extra {
+  padding-top: 4px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.import-destination-note {
+  margin: 12px 0 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.7;
+}
+
+.import-destination-note strong {
+  color: #5f7064;
+}
+
+.import-destination-browser {
+  margin-top: 16px;
+  text-align: left;
+}
+
+.import-advanced.ant-collapse {
+  margin: 4px 0 8px;
+  border: 0;
+  background: transparent;
+}
+
+.import-advanced .ant-collapse-header {
+  padding: 10px 4px !important;
+  color: #5f7064 !important;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.import-advanced .ant-collapse-content-box {
+  padding: 4px 4px 8px !important;
+}
+
+.import-template-error {
+  display: flex;
+  margin-top: 10px;
+  padding: 10px 12px;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border: 1px solid #f0d9a8;
+  border-radius: 10px;
+  color: #7c6128;
+  background: #fff9ea;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.import-advanced-grid {
+  margin-top: 0;
+}
+
+@media (max-width: 600px) {
+  .import-destination-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 .import-form {

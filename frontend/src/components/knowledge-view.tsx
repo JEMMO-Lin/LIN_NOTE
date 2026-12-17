@@ -12,7 +12,10 @@ import {
   Tag,
   Typography,
 } from "antd";
-import { TopicTreePanel } from "@/components/topic-tree-panel";
+import {
+  TopicTreePanel,
+  type ProposalJumpRequest,
+} from "@/components/topic-tree-panel";
 import { ModelSourceNotice } from "@/components/model-source-notice";
 import {
   QueryScopePicker,
@@ -33,6 +36,7 @@ type Props = {
   onImport?: () => void;
   mode: "tree" | "ask";
   knowledgeBases?: KnowledgeBase[];
+  openProposalRequest?: ProposalJumpRequest | null;
 };
 
 export function KnowledgeView({
@@ -41,6 +45,7 @@ export function KnowledgeView({
   onImport,
   mode,
   knowledgeBases = [],
+  openProposalRequest = null,
 }: Props) {
   const { message } = App.useApp();
   const [question, setQuestion] = useState("");
@@ -150,6 +155,7 @@ export function KnowledgeView({
           kbId={knowledgeBase.id}
           knowledgeBases={knowledgeBases}
           onOpenContent={onOpenContent}
+          openProposalRequest={openProposalRequest}
         />
       ) : (
         <section className="ask-panel">

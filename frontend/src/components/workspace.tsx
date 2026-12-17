@@ -124,6 +124,12 @@ export function Workspace() {
     null,
   );
   const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const [proposalRequest, setProposalRequest] = useState<{
+    kbId: string;
+    jobId: string;
+    nonce: number;
+  } | null>(null);
+  const proposalRequestSeq = useRef(0);
 
   const activeKnowledgeBase = useMemo(
     () =>
@@ -398,6 +404,7 @@ export function Workspace() {
         nonce: current.nonce + 1,
       }));
     }
+    setProposalRequest(null);
     setView(nextView);
     window.requestAnimationFrame(() =>
       window.scrollTo({ top: 0, behavior: "smooth" }),
@@ -406,7 +413,26 @@ export function Workspace() {
 
   const openMaterials = (status: MaterialsStatusPreset = "all") => {
     setMaterialsPreset((current) => ({ status, nonce: current.nonce + 1 }));
+    setProposalRequest(null);
     setView("materials");
+    window.requestAnimationFrame(() =>
+      window.scrollTo({ top: 0, behavior: "smooth" }),
+    );
+  };
+
+  const openProposalInKnowledge = (kbId: string, jobId: string) => {
+    if (!kbId || !jobId) return;
+    setSelectedContentId(null);
+    setImportOpen(false);
+    setMaterialsPreset({ status: "all", nonce: 0 });
+    setActiveKnowledgeBaseId(kbId);
+    proposalRequestSeq.current += 1;
+    setProposalRequest({
+      kbId,
+      jobId,
+      nonce: proposalRequestSeq.current,
+    });
+    setView("knowledge");
     window.requestAnimationFrame(() =>
       window.scrollTo({ top: 0, behavior: "smooth" }),
     );
@@ -420,6 +446,7 @@ export function Workspace() {
     setSelectedContentId(null);
     setImportOpen(false);
     setMaterialsPreset({ status: "all", nonce: 0 });
+    setProposalRequest(null);
     if (!libraryView) setView("overview");
     window.requestAnimationFrame(() =>
       window.scrollTo({ top: 0, behavior: "smooth" }),
@@ -622,6 +649,7 @@ export function Workspace() {
                   onRefresh={refreshData}
                   onViewMaterials={openMaterials}
                   onNavigate={changeView}
+                  onOpenProposal={openProposalInKnowledge}
                 />
               )}
               {view === "materials" && (
@@ -654,6 +682,9 @@ export function Workspace() {
                   mode={view === "ask" ? "ask" : "tree"}
                   onOpenContent={setSelectedContentId}
                   onImport={() => setImportOpen(true)}
+                  openProposalRequest={
+                    view === "knowledge" ? proposalRequest : null
+                  }
                 />
               )}
               {view === "templates" && (
@@ -689,6 +720,7 @@ export function Workspace() {
       <ImportDrawer
         open={importOpen}
         knowledgeBase={activeKnowledgeBase}
+        knowledgeBases={knowledgeBases}
         onClose={() => setImportOpen(false)}
         onImported={refreshData}
       />
@@ -723,14 +755,14 @@ export function Workspace() {
           <article>
             <strong>02</strong>
             <span>
-              <b>添加资料</b>粘贴文本、链接，或上传一张截图。
+              <b>添加资料</b>保存后 AI 会先提炼摘要与知识点。
             </span>
           </article>
           <article>
             <strong>03</strong>
             <span>
-              <b>建立连接</b>
-              <BranchesOutlined /> 浏览知识脉络，或直接向资料提问。
+              <b>建立知识脉络</b>
+              <BranchesOutlined /> 在知识脉络页主动生成结构，预览并确认后再浏览或提问。
             </span>
           </article>
         </div>
