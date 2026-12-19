@@ -12,9 +12,11 @@ import {
   Input,
   Modal,
   Pagination,
+  Popover,
   Progress,
   Select,
   Skeleton,
+  Space,
   Tag,
   Tree,
   TreeSelect,
@@ -22,7 +24,15 @@ import {
 } from "antd";
 import type { DataNode } from "antd/es/tree";
 import {
+  ArrowLeftOutlined,
+  BranchesOutlined,
+  EllipsisOutlined,
+  FileTextOutlined,
+  PlusOutlined,
+} from "@ant-design/icons";
+import {
   ApiError,
+  contentApi,
   knowledgeApi,
   topicApi,
   type OrganizationJob,
@@ -44,6 +54,7 @@ export type ProposalJumpRequest = {
 type Props = {
   kbId: string;
   onOpenContent: (id: string) => void;
+  onImport?: () => void;
   knowledgeBases?: KnowledgeBase[];
   openProposalRequest?: ProposalJumpRequest | null;
 };
@@ -167,9 +178,29 @@ function treeData(
     }));
 }
 
+function collectSubtreeIds(nodes: TopicNode[], rootId: string) {
+  const ids = new Set([rootId]);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const node of nodes) {
+      if (
+        node.parent_id &&
+        ids.has(node.parent_id) &&
+        !ids.has(node.id)
+      ) {
+        ids.add(node.id);
+        changed = true;
+      }
+    }
+  }
+  return ids;
+}
+
 export function TopicTreePanel({
   kbId,
   onOpenContent,
+  onImport,
   knowledgeBases = [],
   openProposalRequest = null,
 }: Props) {
@@ -186,13 +217,48 @@ export function TopicTreePanel({
   const [saving, setSaving] = useState(false);
   const [mergeOpen, setMergeOpen] = useState(false);
   const [mergeTarget, setMergeTarget] = useState<string>();
+  const [mergeSource, setMergeSource] = useState<TopicNode | null>(null);
+  const [moveOpen, setMoveOpen] = useState(false);
+  const [moveNode, setMoveNode] = useState<TopicNode | null>(null);
+  const [moveParentId, setMoveParentId] = useState<string | undefined>();
   const [points, setPoints] = useState<KnowledgePoint[]>([]);
   const [placementOpen, setPlacementOpen] = useState(false);
   const [pointId, setPointId] = useState<string>();
   const [placementTopic, setPlacementTopic] = useState<string>();
   const [form] = Form.useForm<Editor>();
   const [job, setJob] = useState<OrganizationJob | null>(null);
+  const [jobsError, setJobsError] = useState("");
   const [starting, setStarting] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [chapterMenuOpen, setChapterMenuOpen] = useState(false);
+  const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
+  const [materialState, setMaterialState] = useState<
+    "loading" | "success" | "error"
+  >("loading");
+  const [materialTotal, setMaterialTotal] = useState(0);
+  const [materialError, setMaterialError] = useState("");
+  const [materialRetryKey, setMaterialRetryKey] = useState(0);
+  const [detailError, setDetailError] = useState("");
+  const [detailRetryKey, setDetailRetryKey] = useState(0);
+  const [deleteError, setDeleteError] = useState<{
+    title: string;
+    description: string;
+    nodeId: string;
+    nodeName: string;
+  } | null>(null);
+  const [deleteRetrying, setDeleteRetrying] = useState(false);
+  const outlineScrollRef = useRef<HTMLDivElement>(null);
+  const outlineScrollTopRef = useRef(0);
+  const selectedRef = useRef<string | null>(null);
+  const deleteOpSeq = useRef(0);
+  const activeDeleteOpRef = useRef<{
+    id: number;
+    kbId: string;
+    nodeId: string;
+    nodeName: string;
+    expectedVersion: number;
+  } | null>(null);
+  const deleteConfirmRef = useRef<{ destroy: () => void } | null>(null);
   const [proposalOpen, setProposalOpen] = useState(false);
   const [proposalJob, setProposalJob] = useState<OrganizationJob | null>(null);
   const [proposalNotice, setProposalNotice] = useState<string | null>(null);
@@ -207,10 +273,10 @@ export function TopicTreePanel({
   const handledProposalRequest = useRef("");
   const applyingRef = useRef(false);
   const mountedRef = useRef(true);
-  const readHistory = async (page: number) => {
-    if (!selected) return;
+  const readHistory = async (page: number, topicId = selected) => {
+    if (!topicId) return;
     try {
-      const result = await topicApi.history(selected, page);
+      const result = await topicApi.history(topicId, page);
       setHistory(result.data.versions);
       setHistoryTotal(result.data.total);
       setHistoryPage(page);
@@ -231,8 +297,61 @@ export function TopicTreePanel({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      deleteOpSeq.current += 1;
+      activeDeleteOpRef.current = null;
+      deleteConfirmRef.current?.destroy();
+      deleteConfirmRef.current = null;
     };
   }, []);
+
+  useEffect(() => {
+    selectedRef.current = selected;
+    const op = activeDeleteOpRef.current;
+    if (op && selected !== op.nodeId) {
+      deleteOpSeq.current += 1;
+      activeDeleteOpRef.current = null;
+      deleteConfirmRef.current?.destroy();
+      deleteConfirmRef.current = null;
+    }
+  }, [selected]);
+
+  useEffect(() => {
+    const anyModalOpen =
+      editorOpen ||
+      moveOpen ||
+      mergeOpen ||
+      placementOpen ||
+      reviewOpen ||
+      historyOpen ||
+      proposalOpen;
+    if (!anyModalOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      if (proposalOpen) setProposalOpen(false);
+      else if (historyOpen) setHistoryOpen(false);
+      else if (reviewOpen) setReviewOpen(false);
+      else if (placementOpen) setPlacementOpen(false);
+      else if (mergeOpen) {
+        setMergeOpen(false);
+        setMergeSource(null);
+        setMergeTarget(undefined);
+      } else if (moveOpen) {
+        setMoveOpen(false);
+        setMoveNode(null);
+        setMoveParentId(undefined);
+      } else if (editorOpen) setEditorOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    editorOpen,
+    moveOpen,
+    mergeOpen,
+    placementOpen,
+    reviewOpen,
+    historyOpen,
+    proposalOpen,
+  ]);
 
   useEffect(() => {
     let active = true;
@@ -263,16 +382,44 @@ export function TopicTreePanel({
     topicApi
       .jobs(kbId)
       .then((result) => {
-        if (active) setJob(result.data[0] || null);
+        if (!active) return;
+        setJob(result.data[0] || null);
+        setJobsError("");
       })
       .catch((error) => {
         if (!active) return;
-        report(error);
+        setJob(null);
+        setJobsError(
+          error instanceof ApiError ? error.message : "整理任务读取失败",
+        );
       });
     return () => {
       active = false;
     };
-  }, [kbId, report, revision]);
+  }, [kbId, revision]);
+
+  useEffect(() => {
+    let active = true;
+    contentApi
+      .list(kbId, 1, 1)
+      .then((result) => {
+        if (!active) return;
+        setMaterialTotal(result.total);
+        setMaterialState("success");
+        setMaterialError("");
+      })
+      .catch((error) => {
+        if (!active) return;
+        setMaterialTotal(0);
+        setMaterialState("error");
+        setMaterialError(
+          error instanceof ApiError ? error.message : "资料数量读取失败",
+        );
+      });
+    return () => {
+      active = false;
+    };
+  }, [kbId, revision, materialRetryKey]);
 
   useEffect(() => {
     const request = openProposalRequest;
@@ -364,7 +511,10 @@ export function TopicTreePanel({
     };
   }, [job, report]);
 
-  const startJob = async (kind: "generate" | "classify" | "summary") => {
+  const startJob = async (
+    kind: "generate" | "classify" | "summary",
+    topicId?: string,
+  ) => {
     if (!tree) return;
     setStarting(true);
     try {
@@ -374,10 +524,11 @@ export function TopicTreePanel({
             kbId,
             kind,
             tree.version,
-            kind === "summary" ? selected || undefined : undefined,
+            kind === "summary" ? topicId || selected || undefined : undefined,
           )
         ).data,
       );
+      setJobsError("");
     } catch (error) {
       report(error);
     } finally {
@@ -526,12 +677,21 @@ export function TopicTreePanel({
     let active = true;
     const timer = window.setTimeout(() => {
       setLoadingDetail(true);
+      setDetailError("");
       topicApi
         .detail(selected)
         .then((result) => {
-          if (active) setDetail(result.data);
+          if (!active) return;
+          setDetail(result.data);
+          setDetailError("");
         })
-        .catch(report)
+        .catch((error) => {
+          if (!active) return;
+          setDetail(null);
+          setDetailError(
+            error instanceof ApiError ? error.message : "章节内容读取失败",
+          );
+        })
         .finally(() => {
           if (active) setLoadingDetail(false);
         });
@@ -540,7 +700,7 @@ export function TopicTreePanel({
       active = false;
       window.clearTimeout(timer);
     };
-  }, [selected, report, revision]);
+  }, [selected, revision, detailRetryKey]);
 
   const refresh = () => setRevision((value) => value + 1);
   const refreshPanelData = () => {
@@ -609,13 +769,21 @@ export function TopicTreePanel({
   };
   const openEditor = (node?: TopicNode) => {
     setEditing(node || null);
+    form.resetFields();
     form.setFieldsValue(
-      node || {
-        name: "",
-        description: "",
-        parent_id: selected,
-        protected: true,
-      },
+      node
+        ? {
+            name: node.name,
+            description: node.description || "",
+            parent_id: node.parent_id,
+            protected: node.protected,
+          }
+        : {
+            name: "",
+            description: "",
+            parent_id: selected || undefined,
+            protected: true,
+          },
     );
     setEditorOpen(true);
   };
@@ -624,14 +792,29 @@ export function TopicTreePanel({
     try {
       const values = await form.validateFields();
       setSaving(true);
-      const payload = {
-        ...values,
-        parent_id: values.parent_id || null,
-        expected_version: tree.version,
-      };
-      if (editing) await topicApi.update(editing.id, payload);
-      else await topicApi.create(kbId, payload);
-      setEditorOpen(false);
+      if (editing) {
+        await topicApi.update(editing.id, {
+          name: values.name.trim(),
+          description: values.description || "",
+          protected: Boolean(values.protected),
+          expected_version: tree.version,
+        });
+        setEditorOpen(false);
+      } else {
+        const created = (
+          await topicApi.create(kbId, {
+            name: values.name.trim(),
+            description: values.description || "",
+            parent_id: values.parent_id || null,
+            expected_version: tree.version,
+          })
+        ).data;
+        setEditorOpen(false);
+        selectedRef.current = created.id;
+        setSelected(created.id);
+        setDetail(null);
+        setMobileDetailOpen(false);
+      }
       refresh();
     } catch (error) {
       if (error instanceof ApiError) {
@@ -642,40 +825,349 @@ export function TopicTreePanel({
       setSaving(false);
     }
   };
-  const remove = async () => {
-    if (!selected || !tree) return;
-    try {
-      const impact = (await topicApi.impact(selected)).data;
-      modal.confirm({
-        title: "删除章节？",
-        content: `会重新安置 ${impact.children.length} 个子章节、${impact.point_ids.length} 个知识点关联和 ${impact.content_ids.length} 份资料；不会删除知识。`,
-        okText: "删除章节",
-        cancelText: "保留",
-        okButtonProps: { danger: true },
-        async onOk() {
-          await topicApi.remove(selected, tree.version);
-          setSelected(null);
-          setDetail(null);
-          refresh();
-        },
-      });
-    } catch (error) {
-      report(error);
-    }
+  const openMove = (node: TopicNode) => {
+    setMoveNode(node);
+    setMoveParentId(node.parent_id || undefined);
+    setMoveOpen(true);
   };
-  const merge = async () => {
-    if (!selected || !mergeTarget || !tree) return;
+  const move = async () => {
+    if (!tree || !moveNode) return;
     setSaving(true);
     try {
-      await topicApi.merge(selected, mergeTarget, tree.version);
-      setSelected(mergeTarget);
-      setMergeOpen(false);
+      await topicApi.update(moveNode.id, {
+        parent_id: moveParentId || null,
+        expected_version: tree.version,
+      });
+      setMoveOpen(false);
+      setMoveNode(null);
+      setMoveParentId(undefined);
       refresh();
     } catch (error) {
       report(error);
       refresh();
     } finally {
       setSaving(false);
+    }
+  };
+  const openMerge = (node: TopicNode) => {
+    setMergeSource(node);
+    setMergeTarget(undefined);
+    setMergeOpen(true);
+  };
+  const merge = async () => {
+    if (!mergeSource || !mergeTarget || !tree) return;
+    setSaving(true);
+    try {
+      await topicApi.merge(mergeSource.id, mergeTarget, tree.version);
+      selectedRef.current = mergeTarget;
+      setSelected(mergeTarget);
+      setDetail(null);
+      setDeleteError(null);
+      setMergeOpen(false);
+      setMergeSource(null);
+      setMergeTarget(undefined);
+      refresh();
+    } catch (error) {
+      report(error);
+      refresh();
+    } finally {
+      setSaving(false);
+    }
+  };
+  const closeDeleteConfirm = () => {
+    const current = deleteConfirmRef.current;
+    deleteConfirmRef.current = null;
+    if (current) {
+      try {
+        current.destroy();
+      } catch {
+        // Confirmation is already closed.
+      }
+    }
+  };
+  const invalidateDeleteOperation = () => {
+    deleteOpSeq.current += 1;
+    activeDeleteOpRef.current = null;
+    closeDeleteConfirm();
+    return deleteOpSeq.current;
+  };
+  const failDeleteOperation = (
+    op: {
+      id: number;
+      kbId: string;
+      nodeId: string;
+      nodeName: string;
+      expectedVersion: number;
+    },
+    error: unknown,
+    title: string,
+    descriptionPrefix: string,
+  ) => {
+    if (
+      !mountedRef.current ||
+      activeDeleteOpRef.current?.id !== op.id ||
+      kbId !== op.kbId
+    ) {
+      return;
+    }
+    activeDeleteOpRef.current = null;
+    closeDeleteConfirm();
+    const detail =
+      error instanceof ApiError ? error.message : "请求没有成功";
+    const isConflict = error instanceof ApiError && error.status === 409;
+    const description = isConflict
+      ? "知识结构已更新，章节未删除。已刷新真实章节，请重新核对影响后再确认删除。"
+      : `${descriptionPrefix}${detail}。未自动重试，请重新核对影响后再确认。`;
+    setDeleteError({
+      title: isConflict ? "删除未生效" : title,
+      description,
+      nodeId: op.nodeId,
+      nodeName: op.nodeName,
+    });
+    message.error(
+      isConflict ? "知识结构已更新，请刷新后重试" : `${title}：${detail}`,
+    );
+    refresh();
+  };
+  const beginDeleteConfirmation = async (
+    node: TopicNode,
+    expectedVersion: number,
+    opId: number,
+  ) => {
+    const op = {
+      id: opId,
+      kbId,
+      nodeId: node.id,
+      nodeName: node.name,
+      expectedVersion,
+    };
+    activeDeleteOpRef.current = op;
+    let impact: {
+      children: string[];
+      point_ids: string[];
+      content_ids: string[];
+    };
+    try {
+      impact = (await topicApi.impact(node.id)).data;
+    } catch (error) {
+      if (
+        !mountedRef.current ||
+        activeDeleteOpRef.current?.id !== opId ||
+        kbId !== op.kbId ||
+        selectedRef.current !== node.id
+      ) {
+        return;
+      }
+      activeDeleteOpRef.current = null;
+      const detail =
+        error instanceof ApiError ? error.message : "无法读取删除影响";
+      setDeleteError({
+        title: "删除章节失败",
+        description: `无法读取删除影响：${detail}。未提交删除，请重新核对后重试。`,
+        nodeId: node.id,
+        nodeName: node.name,
+      });
+      message.error(`读取删除影响失败：${detail}`);
+      return;
+    }
+    if (
+      !mountedRef.current ||
+      activeDeleteOpRef.current?.id !== opId ||
+      kbId !== op.kbId ||
+      selectedRef.current !== node.id
+    ) {
+      if (activeDeleteOpRef.current?.id === opId) {
+        activeDeleteOpRef.current = null;
+      }
+      return;
+    }
+    let confirmInstance: { destroy: () => void } | null = null;
+    const belongsToOperation = () =>
+      mountedRef.current &&
+      activeDeleteOpRef.current?.id === opId &&
+      kbId === op.kbId &&
+      selectedRef.current === op.nodeId;
+    confirmInstance = modal.confirm({
+      title: "删除章节？",
+      content: `将删除「${node.name}」：会重新安置 ${impact.children.length} 个子章节、${impact.point_ids.length} 个知识点关联和 ${impact.content_ids.length} 份资料；不会删除知识。`,
+      okText: "删除章节",
+      cancelText: "保留章节",
+      okButtonProps: { danger: true },
+      onCancel: () => {
+        if (activeDeleteOpRef.current?.id === opId) {
+          activeDeleteOpRef.current = null;
+        }
+        if (deleteConfirmRef.current === confirmInstance) {
+          deleteConfirmRef.current = null;
+        }
+      },
+      onOk: async () => {
+        if (!belongsToOperation()) {
+          if (deleteConfirmRef.current === confirmInstance) {
+            deleteConfirmRef.current = null;
+          }
+          confirmInstance?.destroy();
+          return;
+        }
+        let latestTree: TopicTree;
+        try {
+          latestTree = (await topicApi.tree(kbId)).data;
+        } catch (error) {
+          failDeleteOperation(
+            op,
+            error,
+            "删除章节失败",
+            "确认前无法读取最新章节结构，未提交删除：",
+          );
+          return;
+        }
+        if (!belongsToOperation()) {
+          if (deleteConfirmRef.current === confirmInstance) {
+            deleteConfirmRef.current = null;
+          }
+          confirmInstance?.destroy();
+          return;
+        }
+        setTree(latestTree);
+        setTreeError("");
+        setTreeLoading(false);
+        const latestTarget = latestTree.nodes.find(
+          (item) => item.id === op.nodeId,
+        );
+        if (!latestTarget) {
+          activeDeleteOpRef.current = null;
+          if (deleteConfirmRef.current === confirmInstance) {
+            deleteConfirmRef.current = null;
+          }
+          setDeleteError({
+            title: "删除章节失败",
+            description: "目标章节已不存在，未提交删除；已刷新真实章节。",
+            nodeId: op.nodeId,
+            nodeName: op.nodeName,
+          });
+          message.warning("目标章节已不存在，已刷新章节列表");
+          refresh();
+          return;
+        }
+        if (latestTree.version !== op.expectedVersion) {
+          const conflict = new ApiError(
+            "知识结构已更新，请刷新后重试",
+            409,
+            "VERSION_CONFLICT",
+          );
+          failDeleteOperation(
+            op,
+            conflict,
+            "删除未生效",
+            "确认前发现结构版本变化：",
+          );
+          return;
+        }
+        try {
+          await topicApi.remove(op.nodeId, latestTree.version);
+          if (!belongsToOperation()) return;
+          if (activeDeleteOpRef.current?.id === opId) {
+            activeDeleteOpRef.current = null;
+          }
+          if (deleteConfirmRef.current === confirmInstance) {
+            deleteConfirmRef.current = null;
+          }
+          setDeleteError(null);
+          setSelected((current) => (current === op.nodeId ? null : current));
+          if (selectedRef.current === op.nodeId) {
+            selectedRef.current = null;
+            setDetail(null);
+            setMobileDetailOpen(false);
+          }
+          message.success("章节已删除");
+          refresh();
+        } catch (error) {
+          failDeleteOperation(
+            op,
+            error,
+            "删除章节失败",
+            "删除未完成：",
+          );
+        }
+      },
+    });
+    if (
+      !mountedRef.current ||
+      activeDeleteOpRef.current?.id !== opId ||
+      kbId !== op.kbId
+    ) {
+      confirmInstance?.destroy();
+      return;
+    }
+    deleteConfirmRef.current = confirmInstance;
+  };
+  const removeChapter = (node: TopicNode) => {
+    if (!tree || selectedRef.current !== node.id) return;
+    const opId = invalidateDeleteOperation();
+    setDeleteError(null);
+    void beginDeleteConfirmation(node, tree.version, opId);
+  };
+  const retryDelete = async () => {
+    const info = deleteError;
+    const actionKbId = kbId;
+    if (!info || deleteRetrying || !mountedRef.current) return;
+    if (selectedRef.current !== info.nodeId) {
+      setDeleteError(null);
+      return;
+    }
+    const opId = invalidateDeleteOperation();
+    activeDeleteOpRef.current = {
+      id: opId,
+      kbId: actionKbId,
+      nodeId: info.nodeId,
+      nodeName: info.nodeName,
+      expectedVersion: -1,
+    };
+    const isCurrentRetry = () =>
+      mountedRef.current &&
+      kbId === actionKbId &&
+      activeDeleteOpRef.current?.id === opId &&
+      selectedRef.current === info.nodeId;
+    setDeleteError(null);
+    setDeleteRetrying(true);
+    try {
+      const latestTree = (await topicApi.tree(actionKbId)).data;
+      if (!isCurrentRetry()) return;
+      setTree(latestTree);
+      setTreeError("");
+      setTreeLoading(false);
+      const node = latestTree.nodes.find((item) => item.id === info.nodeId);
+      if (!node) {
+        if (!isCurrentRetry()) return;
+        activeDeleteOpRef.current = null;
+        setDeleteError(null);
+        message.info("目标章节已不存在，已刷新章节列表");
+        refresh();
+        return;
+      }
+      if (!isCurrentRetry()) return;
+      await beginDeleteConfirmation(node, latestTree.version, opId);
+    } catch (error) {
+      if (!isCurrentRetry()) return;
+      activeDeleteOpRef.current = null;
+      const detail =
+        error instanceof ApiError ? error.message : "无法读取最新章节结构";
+      setDeleteError({
+        ...info,
+        title: "删除章节失败",
+        description: `无法读取最新章节结构：${detail}。未提交删除，请重试。`,
+      });
+      message.error(`读取最新章节结构失败：${detail}`);
+    } finally {
+      if (mountedRef.current) setDeleteRetrying(false);
+    }
+  };
+  const openReview = async () => {
+    try {
+      setReviewPoints((await topicApi.review(kbId)).data);
+      setReviewOpen(true);
+    } catch (error) {
+      report(error);
     }
   };
   const openPlacement = async () => {
@@ -703,72 +1195,216 @@ export function TopicTreePanel({
       setSaving(false);
     }
   };
+  const retryMaterials = () => {
+    setMaterialError("");
+    setMaterialState("loading");
+    setMaterialRetryKey((value) => value + 1);
+  };
+  const selectNode = (nodeId: string) => {
+    setChapterMenuOpen(false);
+    setDeleteError(null);
+    const isSameSelected = selectedRef.current === nodeId;
+    if (window.matchMedia("(max-width: 820px)").matches) {
+      outlineScrollTopRef.current = outlineScrollRef.current?.scrollTop ?? 0;
+      setMobileDetailOpen(true);
+    } else {
+      setMobileDetailOpen(false);
+    }
+    selectedRef.current = nodeId;
+    setSelected(nodeId);
+    if (isSameSelected) {
+      if (detailError) {
+        setDetailError("");
+        setDetail(null);
+        setDetailRetryKey((value) => value + 1);
+      } else if (!detail && !loadingDetail) {
+        setDetailRetryKey((value) => value + 1);
+      }
+    } else {
+      setDetail(null);
+      setDetailError("");
+    }
+  };
+  const backToOutline = () => {
+    setMobileDetailOpen(false);
+    invalidateDeleteOperation();
+    setDeleteError(null);
+    window.requestAnimationFrame(() => {
+      const scroll = outlineScrollRef.current;
+      if (scroll) scroll.scrollTop = outlineScrollTopRef.current;
+      const selectedTitle =
+        scroll?.querySelector<HTMLElement>(
+          `[data-topic-id="${selected || ""}"]`,
+        ) || null;
+      selectedTitle?.scrollIntoView({ block: "nearest" });
+      selectedTitle?.focus({ preventScroll: true });
+    });
+  };
+  const cancelJob = async (jobId: string) => {
+    try {
+      setJob((await topicApi.cancel(jobId)).data);
+    } catch (error) {
+      report(error);
+    }
+  };
 
   if (!tree) {
     return (
-      <section>
+      <section className="topic-tree-panel">
         {treeError ? (
           <Alert
+            className="topic-state-alert"
             type="error"
             showIcon
             message="章节加载失败"
             description={`${treeError}。暂时无法核对或修改结构，请重试。`}
-            action={
-              <Button onClick={reloadTree}>重试读取章节</Button>
-            }
+            action={<Button onClick={reloadTree}>重试读取章节</Button>}
           />
         ) : (
-          <Skeleton active />
+          <div
+            className="topic-state-card is-loading"
+            aria-busy="true"
+            aria-label="正在加载章节目录"
+          >
+            <Skeleton active paragraph={{ rows: 4 }} />
+            <Typography.Text type="secondary">
+              正在读取章节目录…
+            </Typography.Text>
+          </div>
         )}
       </section>
     );
   }
   const current = tree.nodes.find((node) => node.id === selected);
   const data = treeData(tree.nodes);
+  const hasTree = tree.nodes.length > 0;
   const selectData = tree.nodes.map((node) => ({
     value: node.id,
     title: node.name,
     key: node.id,
   }));
-  return (
-    <section>
-      <div className="topic-toolbar">
+  const activeJob = Boolean(
+    job && ["pending", "running", "finalizing"].includes(job.status),
+  );
+  const pendingProposal = Boolean(
+    job &&
+      job.status === "succeeded" &&
+      job.scope.proposal &&
+      !job.scope.applied &&
+      !job.scope.rejected,
+  );
+  const showJobPanel = Boolean(
+    jobsError ||
+      (job &&
+        (activeJob ||
+          job.status === "failed" ||
+          job.status === "cancelled" ||
+          job.error ||
+          pendingProposal)),
+  );
+  const moveExcluded = moveNode
+    ? collectSubtreeIds(tree.nodes, moveNode.id)
+    : new Set<string>();
+  const moveTreeData = treeData(
+    tree.nodes.filter((node) => !moveExcluded.has(node.id)),
+  );
+  const mergeExcluded = mergeSource
+    ? collectSubtreeIds(tree.nodes, mergeSource.id)
+    : new Set<string>();
+  const mergeOptions = tree.nodes
+    .filter((node) => !mergeExcluded.has(node.id))
+    .map((node) => ({ value: node.id, label: node.name }));
+
+  const moreMenuContent = (
+    <div className="chapter-more-menu" aria-label="更多操作">
+      <div className="chapter-more-meta">
+        <strong>结构版本 {tree.version}</strong>
+        <span>浏览不会生成或修改结构</span>
+      </div>
+      <Button
+        type="text"
+        block
+        onClick={() => {
+          setMoreOpen(false);
+          void openPlacement();
+        }}
+      >
+        移动知识点
+      </Button>
+      <Button
+        type="text"
+        block
+        onClick={() => {
+          setMoreOpen(false);
+          void openReview();
+        }}
+      >
+        待确认的历史知识点
+      </Button>
+      <div className="chapter-more-divider" />
+      <Button
+        type="text"
+        block
+        onClick={() => {
+          setMoreOpen(false);
+          refresh();
+        }}
+      >
+        刷新结构
+      </Button>
+      <div className="chapter-more-divider" />
+      <div className="chapter-more-widget">
         <CrossLibraryLinker
           kbId={kbId}
           knowledgeBases={knowledgeBases}
           onChanged={refresh}
         />
-        <Button
-          loading={starting}
-          disabled={
-            !!job && ["pending", "running", "finalizing"].includes(job.status)
-          }
-          onClick={() => startJob(tree.nodes.length ? "classify" : "generate")}
-        >
-          {tree.nodes.length ? "整理新增资料" : "AI 生成知识脉络"}
-        </Button>
-        <Button type="primary" onClick={() => openEditor()}>
-          新建章节
-        </Button>
-        <Button onClick={openPlacement}>移动知识点</Button>
-        <Button
-          onClick={async () => {
-            try {
-              setReviewPoints((await topicApi.review(kbId)).data);
-              setReviewOpen(true);
-            } catch (error) {
-              report(error);
-            }
-          }}
-        >
-          待确认的历史知识点
-        </Button>
-        <Button onClick={refresh}>刷新结构</Button>
-        <TagManager />
-        <Typography.Text type="secondary">
-          结构版本 {tree.version} · 浏览不会生成或修改结构
-        </Typography.Text>
       </div>
+      <div className="chapter-more-widget">
+        <TagManager />
+      </div>
+    </div>
+  );
+
+  return (
+    <section className="topic-tree-panel">
+      {hasTree && (
+        <header className="topic-panel-top">
+          <div className="topic-panel-meta">
+            <Typography.Text type="secondary">
+              已保存 {tree.nodes.length} 个章节
+            </Typography.Text>
+          </div>
+          <div className="topic-panel-actions">
+            <Button
+              type="primary"
+              aria-label="整理新增资料"
+              icon={<BranchesOutlined />}
+              loading={starting}
+              disabled={activeJob || pendingProposal}
+              onClick={() => void startJob("classify")}
+            >
+              AI 整理新增资料
+            </Button>
+            <Popover
+              open={moreOpen}
+              onOpenChange={setMoreOpen}
+              trigger="click"
+              placement="bottomRight"
+              content={moreMenuContent}
+            >
+              <Button
+                icon={<EllipsisOutlined />}
+                aria-label="更多"
+                aria-haspopup="menu"
+                aria-expanded={moreOpen}
+              >
+                更多
+              </Button>
+            </Popover>
+          </div>
+        </header>
+      )}
       {proposalNotice && (
         <Alert
           className="proposal-target-notice"
@@ -783,186 +1419,591 @@ export function TopicTreePanel({
           }
         />
       )}
-      {job && (
-        <div>
-          <Progress
-            percent={job.progress}
-            status={
-              job.status === "failed"
-                ? "exception"
-                : job.status === "succeeded"
-                  ? "success"
-                  : "normal"
+      {deleteError && (
+        <Alert
+          className="delete-error-alert"
+          type="error"
+          showIcon
+          message={deleteError.title}
+          description={deleteError.description}
+          action={
+            <Space wrap>
+              <Button
+                size="small"
+                loading={deleteRetrying}
+                onClick={() => void retryDelete()}
+              >
+                重试删除
+              </Button>
+              <Button size="small" onClick={() => setDeleteError(null)}>
+                关闭
+              </Button>
+            </Space>
+          }
+        />
+      )}
+      {showJobPanel && (
+        <section
+          className="topic-job-panel"
+          aria-label="整理任务"
+          data-status={jobsError ? "error" : job?.status || "unknown"}
+        >
+          {jobsError ? (
+            <Alert
+              type="error"
+              showIcon
+              message="整理任务读取失败"
+              description={jobsError}
+              action={
+                <Button size="small" onClick={refresh}>
+                  重试读取任务
+                </Button>
+              }
+            />
+          ) : job ? (
+            <>
+              <div className="topic-job-head">
+                <div className="topic-job-title">
+                  <strong>
+                    {job.kind === "summary"
+                      ? "章节综述任务"
+                      : job.kind === "classify"
+                        ? "整理新增资料任务"
+                        : "生成知识脉络任务"}
+                  </strong>
+                  <Typography.Text type="secondary">
+                    整理状态：{job.status}
+                  </Typography.Text>
+                </div>
+                {["pending", "running"].includes(job.status) && (
+                  <Button
+                    size="small"
+                    onClick={() => void cancelJob(job.id)}
+                  >
+                    停止整理
+                  </Button>
+                )}
+              </div>
+              <Progress
+                percent={job.progress}
+                status={
+                  job.status === "failed"
+                    ? "exception"
+                    : job.status === "succeeded"
+                      ? "success"
+                      : "normal"
+                }
+              />
+              {job.error && (
+                <Alert
+                  className="topic-job-error"
+                  type="error"
+                  showIcon
+                  message={job.error}
+                />
+              )}
+              {pendingProposal && (
+                <div className="topic-proposal-row">
+                  <div className="topic-proposal-copy">
+                    <strong>整理建议待确认</strong>
+                    <span>
+                      先预览新增章节与知识点归类，再决定接受或拒绝；接受前不会改动已保存章节。
+                    </span>
+                    {job.input_version !== tree.version && (
+                      <Tag color="warning">
+                        来源或结构已变化，请重新整理
+                      </Tag>
+                    )}
+                  </div>
+                  <Button
+                    type="primary"
+                    loading={previewChecking}
+                    disabled={
+                      previewChecking || job.input_version !== tree.version
+                    }
+                    onClick={() => void openProposalForJob(job.id)}
+                  >
+                    预览归类与结构建议
+                  </Button>
+                </div>
+              )}
+            </>
+          ) : null}
+        </section>
+      )}
+      {hasTree ? (
+        <div
+          className={`topic-layout ${
+            mobileDetailOpen ? "is-mobile-detail" : ""
+          }`}
+        >
+          <aside className="topic-outline" aria-label="章节目录">
+            <div className="topic-outline-heading">
+              <div>
+                <strong>章节目录</strong>
+                <Typography.Text type="secondary">
+                  {tree.nodes.length} 个章节
+                </Typography.Text>
+              </div>
+              <Button
+                type="primary"
+                aria-label="新建章节"
+                icon={<PlusOutlined />}
+                onClick={() => openEditor()}
+              >
+                新建章节
+              </Button>
+            </div>
+            <div className="topic-tree-scroll" ref={outlineScrollRef}>
+              <Tree
+                treeData={data}
+                selectedKeys={selected ? [selected] : []}
+                defaultExpandAll
+                titleRender={(node) => (
+                  <span
+                    className="topic-tree-title"
+                    data-topic-id={String(node.key)}
+                    tabIndex={-1}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" || event.key === " ") {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        selectNode(String(node.key));
+                      }
+                    }}
+                  >
+                    {String(node.title ?? "")}
+                  </span>
+                )}
+                onSelect={(keys) => {
+                  if (keys[0]) {
+                    selectNode(String(keys[0]));
+                  } else if (
+                    selected &&
+                    window.matchMedia("(max-width: 820px)").matches
+                  ) {
+                    selectNode(selected);
+                  }
+                }}
+              />
+            </div>
+          </aside>
+          <section className="topic-detail" aria-label="章节内容">
+            <Button
+              className="topic-mobile-back"
+              type="text"
+              aria-label="返回目录"
+              icon={<ArrowLeftOutlined />}
+              onClick={backToOutline}
+            >
+              返回目录
+            </Button>
+            {current ? (
+              <>
+                <header className="chapter-detail-header">
+                  <div className="chapter-detail-heading">
+                    <div className="chapter-title-row">
+                      <Typography.Title level={3}>
+                        {current.name}
+                      </Typography.Title>
+                      <Tag color={current.protected ? "green" : undefined}>
+                        {current.protected ? "人工保护" : "允许 AI 调整"}
+                      </Tag>
+                    </div>
+                    <Typography.Paragraph>
+                      {current.description || "尚未填写章节说明"}
+                    </Typography.Paragraph>
+                  </div>
+                  <Popover
+                    open={chapterMenuOpen}
+                    onOpenChange={setChapterMenuOpen}
+                    trigger="click"
+                    placement="bottomRight"
+                    content={
+                      <div className="chapter-action-menu" aria-label="章节菜单">
+                        <Button
+                          type="text"
+                          block
+                          onClick={() => {
+                            setChapterMenuOpen(false);
+                            openEditor(current);
+                          }}
+                        >
+                          编辑章节
+                        </Button>
+                        <Button
+                          type="text"
+                          block
+                          onClick={() => {
+                            setChapterMenuOpen(false);
+                            openMove(current);
+                          }}
+                        >
+                          移动章节
+                        </Button>
+                        <Button
+                          type="text"
+                          block
+                          onClick={() => {
+                            setChapterMenuOpen(false);
+                            openMerge(current);
+                          }}
+                        >
+                          合并章节
+                        </Button>
+                        <Button
+                          type="text"
+                          danger
+                          block
+                          onClick={() => {
+                            setChapterMenuOpen(false);
+                            void removeChapter(current);
+                          }}
+                        >
+                          删除章节
+                        </Button>
+                      </div>
+                    }
+                  >
+                    <Button
+                      icon={<EllipsisOutlined />}
+                      aria-label="章节菜单"
+                    >
+                      章节菜单
+                    </Button>
+                  </Popover>
+                </header>
+                {loadingDetail || (!detail && !detailError) ? (
+                  <Skeleton active paragraph={{ rows: 5 }} />
+                ) : detailError ? (
+                  <Alert
+                    type="error"
+                    showIcon
+                    message="章节内容读取失败"
+                    description={`${detailError}。暂时无法显示章节综述、知识点和来源资料。`}
+                    action={
+                      <Button
+                        size="small"
+                        onClick={() => {
+                          setDetailError("");
+                          setDetailRetryKey((value) => value + 1);
+                        }}
+                      >
+                        重试读取章节内容
+                      </Button>
+                    }
+                  />
+                ) : detail ? (
+                  <div className="chapter-detail-sections">
+                    <section className="chapter-section chapter-summary-section">
+                      <div className="chapter-section-heading">
+                        <div>
+                          <Typography.Title level={4}>
+                            章节综述
+                          </Typography.Title>
+                          <Typography.Text type="secondary">
+                            根据当前章节及子章节知识点生成，可追溯到来源资料。
+                          </Typography.Text>
+                        </div>
+                        <Space wrap>
+                          <Button
+                            loading={starting}
+                            disabled={activeJob}
+                            onClick={() =>
+                              void startJob("summary", current.id)
+                            }
+                          >
+                            生成 / 更新综述
+                          </Button>
+                          <Button
+                            onClick={() =>
+                              void readHistory(1, current.id)
+                            }
+                          >
+                            查看综述历史
+                          </Button>
+                        </Space>
+                      </div>
+                      <Typography.Paragraph className="chapter-summary-body">
+                        {detail.summary?.body || "尚未生成章节综述"}
+                      </Typography.Paragraph>
+                      {detail.summary?.unavailable && (
+                        <Alert
+                          type="warning"
+                          showIcon
+                          message="旧综述的来源已删除或不可访问，请重新生成。"
+                        />
+                      )}
+                      {detail.summary?.dirty && (
+                        <Tag color="warning">来源已变化，综述待更新</Tag>
+                      )}
+                      {detail.summary?.sources.length ? (
+                        <div className="chapter-summary-sources">
+                          <Typography.Text type="secondary">
+                            综述来源：
+                          </Typography.Text>
+                          {detail.summary.sources.map((source) => (
+                            <Button
+                              key={source.point_id}
+                              type="link"
+                              onClick={() =>
+                                onOpenContent(source.content_id)
+                              }
+                            >
+                              {source.title}
+                            </Button>
+                          ))}
+                        </div>
+                      ) : null}
+                    </section>
+                    <section className="chapter-section chapter-points-section">
+                      <div className="chapter-section-heading">
+                        <div>
+                          <Typography.Title level={4}>
+                            知识点（含当前章节及子章节）
+                          </Typography.Title>
+                          <Typography.Text type="secondary">
+                            共 {detail.points.length} 个知识点
+                          </Typography.Text>
+                        </div>
+                      </div>
+                      {detail.points.length ? (
+                        <div className="chapter-point-list">
+                          {detail.points.map((point) => (
+                            <article
+                              key={point.id}
+                              className="chapter-point-card"
+                            >
+                              <div className="chapter-point-heading">
+                                <Typography.Text strong>
+                                  {point.title}
+                                </Typography.Text>
+                                <Tag>
+                                  来源库：
+                                  {knowledgeBases.find(
+                                    (kb) => kb.id === point.kb_id,
+                                  )?.name || point.kb_id}
+                                </Tag>
+                              </div>
+                              <Typography.Paragraph>
+                                {point.content}
+                              </Typography.Paragraph>
+                              <div className="chapter-point-meta">
+                                {point.tags?.map((tag) => (
+                                  <Tag key={tag}>{tag}</Tag>
+                                ))}
+                                {point.extraction_source === "local" && (
+                                  <Tag color="warning">
+                                    本地提取，未做语义归类
+                                  </Tag>
+                                )}
+                              </div>
+                              <Button
+                                type="link"
+                                onClick={() =>
+                                  onOpenContent(point.content_id)
+                                }
+                              >
+                                查看来源资料
+                              </Button>
+                            </article>
+                          ))}
+                        </div>
+                      ) : (
+                        <Empty description="暂无已确认归类的知识点" />
+                      )}
+                    </section>
+                    <section className="chapter-section chapter-materials-section">
+                      <div className="chapter-section-heading">
+                        <div>
+                          <Typography.Title level={4}>
+                            来源资料
+                          </Typography.Title>
+                          <Typography.Text type="secondary">
+                            共 {detail.materials.length} 份相关资料
+                          </Typography.Text>
+                        </div>
+                      </div>
+                      {detail.materials.length ? (
+                        <div className="chapter-material-list">
+                          {detail.materials.map((item) => (
+                            <div
+                              key={item.id}
+                              className="chapter-material-row"
+                            >
+                              <Button
+                                type="link"
+                                onClick={() => onOpenContent(item.id)}
+                              >
+                                {item.title}
+                              </Button>
+                              <Tag>
+                                {item.direct ? "本章节" : "关联 / 子章节"}
+                              </Tag>
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <Empty description="暂无相关来源资料" />
+                      )}
+                    </section>
+                  </div>
+                ) : (
+                  <Empty description="暂无章节详情" />
+                )}
+              </>
+            ) : (
+              <div className="topic-detail-empty">
+                <Empty description="选择左侧章节查看概述、知识点和来源资料" />
+              </div>
+            )}
+          </section>
+        </div>
+      ) : materialState === "loading" ? (
+        <div
+          className="topic-state-card is-loading"
+          aria-busy="true"
+          aria-label="正在加载资料与章节"
+        >
+          <Skeleton active paragraph={{ rows: 3 }} />
+          <Typography.Text type="secondary">
+            正在读取资料与章节目录…
+          </Typography.Text>
+        </div>
+      ) : materialState === "error" ? (
+        <div className="topic-state-card" aria-label="资料状态异常">
+          <Alert
+            type="error"
+            showIcon
+            message="资料数量读取失败"
+            description={
+              materialError ||
+              "暂时无法确认知识库里的资料情况，请重试。"
+            }
+            action={
+              <Button size="small" onClick={retryMaterials}>
+                重试读取资料
+              </Button>
             }
           />
-          <Typography.Text>整理状态：{job.status}</Typography.Text>
-          {job.error && <Alert type="error" message={job.error} />}
-          {["pending", "running"].includes(job.status) && (
-            <Button
-              onClick={async () => {
-                try {
-                  setJob((await topicApi.cancel(job.id)).data);
-                } catch (error) {
-                  report(error);
-                }
-              }}
-            >
-              停止整理
-            </Button>
-          )}
-          {job.scope.proposal && !job.scope.applied && !job.scope.rejected && (
-            <>
-              {job.input_version !== tree.version && (
-                <Tag color="warning">来源或结构已变化，请重新整理</Tag>
-              )}
+        </div>
+      ) : materialTotal === 0 ? (
+        <section
+          className="topic-state-card topic-empty-state"
+          data-state="no-materials"
+          aria-label="无资料引导"
+        >
+          <span className="topic-state-icon">
+            <FileTextOutlined />
+          </span>
+          <span className="topic-state-kicker">第 1 步 · 添加资料</span>
+          <Typography.Title level={4}>
+            先添加资料，建立知识脉络
+          </Typography.Title>
+          <Typography.Paragraph>
+            知识库还没有资料。先添加一份资料，保存后 AI
+            会先提炼摘要与知识点；之后再让 AI 整理章节，或手动创建章节。
+          </Typography.Paragraph>
+          <div className="topic-state-actions">
+            {onImport && (
               <Button
-                loading={previewChecking}
-                disabled={
-                  previewChecking || job.input_version !== tree.version
-                }
-                onClick={() => void openProposalForJob(job.id)}
+                type="primary"
+                size="large"
+                aria-label="添加资料"
+                icon={<PlusOutlined />}
+                onClick={onImport}
               >
-                预览归类与结构建议
+                添加资料
               </Button>
-            </>
+            )}
+            <Button
+              size="large"
+              aria-label="新建章节"
+              onClick={() => openEditor()}
+            >
+              新建章节
+            </Button>
+            <Popover
+              open={moreOpen}
+              onOpenChange={setMoreOpen}
+              trigger="click"
+              placement="bottomRight"
+              content={moreMenuContent}
+            >
+              <Button
+                size="large"
+                icon={<EllipsisOutlined />}
+                aria-label="更多"
+                aria-haspopup="menu"
+                aria-expanded={moreOpen}
+              >
+                更多
+              </Button>
+            </Popover>
+          </div>
+        </section>
+      ) : (
+        <section
+          className="topic-state-card topic-empty-state"
+          data-state="no-structure"
+          aria-label="无章节结构引导"
+        >
+          <span className="topic-state-icon">
+            <BranchesOutlined />
+          </span>
+          <span className="topic-state-kicker">AI 整理知识脉络</span>
+          <Typography.Title level={4}>
+            还没有章节，可以手动新建
+          </Typography.Title>
+          <Typography.Paragraph>
+            已有 {materialTotal}{" "}
+            份资料。可以让 AI 根据资料生成章节与归类建议，生成后可先预览，再决定接受或拒绝，不会直接改动已保存章节；也可以手动创建章节。
+          </Typography.Paragraph>
+          <div className="topic-state-actions">
+            <Button
+              type="primary"
+              size="large"
+              aria-label="AI 生成知识脉络"
+              icon={<BranchesOutlined />}
+              loading={starting}
+              disabled={activeJob || pendingProposal}
+              onClick={() => void startJob("generate")}
+            >
+              AI 生成知识脉络
+            </Button>
+            <Button
+              size="large"
+              aria-label="新建章节"
+              icon={<PlusOutlined />}
+              onClick={() => openEditor()}
+            >
+              新建章节
+            </Button>
+            <Popover
+              open={moreOpen}
+              onOpenChange={setMoreOpen}
+              trigger="click"
+              placement="bottomRight"
+              content={moreMenuContent}
+            >
+              <Button
+                size="large"
+                icon={<EllipsisOutlined />}
+                aria-label="更多"
+                aria-haspopup="menu"
+                aria-expanded={moreOpen}
+              >
+                更多
+              </Button>
+            </Popover>
+          </div>
+          {pendingProposal && (
+            <Typography.Text type="secondary">
+              已有待确认的整理建议，请在上方预览后决定接受或拒绝。
+            </Typography.Text>
           )}
-        </div>
+        </section>
       )}
-      <div className="topic-layout">
-        <div className="topic-outline">
-          {data.length ? (
-            <Tree
-              treeData={data}
-              selectedKeys={selected ? [selected] : []}
-              defaultExpandAll
-              onSelect={(keys) => {
-                setSelected(keys[0] ? String(keys[0]) : null);
-                setDetail(null);
-              }}
-            />
-          ) : (
-            <Empty description="还没有章节，可以手动新建" />
-          )}
-        </div>
-        <div className="topic-detail">
-          {current ? (
-            <>
-              <Typography.Title level={3}>{current.name}</Typography.Title>
-              <Typography.Paragraph>
-                {current.description || "尚未填写章节说明"}
-              </Typography.Paragraph>
-              <Tag>{current.protected ? "人工保护" : "允许 AI 调整"}</Tag>
-              <div className="topic-toolbar">
-                <Button onClick={() => openEditor(current)}>编辑 / 移动</Button>
-                <Button
-                  onClick={() => {
-                    setMergeTarget(undefined);
-                    setMergeOpen(true);
-                  }}
-                >
-                  合并章节
-                </Button>
-                <Button danger onClick={remove}>
-                  删除章节
-                </Button>
-              </div>
-              {loadingDetail ? (
-                <Skeleton active />
-              ) : (
-                detail && (
-                  <>
-                    <Typography.Title level={4}>章节综述</Typography.Title>
-                    <Button
-                      loading={starting}
-                      disabled={
-                        !!job &&
-                        ["pending", "running", "finalizing"].includes(
-                          job.status,
-                        )
-                      }
-                      onClick={() => startJob("summary")}
-                    >
-                      生成 / 更新综述
-                    </Button>
-                    <Button onClick={() => readHistory(1)}>查看综述历史</Button>
-                    <Typography.Paragraph>
-                      {detail.summary?.body || "尚未生成章节综述"}
-                    </Typography.Paragraph>
-                    {detail.summary?.unavailable && (
-                      <Alert
-                        type="warning"
-                        message="旧综述的来源已删除或不可访问，请重新生成。"
-                      />
-                    )}
-                    {detail.summary?.sources.map((source) => (
-                      <Button
-                        key={source.point_id}
-                        type="link"
-                        onClick={() => onOpenContent(source.content_id)}
-                      >
-                        {source.title}
-                      </Button>
-                    ))}
-                    {detail.summary?.dirty && (
-                      <Tag color="warning">来源已变化，综述待更新</Tag>
-                    )}
-                    <Typography.Title level={4}>
-                      知识点（含当前章节及子章节）
-                    </Typography.Title>
-                    {detail.points.length ? (
-                      detail.points.map((point) => (
-                        <article key={point.id}>
-                          <Typography.Text strong>
-                            {point.title}
-                          </Typography.Text>
-                          <Tag>
-                            来源库：
-                            {knowledgeBases.find((kb) => kb.id === point.kb_id)
-                              ?.name || point.kb_id}
-                          </Tag>
-                          <Typography.Paragraph>
-                            {point.content}
-                          </Typography.Paragraph>
-                          <div>
-                            {point.tags?.map((tag) => (
-                              <Tag key={tag}>{tag}</Tag>
-                            ))}
-                            {point.extraction_source === "local" && (
-                              <Tag color="warning">本地提取，未做语义归类</Tag>
-                            )}
-                          </div>
-                          <Button
-                            type="link"
-                            onClick={() => onOpenContent(point.content_id)}
-                          >
-                            查看来源资料
-                          </Button>
-                        </article>
-                      ))
-                    ) : (
-                      <Empty description="暂无已确认归类的知识点" />
-                    )}
-                    <Typography.Title level={4}>来源资料</Typography.Title>
-                    {detail.materials.map((item) => (
-                      <div key={item.id}>
-                        <Button
-                          type="link"
-                          onClick={() => onOpenContent(item.id)}
-                        >
-                          {item.title}
-                        </Button>
-                        <Tag>{item.direct ? "本章节" : "关联 / 子章节"}</Tag>
-                      </div>
-                    ))}
-                  </>
-                )
-              )}
-            </>
-          ) : (
-            <Empty description="选择章节查看知识点和来源资料" />
-          )}
-        </div>
-      </div>
       <Modal
         title={editing ? "编辑章节" : "新建章节"}
         open={editorOpen}
@@ -977,21 +2018,24 @@ export function TopicTreePanel({
             label="章节名称"
             rules={[{ required: true, whitespace: true }, { max: 100 }]}
           >
-            <Input />
+            <Input aria-label="章节名称" />
           </Form.Item>
           <Form.Item name="description" label="章节说明">
-            <Input.TextArea maxLength={2000} />
+            <Input.TextArea aria-label="章节说明" maxLength={2000} />
           </Form.Item>
-          <Form.Item name="parent_id" label="父章节">
-            <TreeSelect
-              allowClear
-              treeData={data.map((node) => ({
-                ...node,
-                value: String(node.key),
-              }))}
-              placeholder="留空为顶层章节"
-            />
-          </Form.Item>
+          {!editing && (
+            <Form.Item name="parent_id" label="父章节">
+              <TreeSelect
+                aria-label="父章节"
+                allowClear
+                treeData={data.map((node) => ({
+                  ...node,
+                  value: String(node.key),
+                }))}
+                placeholder="留空为顶层章节"
+              />
+            </Form.Item>
+          )}
           {editing && (
             <Form.Item name="protected" valuePropName="checked">
               <Checkbox>保护此章节，AI 不自动改名或移动</Checkbox>
@@ -1000,21 +2044,63 @@ export function TopicTreePanel({
         </Form>
       </Modal>
       <Modal
+        title="移动章节"
+        open={moveOpen}
+        onCancel={() => {
+          setMoveOpen(false);
+          setMoveNode(null);
+          setMoveParentId(undefined);
+        }}
+        onOk={move}
+        confirmLoading={saving}
+        okButtonProps={{ disabled: !moveNode }}
+      >
+        <Typography.Paragraph>
+          {moveNode
+            ? `将「${moveNode.name}」移动到所选父章节下；留空设为顶层章节。`
+            : "选择新的父章节；留空设为顶层章节。"}
+        </Typography.Paragraph>
+        <Form layout="vertical">
+          <Form.Item label="父章节">
+            <TreeSelect
+              aria-label="父章节"
+              allowClear
+              treeDefaultExpandAll
+              style={{ width: "100%" }}
+              treeData={moveTreeData.map((node) => ({
+                ...node,
+                value: String(node.key),
+              }))}
+              value={moveParentId}
+              onChange={setMoveParentId}
+              placeholder="留空为顶层章节"
+            />
+          </Form.Item>
+        </Form>
+      </Modal>
+      <Modal
         title="合并到其他章节"
         open={mergeOpen}
-        onCancel={() => setMergeOpen(false)}
+        onCancel={() => {
+          setMergeOpen(false);
+          setMergeSource(null);
+          setMergeTarget(undefined);
+        }}
         onOk={merge}
         confirmLoading={saving}
-        okButtonProps={{ disabled: !mergeTarget }}
+        okButtonProps={{ disabled: !mergeTarget || !mergeSource }}
       >
+        <Typography.Paragraph>
+          {mergeSource
+            ? `将「${mergeSource.name}」合并到另一个章节；合并后原章节不再保留，知识点和资料会重新安置。`
+            : "选择一个目标章节；合并后原章节不再保留。"}
+        </Typography.Paragraph>
         <Select
           aria-label="合并目标章节"
           style={{ width: "100%" }}
           value={mergeTarget}
           onChange={setMergeTarget}
-          options={tree.nodes
-            .filter((node) => node.id !== selected)
-            .map((node) => ({ value: node.id, label: node.name }))}
+          options={mergeOptions}
         />
       </Modal>
       <Modal
@@ -1167,7 +2253,7 @@ export function TopicTreePanel({
             current={historyPage}
             pageSize={20}
             total={historyTotal}
-            onChange={readHistory}
+            onChange={(page) => void readHistory(page)}
             showSizeChanger={false}
           />
         )}

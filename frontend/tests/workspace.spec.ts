@@ -792,6 +792,7 @@ test("manual cross-library association confirms a secondary location", async ({
   );
   await page.reload();
   await page.getByRole("button", { name: "知识脉络", exact: true }).click();
+  await page.getByRole("button", { name: "更多", exact: true }).click();
   await page.getByRole("button", { name: "建立跨库关联", exact: true }).click();
   await page
     .getByRole("combobox", { name: "跨库关联知识点" })
@@ -2388,6 +2389,7 @@ test("workbench terminology follows the unified glossary", async ({
   await expect(
     page.getByRole("button", { name: "整理新增资料", exact: true }),
   ).toBeVisible();
+  await page.getByRole("button", { name: "更多", exact: true }).click();
   await expect(
     page.getByRole("button", { name: "移动知识点", exact: true }),
   ).toBeVisible();
@@ -6145,4 +6147,2996 @@ test("proposal accept response rejected after write re-read warns and refreshes"
   );
   expect(posts).toEqual(["/api/v1/organization/jobs/job-1/accept"]);
   await expectProposalActionEntryUnavailable(page);
+});
+
+async function openKnowledgePanel(page: Page, mobile = false) {
+  if (mobile) {
+    await page.getByRole("button", { name: "打开侧栏" }).click();
+  }
+  const sidebar = page.getByRole("complementary", { name: "工作区导航" });
+  await sidebar.getByRole("button", { name: "知识脉络", exact: true }).click();
+  await expect(
+    page.getByRole("heading", { name: "知识脉络", exact: true }),
+  ).toBeVisible();
+}
+
+async function resetPageScroll(page: Page) {
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.waitForTimeout(100);
+}
+
+function makeTopicDetailFixture(
+  title: string,
+  options: { pointTitle?: string; summaryBody?: string } = {},
+) {
+  const pointTitle = options.pointTitle || `${title}知识点`;
+  return {
+    points: [
+      {
+        id: `${title}-point`,
+        kb_id: kb.id,
+        content_id: `${kb.id}-content-0`,
+        title: pointTitle,
+        content: `${pointTitle}的详细内容，用于验证章节详情。`,
+        tags: ["学习"],
+        archived: false,
+        manual_edited: false,
+        extraction_source: "llm",
+        created_at: stamp,
+        updated_at: stamp,
+      },
+    ],
+    materials: [
+      { id: `${kb.id}-content-0`, title: `${title}资料`, direct: true },
+      {
+        id: `${kb.id}-content-1`,
+        title: `${title}关联资料`,
+        direct: false,
+      },
+    ],
+    summary: {
+      body: options.summaryBody || `${title}的章节综述。`,
+      version: 1,
+      input_version: 0,
+      dirty: false,
+      unavailable: false,
+      sources: [
+        {
+          point_id: `${title}-point`,
+          title: `${title}资料`,
+          content_id: `${kb.id}-content-0`,
+          kb_id: kb.id,
+        },
+      ],
+      created_at: stamp,
+    },
+  };
+}
+
+test("knowledge page empty library guides adding material without model calls", async ({
+  page,
+}, testInfo) => {
+  const nonGet: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() !== "GET") {
+      nonGet.push(`${request.method()} ${new URL(request.url()).pathname}`);
+    }
+  });
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [] },
+    knowledgePointsByKb: { [kb.id]: 0 },
+    nodesByKb: { [kb.id]: [] },
+    jobsByKb: { [kb.id]: [] },
+  });
+  await openKnowledgePanel(page);
+  const state = page.locator(
+    ".topic-empty-state[data-state='no-materials']",
+  );
+  await expect(state).toBeVisible();
+  await expect(state).toContainText("先添加资料");
+  await expect(state).toContainText("保存后 AI");
+  await expect(
+    page.getByRole("button", { name: "AI 生成知识脉络" }),
+  ).toHaveCount(0);
+  await expect(page.getByText("还没有章节，可以手动新建")).toHaveCount(0);
+  await state
+    .getByRole("button", { name: "添加资料", exact: true })
+    .click();
+  const drawer = page.locator(".ant-drawer-open .ant-drawer-content");
+  await expect(drawer).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".ant-drawer-open")).toHaveCount(0);
+  await page.screenshot({
+    path: testInfo.outputPath("p2-chapters-empty.png"),
+    fullPage: true,
+    animations: "disabled",
+  });
+  expect(nonGet).toEqual([]);
+});
+
+test("knowledge page has materials without structure highlights AI preview and manual create", async ({
+  page,
+}, testInfo) => {
+  const jobPosts: Array<Record<string, unknown>> = [];
+  let cancelCalls = 0;
+  let serverJob = makeOrganizationJob({
+    id: "job-gen",
+    kind: "generate",
+    status: "running",
+    progress: 35,
+    scope: {},
+  });
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [makeMockContent(kb.id, 0, "已有资料")] },
+    knowledgePointsByKb: { [kb.id]: 2 },
+    nodesByKb: { [kb.id]: [] },
+    jobsByKb: { [kb.id]: [] },
+    intercept: async ({ path, method, payload, respond }) => {
+      if (path === `/organization/kb/${kb.id}/jobs` && method === "POST") {
+        jobPosts.push(structuredClone(payload as Record<string, unknown>));
+        await respond(serverJob);
+        return "handled";
+      }
+      if (path === "/organization/jobs/job-gen/cancel" && method === "POST") {
+        cancelCalls += 1;
+        serverJob = { ...serverJob, status: "cancelled", progress: 35 };
+        await respond(serverJob);
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  await openKnowledgePanel(page);
+  const state = page.locator(
+    ".topic-empty-state[data-state='no-structure']",
+  );
+  await expect(state).toBeVisible();
+  await expect(state).toContainText("已有 1 份资料");
+  await expect(state).toContainText("生成后可先预览");
+  await expect(state).toContainText("不会直接改动已保存章节");
+  await expect(page.getByText("还没有章节，可以手动新建")).toBeVisible();
+  await expect(
+    state.getByRole("button", { name: "AI 生成知识脉络", exact: true }),
+  ).toBeVisible();
+  await expect(
+    state.getByRole("button", { name: "新建章节", exact: true }),
+  ).toBeVisible();
+  await page.screenshot({
+    path: testInfo.outputPath("p2-chapters-no-structure.png"),
+    fullPage: true,
+    animations: "disabled",
+  });
+  await state
+    .getByRole("button", { name: "AI 生成知识脉络", exact: true })
+    .click();
+  await expect.poll(() => jobPosts.length).toBe(1);
+  expect(jobPosts[0]).toMatchObject({
+    kind: "generate",
+    expected_version: 0,
+    topic_id: null,
+  });
+  expect(typeof jobPosts[0].request_key).toBe("string");
+  await expect(page.locator(".topic-job-panel")).toContainText(
+    "整理状态：running",
+  );
+  await expect(page.locator(".topic-job-panel")).toContainText("35%");
+  await page
+    .getByRole("button", { name: "停止整理", exact: true })
+    .click();
+  await expect.poll(() => cancelCalls).toBe(1);
+  await expect(page.locator(".topic-job-panel")).toContainText(
+    "整理状态：cancelled",
+  );
+  await expect(
+    page.getByRole("button", { name: "停止整理", exact: true }),
+  ).toHaveCount(0);
+});
+
+test("knowledge page loading states do not look like an empty library", async ({
+  page,
+}) => {
+  let releaseTree!: () => void;
+  let releaseContents!: () => void;
+  let treeStarted = false;
+  let contentsStarted = false;
+  const treeGate = new Promise<void>((resolve) => {
+    releaseTree = resolve;
+  });
+  const contentsGate = new Promise<void>((resolve) => {
+    releaseContents = resolve;
+  });
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [] },
+    knowledgePointsByKb: { [kb.id]: 0 },
+    nodesByKb: { [kb.id]: [] },
+    jobsByKb: { [kb.id]: [] },
+    intercept: async ({ path, method, respond }) => {
+      if (path === `/organization/kb/${kb.id}/tree` && method === "GET") {
+        treeStarted = true;
+        await treeGate;
+        await respondWithTreeVersion(respond, 0, []);
+        return "handled";
+      }
+      if (path === "/contents" && method === "GET") {
+        contentsStarted = true;
+        await contentsGate;
+        await respond([], 0);
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  await openKnowledgePanel(page);
+  await expect.poll(() => treeStarted).toBe(true);
+  await expect(page.getByText(/正在读取章节目录/)).toBeVisible();
+  await expect(page.getByText("先添加资料，建立知识脉络")).toHaveCount(0);
+  releaseTree();
+  await expect.poll(() => contentsStarted).toBe(true);
+  await expect(page.getByText(/正在读取资料与章节目录/)).toBeVisible();
+  await expect(page.getByText("先添加资料，建立知识脉络")).toHaveCount(0);
+  releaseContents();
+  await expect(
+    page.locator(".topic-empty-state[data-state='no-materials']"),
+  ).toBeVisible();
+});
+
+test("knowledge page tree and material errors retry independently without fake empty state", async ({
+  page,
+}) => {
+  let failTree = true;
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [] },
+    knowledgePointsByKb: { [kb.id]: 0 },
+    nodesByKb: { [kb.id]: [] },
+    jobsByKb: { [kb.id]: [] },
+    intercept: async ({ path, method, route, respond }) => {
+      if (path === `/organization/kb/${kb.id}/tree` && method === "GET") {
+        if (failTree) {
+          await route.fulfill({
+            status: 500,
+            json: { code: "ERROR", message: "章节服务不可用" },
+          });
+          return "handled";
+        }
+        await respondWithTreeVersion(respond, 0, []);
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  await openKnowledgePanel(page);
+  const treeAlert = page.locator(".topic-state-alert");
+  await expect(treeAlert).toContainText("章节加载失败");
+  await expect(treeAlert).toContainText("章节服务不可用");
+  await expect(page.getByText("先添加资料，建立知识脉络")).toHaveCount(0);
+  failTree = false;
+  await treeAlert
+    .getByRole("button", { name: "重试读取章节", exact: true })
+    .click();
+  await expect(
+    page.locator(".topic-empty-state[data-state='no-materials']"),
+  ).toBeVisible();
+
+  let failMaterials = true;
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [] },
+    knowledgePointsByKb: { [kb.id]: 0 },
+    nodesByKb: { [kb.id]: [] },
+    jobsByKb: { [kb.id]: [] },
+    intercept: async ({ path, method, route, respond }) => {
+      if (path === "/contents" && method === "GET") {
+        if (failMaterials) {
+          await route.fulfill({
+            status: 500,
+            json: { code: "ERROR", message: "资料服务不可用" },
+          });
+          return "handled";
+        }
+        await respond([], 0);
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  await openKnowledgePanel(page);
+  const materialAlert = page.locator(
+    ".topic-state-card[aria-label='资料状态异常']",
+  );
+  await expect(materialAlert).toContainText("资料数量读取失败");
+  await expect(materialAlert).toContainText("资料服务不可用");
+  await expect(page.getByText("先添加资料，建立知识脉络")).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "AI 生成知识脉络" }),
+  ).toHaveCount(0);
+  failMaterials = false;
+  await materialAlert
+    .getByRole("button", { name: "重试读取资料", exact: true })
+    .click();
+  await expect(
+    page.locator(".topic-empty-state[data-state='no-materials']"),
+  ).toBeVisible();
+});
+
+test("knowledge page existing structure keeps directory and chapter detail while folding extra actions", async ({
+  page,
+}, testInfo) => {
+  const nonGet: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() !== "GET") {
+      nonGet.push(`${request.method()} ${new URL(request.url()).pathname}`);
+    }
+  });
+  const nodes = [
+    makeTopicNode(kb.id, "topic-one", "学习方法"),
+    makeTopicNode(kb.id, "topic-child", "复盘", "topic-one"),
+    makeTopicNode(kb.id, "topic-two", "第二章节"),
+  ];
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [makeMockContent(kb.id, 0, "学习方法资料")] },
+    knowledgePointsByKb: { [kb.id]: 2 },
+    nodesByKb: { [kb.id]: nodes },
+    jobsByKb: { [kb.id]: [] },
+    intercept: async ({ path, method, respond }) => {
+      if (
+        path.startsWith("/organization/topics/topic-") &&
+        method === "GET"
+      ) {
+        await respond(
+          makeTopicDetailFixture("学习方法", {
+            pointTitle: "间隔复习",
+            summaryBody: "本章节记录学习方法与复盘要点。",
+          }),
+        );
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  await openKnowledgePanel(page);
+  await expect(
+    page.getByRole("button", { name: "整理新增资料", exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "更多", exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "新建章节", exact: true }),
+  ).toBeVisible();
+  await expect(page.locator(".topic-outline")).toContainText("章节目录");
+  await expect(
+    page.locator(".topic-outline").getByText("学习方法", { exact: true }),
+  ).toBeVisible();
+  for (const label of [
+    "移动知识点",
+    "待确认的历史知识点",
+    "刷新结构",
+    "编辑章节",
+    "移动章节",
+    "合并章节",
+    "删除章节",
+  ]) {
+    await expect(
+      page.getByRole("button", { name: label, exact: true }),
+    ).toHaveCount(0);
+  }
+  await expect(page.getByText(/结构版本/)).toBeHidden();
+
+  await page
+    .locator(".topic-outline .topic-tree-title")
+    .filter({ hasText: "学习方法" })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "学习方法", exact: true }),
+  ).toBeVisible();
+  await expect(page.locator(".topic-detail")).toContainText("人工保护");
+  await expect(page.locator(".chapter-summary-body")).toContainText(
+    "本章节记录学习方法与复盘要点。",
+  );
+  await expect(
+    page.getByRole("button", { name: "生成 / 更新综述", exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "查看综述历史", exact: true }),
+  ).toBeVisible();
+  await expect(page.locator(".chapter-points-section")).toContainText(
+    "间隔复习",
+  );
+  await expect(page.locator(".chapter-points-section")).toContainText(
+    "来源库：测试知识库",
+  );
+  await expect(page.locator(".chapter-points-section")).toContainText("学习");
+  await expect(
+    page
+      .locator(".chapter-points-section")
+      .getByRole("button", { name: "查看来源资料", exact: true }),
+  ).toBeVisible();
+  await expect(page.locator(".chapter-materials-section")).toContainText(
+    "学习方法资料",
+  );
+  await expect(page.locator(".chapter-materials-section")).toContainText(
+    "本章节",
+  );
+  await expect(page.locator(".chapter-materials-section")).toContainText(
+    "关联 / 子章节",
+  );
+
+  await page.getByRole("button", { name: "更多", exact: true }).click();
+  await expect(page.getByText("结构版本 0")).toBeVisible();
+  for (const label of [
+    "移动知识点",
+    "待确认的历史知识点",
+    "刷新结构",
+    "建立跨库关联",
+    "标签与同义别名",
+  ]) {
+    await expect(
+      page.getByRole("button", { name: label, exact: true }),
+    ).toBeVisible();
+  }
+  await page.getByRole("button", { name: "更多", exact: true }).click();
+  await page
+    .getByRole("button", { name: "章节菜单", exact: true })
+    .click();
+  for (const label of ["编辑章节", "移动章节", "合并章节", "删除章节"]) {
+    await expect(
+      page.getByRole("button", { name: label, exact: true }),
+    ).toBeVisible();
+  }
+  await page.getByRole("button", { name: "章节菜单", exact: true }).click();
+  await resetPageScroll(page);
+  await page.screenshot({
+    path: testInfo.outputPath("p2-chapters-structure-desktop.png"),
+    fullPage: true,
+    animations: "disabled",
+  });
+  expect(nonGet).toEqual([]);
+});
+
+test("knowledge page chapter create and edit preserve selected target and protection", async ({
+  page,
+}) => {
+  const nodes = [
+    makeTopicNode(kb.id, "topic-one", "章节A"),
+    makeTopicNode(kb.id, "topic-two", "章节B"),
+  ];
+  const createPayloads: Array<Record<string, unknown>> = [];
+  const patchPayloads: Array<Record<string, unknown>> = [];
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [makeMockContent(kb.id, 0, "章节资料")] },
+    knowledgePointsByKb: { [kb.id]: 1 },
+    nodesByKb: { [kb.id]: nodes },
+    jobsByKb: { [kb.id]: [] },
+    intercept: async ({ path, method, payload, respond }) => {
+      if (path === `/organization/kb/${kb.id}/topics` && method === "POST") {
+        createPayloads.push(structuredClone(payload as Record<string, unknown>));
+        const body = payload as { name: string; description: string };
+        const created = makeTopicNode(kb.id, "topic-new", body.name);
+        created.description = body.description;
+        nodes.push(created);
+        await respond(created);
+        return "handled";
+      }
+      if (path === "/organization/topics/topic-one" && method === "PATCH") {
+        patchPayloads.push(structuredClone(payload as Record<string, unknown>));
+        const body = payload as {
+          name?: string;
+          description?: string;
+          protected?: boolean;
+        };
+        const node = nodes.find((item) => item.id === "topic-one");
+        if (node) {
+          if (body.name !== undefined) node.name = body.name;
+          if (body.description !== undefined) node.description = body.description;
+          if (body.protected !== undefined) node.protected = body.protected;
+        }
+        await respond(node);
+        return "handled";
+      }
+      if (path.startsWith("/organization/topics/") && method === "GET") {
+        await respond(makeTopicDetailFixture("章节"));
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  await openKnowledgePanel(page);
+  await page
+    .getByRole("button", { name: "新建章节", exact: true })
+    .first()
+    .click();
+  let modal = page.locator(".ant-modal:visible").filter({ hasText: "新建章节" });
+  await expect(modal).toBeVisible();
+  await modal.getByLabel("章节名称").fill("新章节C");
+  await modal.getByLabel("章节说明").fill("新章节说明");
+  await modal.locator(".ant-modal-footer .ant-btn-primary").click();
+  await expect.poll(() => createPayloads.length).toBe(1);
+  expect(createPayloads[0]).toMatchObject({
+    name: "新章节C",
+    description: "新章节说明",
+    parent_id: null,
+    expected_version: 0,
+  });
+  await expect(
+    page.locator(".topic-outline").getByText("新章节C", { exact: true }),
+  ).toBeVisible();
+
+  await page
+    .locator(".topic-outline .topic-tree-title")
+    .filter({ hasText: "章节A" })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "章节A", exact: true }),
+  ).toBeVisible();
+  await page
+    .getByRole("button", { name: "章节菜单", exact: true })
+    .click();
+  await page.getByRole("button", { name: "编辑章节", exact: true }).click();
+  modal = page.locator(".ant-modal:visible").filter({ hasText: "编辑章节" });
+  await expect(modal).toBeVisible();
+  await expect(modal.getByLabel("章节名称")).toHaveValue("章节A");
+  await modal.getByLabel("章节名称").fill("章节A改");
+  await modal.getByLabel("章节说明").fill("修改后的说明");
+  await modal.getByLabel("保护此章节，AI 不自动改名或移动").uncheck();
+  await modal.locator(".ant-modal-footer .ant-btn-primary").click();
+  await expect.poll(() => patchPayloads.length).toBe(1);
+  expect(patchPayloads[0]).toEqual({
+    name: "章节A改",
+    description: "修改后的说明",
+    protected: false,
+    expected_version: 0,
+  });
+  await expect(
+    page.locator(".topic-outline").getByText("章节A改", { exact: true }),
+  ).toBeVisible();
+});
+
+test("knowledge page move chapter targets selected node and updates parent only", async ({
+  page,
+}) => {
+  const nodes = [
+    makeTopicNode(kb.id, "topic-one", "章节A"),
+    makeTopicNode(kb.id, "topic-two", "章节B"),
+    makeTopicNode(kb.id, "topic-child", "章节A子章", "topic-one"),
+  ];
+  const patchPayloads: Array<Record<string, unknown>> = [];
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [makeMockContent(kb.id, 0, "章节资料")] },
+    knowledgePointsByKb: { [kb.id]: 1 },
+    nodesByKb: { [kb.id]: nodes },
+    jobsByKb: { [kb.id]: [] },
+    intercept: async ({ path, method, payload, respond }) => {
+      if (path === "/organization/topics/topic-one" && method === "PATCH") {
+        patchPayloads.push(structuredClone(payload as Record<string, unknown>));
+        const node = nodes.find((item) => item.id === "topic-one");
+        if (node && (payload as { parent_id?: string }).parent_id) {
+          node.parent_id = (payload as { parent_id: string }).parent_id;
+        }
+        await respond(node);
+        return "handled";
+      }
+      if (path.startsWith("/organization/topics/") && method === "GET") {
+        await respond(makeTopicDetailFixture("章节"));
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  await openKnowledgePanel(page);
+  await page
+    .locator(".topic-outline .topic-tree-title")
+    .filter({ hasText: "章节A" })
+    .first()
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "章节A", exact: true }),
+  ).toBeVisible();
+  await page
+    .getByRole("button", { name: "章节菜单", exact: true })
+    .click();
+  await page.getByRole("button", { name: "移动章节", exact: true }).click();
+  const modal = page.locator(".ant-modal:visible").filter({ hasText: "移动章节" });
+  await expect(modal).toBeVisible();
+  await expect(modal).toContainText("将「章节A」移动");
+  await modal.getByRole("combobox", { name: "父章节" }).click();
+  const moveOptions = page.locator(
+    ".ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-tree-title",
+  );
+  await expect(
+    moveOptions.filter({ hasText: "章节A子章" }),
+  ).toHaveCount(0);
+  await expect(moveOptions.filter({ hasText: "章节A" })).toHaveCount(0);
+  await moveOptions.filter({ hasText: "章节B" }).click();
+  await modal.locator(".ant-modal-footer .ant-btn-primary").click();
+  await expect.poll(() => patchPayloads.length).toBe(1);
+  expect(patchPayloads[0]).toEqual({
+    parent_id: "topic-two",
+    expected_version: 0,
+  });
+});
+
+test("knowledge page merge chapter targets selected source and selects destination", async ({
+  page,
+}) => {
+  const nodes = [
+    makeTopicNode(kb.id, "topic-one", "章节A"),
+    makeTopicNode(kb.id, "topic-two", "章节B"),
+  ];
+  const mergePayloads: Array<Record<string, unknown>> = [];
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [makeMockContent(kb.id, 0, "章节资料")] },
+    knowledgePointsByKb: { [kb.id]: 1 },
+    nodesByKb: { [kb.id]: nodes },
+    jobsByKb: { [kb.id]: [] },
+    intercept: async ({ path, method, payload, respond }) => {
+      if (
+        path === "/organization/topics/topic-one/merge" &&
+        method === "POST"
+      ) {
+        mergePayloads.push(structuredClone(payload as Record<string, unknown>));
+        const index = nodes.findIndex((item) => item.id === "topic-one");
+        if (index >= 0) nodes.splice(index, 1);
+        await respond(null);
+        return "handled";
+      }
+      if (path.startsWith("/organization/topics/") && method === "GET") {
+        await respond(makeTopicDetailFixture("章节B"));
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  await openKnowledgePanel(page);
+  await page
+    .locator(".topic-outline .topic-tree-title")
+    .filter({ hasText: "章节A" })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "章节A", exact: true }),
+  ).toBeVisible();
+  await page
+    .getByRole("button", { name: "章节菜单", exact: true })
+    .click();
+  await page.getByRole("button", { name: "合并章节", exact: true }).click();
+  const modal = page
+    .locator(".ant-modal:visible")
+    .filter({ hasText: "合并到其他章节" });
+  await expect(modal).toContainText("将「章节A」合并");
+  await modal.getByRole("combobox", { name: "合并目标章节" }).click();
+  await page
+    .locator(".ant-select-dropdown:not(.ant-select-dropdown-hidden)")
+    .locator(".ant-select-item-option")
+    .filter({ hasText: "章节B" })
+    .click();
+  await modal.locator(".ant-modal-footer .ant-btn-primary").click();
+  await expect.poll(() => mergePayloads.length).toBe(1);
+  expect(mergePayloads[0]).toEqual({
+    target_id: "topic-two",
+    expected_version: 0,
+  });
+  await expect(
+    page.getByRole("heading", { name: "章节B", exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.locator(".topic-outline").getByText("章节A", { exact: true }),
+  ).toHaveCount(0);
+});
+
+test("knowledge page delete chapter supports cancel and danger confirmation", async ({
+  page,
+}) => {
+  const nodes = [
+    makeTopicNode(kb.id, "topic-one", "章节A"),
+    makeTopicNode(kb.id, "topic-two", "章节B"),
+  ];
+  const deleteUrls: string[] = [];
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [makeMockContent(kb.id, 0, "章节资料")] },
+    knowledgePointsByKb: { [kb.id]: 1 },
+    nodesByKb: { [kb.id]: nodes },
+    jobsByKb: { [kb.id]: [] },
+    intercept: async ({ path, method, route, respond }) => {
+      if (
+        path === "/organization/topics/topic-one/impact" &&
+        method === "GET"
+      ) {
+        await respond({
+          children: ["topic-child"],
+          point_ids: ["p1", "p2"],
+          content_ids: ["c1"],
+        });
+        return "handled";
+      }
+      if (path === "/organization/topics/topic-one" && method === "DELETE") {
+        deleteUrls.push(route.request().url());
+        const index = nodes.findIndex((item) => item.id === "topic-one");
+        if (index >= 0) nodes.splice(index, 1);
+        await respond(null);
+        return "handled";
+      }
+      if (path.startsWith("/organization/topics/") && method === "GET") {
+        await respond(makeTopicDetailFixture("章节A"));
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  await openKnowledgePanel(page);
+  await page
+    .locator(".topic-outline .topic-tree-title")
+    .filter({ hasText: "章节A" })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "章节A", exact: true }),
+  ).toBeVisible();
+  await page
+    .getByRole("button", { name: "章节菜单", exact: true })
+    .click();
+  await page.getByRole("button", { name: "删除章节", exact: true }).click();
+  let confirm = page.locator(".ant-modal-confirm");
+  await expect(confirm).toBeVisible();
+  await expect(confirm).toContainText("将删除「章节A」");
+  await expect(confirm).toContainText("1 个子章节");
+  await expect(confirm).toContainText("2 个知识点关联");
+  await expect(confirm).toContainText("1 份资料");
+  await confirm
+    .getByRole("button", { name: "保留章节", exact: true })
+    .click();
+  await expect(confirm).toBeHidden();
+  expect(deleteUrls).toEqual([]);
+  await expect(
+    page.locator(".topic-outline").getByText("章节A", { exact: true }),
+  ).toBeVisible();
+
+  await page
+    .getByRole("button", { name: "章节菜单", exact: true })
+    .click();
+  await page.getByRole("button", { name: "删除章节", exact: true }).click();
+  confirm = page.locator(".ant-modal-confirm");
+  await expect(confirm).toContainText("将删除「章节A」");
+  await confirm
+    .getByRole("button", { name: "删除章节", exact: true })
+    .click();
+  await expect.poll(() => deleteUrls.length).toBe(1);
+  expect(deleteUrls[0]).toContain(
+    "/api/v1/organization/topics/topic-one?expected_version=0",
+  );
+  await expect(
+    page.locator(".topic-outline").getByText("章节A", { exact: true }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByText("选择左侧章节查看概述、知识点和来源资料"),
+  ).toBeVisible();
+});
+
+test("knowledge page detail failure recovers through retry and stale proposal preview is locked", async ({
+  page,
+}) => {
+  const nodes = [makeTopicNode(kb.id, "topic-one", "章节A")];
+  let failDetail = true;
+  let treeVersion = 0;
+  let job = makeOrganizationJob({
+    id: "job-stale",
+    input_version: 0,
+    status: "succeeded",
+    scope: {
+      applied: false,
+      rejected: false,
+      proposal: {
+        nodes: [{ key: "n1", name: "旧建议章节", parent_key: null }],
+        placements: [],
+      },
+    },
+  });
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [makeMockContent(kb.id, 0, "章节资料")] },
+    knowledgePointsByKb: { [kb.id]: 1 },
+    nodesByKb: { [kb.id]: nodes },
+    jobsByKb: { [kb.id]: [job] },
+    intercept: async ({ path, method, route, respond }) => {
+      if (path === `/organization/kb/${kb.id}/tree` && method === "GET") {
+        await respondWithTreeVersion(respond, treeVersion, nodes);
+        return "handled";
+      }
+      if (path === "/organization/topics/topic-one" && method === "GET") {
+        if (failDetail) {
+          await route.fulfill({
+            status: 500,
+            json: { code: "ERROR", message: "章节详情不可用" },
+          });
+          return "handled";
+        }
+        await respond(
+          makeTopicDetailFixture("章节A", { pointTitle: "恢复后的知识点" }),
+        );
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  await openKnowledgePanel(page);
+  treeVersion = 1;
+  job = { ...job, input_version: 0 };
+  await page
+    .locator(".topic-outline .topic-tree-title")
+    .filter({ hasText: "章节A" })
+    .click();
+  const detailAlert = page.locator(".ant-alert").filter({
+    hasText: "章节内容读取失败",
+  });
+  await expect(detailAlert).toBeVisible();
+  await expect(detailAlert).toContainText("章节详情不可用");
+  failDetail = false;
+  await detailAlert
+    .getByRole("button", { name: "重试读取章节内容", exact: true })
+    .click();
+  await expect(
+    page.getByText("恢复后的知识点", { exact: true }),
+  ).toBeVisible();
+
+  await page.getByRole("button", { name: "更多", exact: true }).click();
+  await page.getByRole("button", { name: "刷新结构", exact: true }).click();
+  const jobPanel = page.locator(".topic-job-panel");
+  await expect(jobPanel).toContainText("来源或结构已变化，请重新整理");
+  const preview = jobPanel.getByRole("button", {
+    name: "预览归类与结构建议",
+    exact: true,
+  });
+  await expect(preview).toBeDisabled();
+});
+
+test("knowledge page shows summary history on demand and chapter menu is keyboard operable", async ({
+  page,
+}) => {
+  const nodes = [makeTopicNode(kb.id, "topic-one", "章节A")];
+  let historyCalls = 0;
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [makeMockContent(kb.id, 0, "章节资料")] },
+    knowledgePointsByKb: { [kb.id]: 1 },
+    nodesByKb: { [kb.id]: nodes },
+    jobsByKb: { [kb.id]: [] },
+    intercept: async ({ path, method, respond }) => {
+      if (path === "/organization/topics/topic-one" && method === "GET") {
+        await respond(makeTopicDetailFixture("章节A"));
+        return "handled";
+      }
+      if (
+        path === "/organization/topics/topic-one/summaries" &&
+        method === "GET"
+      ) {
+        historyCalls += 1;
+        await respond({
+          versions: [
+            {
+              body: "历史综述正文",
+              version: 1,
+              input_version: 0,
+              dirty: false,
+              unavailable: false,
+              sources: [],
+              created_at: stamp,
+            },
+          ],
+          total: 1,
+          page: 1,
+        });
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  await openKnowledgePanel(page);
+  await page
+    .locator(".topic-outline .topic-tree-title")
+    .filter({ hasText: "章节A" })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "章节A", exact: true }),
+  ).toBeVisible();
+  expect(historyCalls).toBe(0);
+  const menuButton = page.getByRole("button", {
+    name: "章节菜单",
+    exact: true,
+  });
+  await menuButton.focus();
+  await page.keyboard.press("Enter");
+  const editItem = page.getByRole("button", {
+    name: "编辑章节",
+    exact: true,
+  });
+  await expect(editItem).toBeVisible();
+  await editItem.focus();
+  await page.keyboard.press("Enter");
+  const editModal = page
+    .locator(".ant-modal:visible")
+    .filter({ hasText: "编辑章节" });
+  await expect(editModal).toBeVisible();
+  await page.waitForTimeout(250);
+  await page.keyboard.press("Escape");
+  await expect(editModal).toBeHidden();
+  await page
+    .getByRole("button", { name: "查看综述历史", exact: true })
+    .click();
+  await expect.poll(() => historyCalls).toBe(1);
+  const historyModal = page
+    .locator(".ant-modal:visible")
+    .filter({ hasText: "章节综述历史" });
+  await expect(historyModal).toBeVisible();
+  await historyModal.locator(".ant-collapse-header").click();
+  await expect(historyModal).toContainText("历史综述正文");
+});
+
+test("mobile chapter directory enters detail and returns to original scroll and focus without overflow", async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 700 });
+  const longName = "一个用于手机窄屏导航测试的非常非常长的章节名称";
+  const nodes = Array.from({ length: 24 }, (_, index) =>
+    makeTopicNode(
+      kb.id,
+      `topic-${String(index).padStart(2, "0")}`,
+      `第${index + 1}章 ${longName}`,
+    ),
+  );
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [makeMockContent(kb.id, 0, "章节资料")] },
+    knowledgePointsByKb: { [kb.id]: 1 },
+    nodesByKb: { [kb.id]: nodes },
+    jobsByKb: { [kb.id]: [] },
+    intercept: async ({ path, method, respond }) => {
+      if (path.startsWith("/organization/topics/") && method === "GET") {
+        await respond(
+          makeTopicDetailFixture("手机章节", {
+            pointTitle: "手机端知识点",
+          }),
+        );
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  await openKnowledgePanel(page, true);
+  await expect(page.locator(".topic-outline")).toBeVisible();
+  const scroll = page.locator(".topic-tree-scroll");
+  await expect
+    .poll(async () =>
+      scroll.evaluate(
+        (element) => element.scrollHeight > element.clientHeight + 2,
+      ),
+    )
+    .toBe(true);
+  const targetId = "topic-18";
+  const targetTitle = page.locator(`[data-topic-id="${targetId}"]`);
+  await targetTitle.scrollIntoViewIfNeeded();
+  const savedScroll = await scroll.evaluate((element) => element.scrollTop);
+  await targetTitle.click();
+  await expect(page.locator(".topic-layout")).toHaveClass(/is-mobile-detail/);
+  await expect(page.locator(".topic-outline")).toBeHidden();
+  await expect(page.locator(".topic-detail")).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "返回目录", exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: /第19章/, exact: false }),
+  ).toBeVisible();
+  await expect(page.locator(".chapter-points-section")).toContainText(
+    "手机端知识点",
+  );
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth + 1,
+    ),
+  ).toBe(true);
+  await expect
+    .poll(async () =>
+      page
+        .locator(".topic-detail")
+        .evaluate((element) => element.scrollWidth <= element.clientWidth + 1),
+    )
+    .toBe(true);
+  await resetPageScroll(page);
+  await page.screenshot({
+    path: testInfo.outputPath("p2-chapters-mobile-detail.png"),
+    fullPage: true,
+    animations: "disabled",
+  });
+  await page
+    .getByRole("button", { name: "返回目录", exact: true })
+    .click();
+  await expect(page.locator(".topic-outline")).toBeVisible();
+  await expect(page.locator(".topic-detail")).toBeHidden();
+  await expect
+    .poll(async () =>
+      scroll.evaluate(
+        (element, expected) => Math.abs(element.scrollTop - expected) <= 2,
+        savedScroll,
+      ),
+    )
+    .toBe(true);
+  await expect
+    .poll(async () =>
+      page.evaluate(
+        (id) => document.activeElement?.getAttribute("data-topic-id") === id,
+        targetId,
+      ),
+    )
+    .toBe(true);
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".topic-layout")).toHaveClass(/is-mobile-detail/);
+  await expect(
+    page.getByRole("heading", { name: /第19章/, exact: false }),
+  ).toBeVisible();
+  await page
+    .getByRole("button", { name: "返回目录", exact: true })
+    .click();
+  await expect(page.locator(".topic-outline")).toBeVisible();
+  await expect
+    .poll(async () =>
+      page.evaluate(
+        (id) => document.activeElement?.getAttribute("data-topic-id") === id,
+        targetId,
+      ),
+    )
+    .toBe(true);
+  await resetPageScroll(page);
+  await page.screenshot({
+    path: testInfo.outputPath("p2-chapters-mobile-directory.png"),
+    fullPage: true,
+    animations: "disabled",
+  });
+});
+
+test("knowledge page generates summary for selected chapter with task progress", async ({
+  page,
+}) => {
+  const nodes = [
+    makeTopicNode(kb.id, "topic-one", "章节A"),
+    makeTopicNode(kb.id, "topic-two", "章节B"),
+  ];
+  const jobPosts: Array<Record<string, unknown>> = [];
+  const serverJob = makeOrganizationJob({
+    id: "job-sum",
+    kind: "summary",
+    input_version: 0,
+    status: "running",
+    progress: 25,
+    scope: { topic_id: "topic-one" },
+  });
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [makeMockContent(kb.id, 0, "章节资料")] },
+    knowledgePointsByKb: { [kb.id]: 1 },
+    nodesByKb: { [kb.id]: nodes },
+    jobsByKb: { [kb.id]: [] },
+    intercept: async ({ path, method, payload, respond }) => {
+      if (path === `/organization/kb/${kb.id}/jobs` && method === "POST") {
+        jobPosts.push(structuredClone(payload as Record<string, unknown>));
+        await respond(serverJob);
+        return "handled";
+      }
+      if (path === "/organization/jobs/job-sum" && method === "GET") {
+        await respond(serverJob);
+        return "handled";
+      }
+      if (path.startsWith("/organization/topics/") && method === "GET") {
+        await respond(makeTopicDetailFixture("章节A"));
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  await openKnowledgePanel(page);
+  await page
+    .locator(".topic-outline .topic-tree-title")
+    .filter({ hasText: "章节A" })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "章节A", exact: true }),
+  ).toBeVisible();
+  await page
+    .getByRole("button", { name: "生成 / 更新综述", exact: true })
+    .click();
+  await expect.poll(() => jobPosts.length).toBe(1);
+  expect(jobPosts[0]).toMatchObject({
+    kind: "summary",
+    expected_version: 0,
+    topic_id: "topic-one",
+  });
+  expect(typeof jobPosts[0].request_key).toBe("string");
+  const jobPanel = page.locator(".topic-job-panel");
+  await expect(jobPanel).toContainText("整理状态：running");
+  await expect(jobPanel).toContainText("25%");
+  await expect(
+    jobPanel.getByRole("button", { name: "停止整理", exact: true }),
+  ).toBeVisible();
+});
+
+test("knowledge page pending proposal preview from task panel opens exact target job", async ({
+  page,
+}) => {
+  const treeNodes = [makeTopicNode(kb.id, "topic-a", "已有章节")];
+  const proposalJob = makeOrganizationJob({
+    id: "job-panel",
+    input_version: 4,
+    status: "succeeded",
+    scope: {
+      applied: false,
+      rejected: false,
+      proposal: {
+        nodes: [{ key: "n1", name: "面板目标章节", parent_key: null }],
+        placements: [],
+      },
+    },
+  });
+  let jobReads = 0;
+  const writes: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() !== "GET") {
+      writes.push(`${request.method()} ${request.url()}`);
+    }
+  });
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [makeMockContent(kb.id, 0, "章节资料")] },
+    knowledgePointsByKb: { [kb.id]: 1 },
+    nodesByKb: { [kb.id]: treeNodes },
+    jobsByKb: { [kb.id]: [proposalJob] },
+    intercept: async ({ path, method, respond }) => {
+      if (path === `/organization/kb/${kb.id}/tree` && method === "GET") {
+        await respondWithTreeVersion(respond, 4, treeNodes);
+        return "handled";
+      }
+      if (path === "/organization/jobs/job-panel" && method === "GET") {
+        jobReads += 1;
+        await respond(proposalJob);
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  await openKnowledgePanel(page);
+  const jobPanel = page.locator(".topic-job-panel");
+  await expect(jobPanel).toContainText("整理建议待确认");
+  await jobPanel
+    .getByRole("button", { name: "预览归类与结构建议", exact: true })
+    .click();
+  await expect.poll(() => jobReads).toBeGreaterThanOrEqual(1);
+  const modal = page.locator(".ant-modal:visible").filter({ hasText: "检查整理建议" });
+  await expect(modal).toBeVisible();
+  await expect(modal).toContainText("面板目标章节");
+  expect(writes).toEqual([]);
+});
+
+test("knowledge page discards late chapter detail after switching library", async ({
+  page,
+}) => {
+  let releaseDetail!: () => void;
+  let detailRequested = false;
+  const detailGate = new Promise<void>((resolve) => {
+    releaseDetail = resolve;
+  });
+  const writes: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() !== "GET") {
+      writes.push(`${request.method()} ${request.url()}`);
+    }
+  });
+  await mockP0Workspace(page, {
+    kbs: [kb, kbTwo],
+    contentsByKb: {
+      [kb.id]: [makeMockContent(kb.id, 0, "A资料")],
+      [kbTwo.id]: [makeMockContent(kbTwo.id, 0, "B资料")],
+    },
+    knowledgePointsByKb: { [kb.id]: 1, [kbTwo.id]: 1 },
+    nodesByKb: {
+      [kb.id]: [makeTopicNode(kb.id, "topic-a", "A章节")],
+      [kbTwo.id]: [makeTopicNode(kbTwo.id, "topic-b", "B章节")],
+    },
+    jobsByKb: { [kb.id]: [], [kbTwo.id]: [] },
+    intercept: async ({ path, method, respond }) => {
+      if (path === "/organization/topics/topic-a" && method === "GET") {
+        detailRequested = true;
+        await detailGate;
+        await respond(
+          makeTopicDetailFixture("A章节", {
+            pointTitle: "A延迟知识点",
+          }),
+        );
+        return "handled";
+      }
+      if (path === "/organization/topics/topic-b" && method === "GET") {
+        await respond(
+          makeTopicDetailFixture("B章节", {
+            pointTitle: "B章节知识点",
+          }),
+        );
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  await openKnowledgePanel(page);
+  await page
+    .locator(".topic-outline .topic-tree-title")
+    .filter({ hasText: "A章节" })
+    .click();
+  await expect.poll(() => detailRequested).toBe(true);
+  await switchLibrary(page, kbTwo.name);
+  await expect(page.locator(".workspace-topbar")).toContainText(kbTwo.name);
+  await expect(
+    page.locator(".topic-outline").getByText("B章节", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.locator(".topic-outline").getByText("A章节", { exact: true }),
+  ).toHaveCount(0);
+  releaseDetail();
+  await page.waitForTimeout(250);
+  await expect(
+    page.locator(".topic-outline").getByText("B章节", { exact: true }),
+  ).toBeVisible();
+  await expect(page.getByText("A延迟知识点")).toHaveCount(0);
+  await expect(
+    page.locator(".topic-outline").getByText("A章节", { exact: true }),
+  ).toHaveCount(0);
+  expect(writes).toEqual([]);
+});
+
+test("knowledge page discards delayed delete impact after switching chapter", async ({
+  page,
+}) => {
+  let releaseImpact!: () => void;
+  let impactStarted = false;
+  const impactGate = new Promise<void>((resolve) => {
+    releaseImpact = resolve;
+  });
+  const deleteUrls: string[] = [];
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [makeMockContent(kb.id, 0, "章节资料")] },
+    knowledgePointsByKb: { [kb.id]: 1 },
+    nodesByKb: {
+      [kb.id]: [
+        makeTopicNode(kb.id, "topic-a", "章节A"),
+        makeTopicNode(kb.id, "topic-b", "章节B"),
+      ],
+    },
+    jobsByKb: { [kb.id]: [] },
+    intercept: async ({ path, method, route, respond }) => {
+      if (path === "/organization/topics/topic-a/impact" && method === "GET") {
+        impactStarted = true;
+        await impactGate;
+        await respond({
+          children: [],
+          point_ids: [],
+          content_ids: [],
+        });
+        return "handled";
+      }
+      if (path === "/organization/topics/topic-a" && method === "DELETE") {
+        deleteUrls.push(route.request().url());
+        await respond(null);
+        return "handled";
+      }
+      if (path.startsWith("/organization/topics/") && method === "GET") {
+        await respond(makeTopicDetailFixture("章节"));
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  await openKnowledgePanel(page);
+  await page
+    .locator(".topic-outline .topic-tree-title")
+    .filter({ hasText: "章节A" })
+    .click();
+  await page
+    .getByRole("button", { name: "章节菜单", exact: true })
+    .click();
+  await page.getByRole("button", { name: "删除章节", exact: true }).click();
+  await expect.poll(() => impactStarted).toBe(true);
+  await page
+    .locator(".topic-outline .topic-tree-title")
+    .filter({ hasText: "章节B" })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "章节B", exact: true }),
+  ).toBeVisible();
+  releaseImpact();
+  await page.waitForTimeout(300);
+  await expect(page.locator(".ant-modal-confirm:visible")).toHaveCount(0);
+  expect(deleteUrls).toEqual([]);
+});
+
+test("knowledge page discards delayed delete impact across A to B to A library switch", async ({
+  page,
+}) => {
+  let releaseImpact!: () => void;
+  let impactStarted = false;
+  const impactGate = new Promise<void>((resolve) => {
+    releaseImpact = resolve;
+  });
+  const writes: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() !== "GET") {
+      writes.push(`${request.method()} ${new URL(request.url()).pathname}`);
+    }
+  });
+  await mockP0Workspace(page, {
+    kbs: [kb, kbTwo],
+    contentsByKb: {
+      [kb.id]: [makeMockContent(kb.id, 0, "A资料")],
+      [kbTwo.id]: [makeMockContent(kbTwo.id, 0, "B资料")],
+    },
+    knowledgePointsByKb: { [kb.id]: 1, [kbTwo.id]: 1 },
+    nodesByKb: {
+      [kb.id]: [makeTopicNode(kb.id, "topic-a", "A章节")],
+      [kbTwo.id]: [makeTopicNode(kbTwo.id, "topic-b", "B章节")],
+    },
+    jobsByKb: { [kb.id]: [], [kbTwo.id]: [] },
+    intercept: async ({ path, method, respond }) => {
+      if (path === "/organization/topics/topic-a/impact" && method === "GET") {
+        impactStarted = true;
+        await impactGate;
+        await respond({ children: [], point_ids: [], content_ids: [] });
+        return "handled";
+      }
+      if (path.startsWith("/organization/topics/") && method === "GET") {
+        await respond(makeTopicDetailFixture("章节"));
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  await openKnowledgePanel(page);
+  await page
+    .locator(".topic-outline .topic-tree-title")
+    .filter({ hasText: "A章节" })
+    .click();
+  await page
+    .getByRole("button", { name: "章节菜单", exact: true })
+    .click();
+  await page.getByRole("button", { name: "删除章节", exact: true }).click();
+  await expect.poll(() => impactStarted).toBe(true);
+  await switchLibrary(page, kbTwo.name);
+  await expect(page.locator(".workspace-topbar")).toContainText(kbTwo.name);
+  await expect(
+    page.locator(".topic-outline").getByText("B章节", { exact: true }),
+  ).toBeVisible();
+  await switchLibrary(page, kb.name);
+  await expect(page.locator(".workspace-topbar")).toContainText(kb.name);
+  await page
+    .locator(".topic-outline .topic-tree-title")
+    .filter({ hasText: "A章节" })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "A章节", exact: true }),
+  ).toBeVisible();
+  releaseImpact();
+  await page.waitForTimeout(300);
+  await expect(page.locator(".ant-modal-confirm:visible")).toHaveCount(0);
+  expect(writes).toEqual([]);
+});
+
+test("knowledge page newer delete request supersedes pending impact and old confirm", async ({
+  page,
+}) => {
+  let releaseFirstImpact!: () => void;
+  let impactCalls = 0;
+  const firstImpactGate = new Promise<void>((resolve) => {
+    releaseFirstImpact = resolve;
+  });
+  const deleteUrls: string[] = [];
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [makeMockContent(kb.id, 0, "章节资料")] },
+    knowledgePointsByKb: { [kb.id]: 1 },
+    nodesByKb: { [kb.id]: [makeTopicNode(kb.id, "topic-a", "章节A")] },
+    jobsByKb: { [kb.id]: [] },
+    intercept: async ({ path, method, route, respond }) => {
+      if (path === "/organization/topics/topic-a/impact" && method === "GET") {
+        impactCalls += 1;
+        if (impactCalls === 1) await firstImpactGate;
+        await respond({ children: [], point_ids: [], content_ids: [] });
+        return "handled";
+      }
+      if (path === "/organization/topics/topic-a" && method === "DELETE") {
+        deleteUrls.push(route.request().url());
+        await respond(null);
+        return "handled";
+      }
+      if (path.startsWith("/organization/topics/") && method === "GET") {
+        await respond(makeTopicDetailFixture("章节A"));
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  await openKnowledgePanel(page);
+  await page
+    .locator(".topic-outline .topic-tree-title")
+    .filter({ hasText: "章节A" })
+    .click();
+  await page
+    .getByRole("button", { name: "章节菜单", exact: true })
+    .click();
+  await page.getByRole("button", { name: "删除章节", exact: true }).click();
+  await expect.poll(() => impactCalls).toBe(1);
+  await page
+    .getByRole("button", { name: "章节菜单", exact: true })
+    .click();
+  await page.getByRole("button", { name: "删除章节", exact: true }).click();
+  await expect.poll(() => impactCalls).toBe(2);
+  const confirm = page.locator(".ant-modal-confirm:visible");
+  await expect(confirm).toHaveCount(1);
+  releaseFirstImpact();
+  await page.waitForTimeout(250);
+  await expect(page.locator(".ant-modal-confirm:visible")).toHaveCount(1);
+  await confirm
+    .getByRole("button", { name: "删除章节", exact: true })
+    .click();
+  await expect.poll(() => deleteUrls.length).toBe(1);
+  expect(deleteUrls[0]).toContain("expected_version=0");
+});
+
+test("knowledge page delete 409 shows visible error refreshes and manual retry uses version 9", async ({
+  page,
+}) => {
+  const nodes = [
+    makeTopicNode(kb.id, "topic-a", "章节A"),
+    makeTopicNode(kb.id, "topic-b", "章节B"),
+  ];
+  let treeVersion = 8;
+  let impactCalls = 0;
+  const deleteUrls: string[] = [];
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  const treeVersionsSeen: number[] = [];
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [makeMockContent(kb.id, 0, "章节资料")] },
+    knowledgePointsByKb: { [kb.id]: 1 },
+    nodesByKb: { [kb.id]: nodes },
+    jobsByKb: { [kb.id]: [] },
+    intercept: async ({ path, method, url, route, respond }) => {
+      if (path === `/organization/kb/${kb.id}/tree` && method === "GET") {
+        treeVersionsSeen.push(treeVersion);
+        await respondWithTreeVersion(respond, treeVersion, nodes);
+        return "handled";
+      }
+      if (path === "/organization/topics/topic-a/impact" && method === "GET") {
+        impactCalls += 1;
+        await respond({ children: [], point_ids: [], content_ids: [] });
+        return "handled";
+      }
+      if (path === "/organization/topics/topic-a" && method === "DELETE") {
+        deleteUrls.push(route.request().url());
+        const expected = Number(url.searchParams.get("expected_version"));
+        if (expected === 8) {
+          treeVersion = 9;
+          await route.fulfill({
+            status: 409,
+            json: {
+              code: "VERSION_CONFLICT",
+              message: "知识结构已更新，请刷新后重试",
+            },
+          });
+          return "handled";
+        }
+        if (expected === 9) {
+          const index = nodes.findIndex((item) => item.id === "topic-a");
+          if (index >= 0) nodes.splice(index, 1);
+          await respond(null);
+          return "handled";
+        }
+        await route.fulfill({
+          status: 409,
+          json: { code: "VERSION_CONFLICT", message: "版本不符" },
+        });
+        return "handled";
+      }
+      if (path.startsWith("/organization/topics/") && method === "GET") {
+        await respond(makeTopicDetailFixture("章节"));
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  await openKnowledgePanel(page);
+  await page
+    .locator(".topic-outline .topic-tree-title")
+    .filter({ hasText: "章节A" })
+    .click();
+  await page
+    .getByRole("button", { name: "章节菜单", exact: true })
+    .click();
+  await page.getByRole("button", { name: "删除章节", exact: true }).click();
+  let confirm = page.locator(".ant-modal-confirm:visible");
+  await expect(confirm).toBeVisible();
+  await confirm
+    .getByRole("button", { name: "删除章节", exact: true })
+    .click();
+  await expect.poll(() => deleteUrls.length).toBe(1);
+  expect(deleteUrls[0]).toContain("expected_version=8");
+  await expect(confirm).toBeHidden();
+  const errorAlert = page.locator(".delete-error-alert");
+  await expect(errorAlert).toBeVisible();
+  await expect(errorAlert).toContainText("知识结构已更新");
+  await expect(page.locator(".ant-message")).toContainText(
+    "知识结构已更新，请刷新后重试",
+  );
+  expect(pageErrors).toEqual([]);
+  await expect
+    .poll(async () => treeVersionsSeen.includes(9))
+    .toBe(true);
+  await page.getByRole("button", { name: "更多", exact: true }).click();
+  await expect(page.getByText("结构版本 9")).toBeVisible();
+  await page.getByRole("button", { name: "更多", exact: true }).click();
+  await errorAlert
+    .getByRole("button", { name: "重试删除", exact: true })
+    .click();
+  await expect.poll(() => impactCalls).toBeGreaterThan(1);
+  confirm = page.locator(".ant-modal-confirm:visible");
+  await expect(confirm).toBeVisible();
+  await expect(confirm).toContainText("将删除「章节A」");
+  expect(deleteUrls.length).toBe(1);
+  await confirm
+    .getByRole("button", { name: "删除章节", exact: true })
+    .click();
+  await expect.poll(() => deleteUrls.length).toBe(2);
+  expect(deleteUrls[1]).toContain("expected_version=9");
+  await expect(confirm).toBeHidden();
+  await expect(
+    page.locator(".topic-outline").getByText("章节A", { exact: true }),
+  ).toHaveCount(0);
+  expect(pageErrors).toEqual([]);
+});
+
+test("knowledge page re-verifies tree version before delete and never submits stale version", async ({
+  page,
+}) => {
+  const nodes = [makeTopicNode(kb.id, "topic-a", "章节A")];
+  let treeVersion = 8;
+  let impactCalls = 0;
+  const deleteUrls: string[] = [];
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [makeMockContent(kb.id, 0, "章节资料")] },
+    knowledgePointsByKb: { [kb.id]: 1 },
+    nodesByKb: { [kb.id]: nodes },
+    jobsByKb: { [kb.id]: [] },
+    intercept: async ({ path, method, url, route, respond }) => {
+      if (path === `/organization/kb/${kb.id}/tree` && method === "GET") {
+        await respondWithTreeVersion(respond, treeVersion, nodes);
+        return "handled";
+      }
+      if (path === "/organization/topics/topic-a/impact" && method === "GET") {
+        impactCalls += 1;
+        await respond({ children: [], point_ids: [], content_ids: [] });
+        return "handled";
+      }
+      if (path === "/organization/topics/topic-a" && method === "DELETE") {
+        deleteUrls.push(route.request().url());
+        const expected = Number(url.searchParams.get("expected_version"));
+        if (expected === treeVersion) {
+          await respond(null);
+          return "handled";
+        }
+        await route.fulfill({
+          status: 409,
+          json: { code: "VERSION_CONFLICT", message: "版本已变化" },
+        });
+        return "handled";
+      }
+      if (path.startsWith("/organization/topics/") && method === "GET") {
+        await respond(makeTopicDetailFixture("章节A"));
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  await openKnowledgePanel(page);
+  await page
+    .locator(".topic-outline .topic-tree-title")
+    .filter({ hasText: "章节A" })
+    .click();
+  await page
+    .getByRole("button", { name: "章节菜单", exact: true })
+    .click();
+  await page.getByRole("button", { name: "删除章节", exact: true }).click();
+  let confirm = page.locator(".ant-modal-confirm:visible");
+  await expect(confirm).toBeVisible();
+  treeVersion = 9;
+  await confirm
+    .getByRole("button", { name: "删除章节", exact: true })
+    .click();
+  await expect(confirm).toBeHidden();
+  await expect.poll(() => page.locator(".delete-error-alert").isVisible()).toBe(
+    true,
+  );
+  await expect(page.locator(".delete-error-alert")).toContainText(
+    "知识结构已更新",
+  );
+  expect(deleteUrls).toEqual([]);
+  expect(pageErrors).toEqual([]);
+  await page
+    .locator(".delete-error-alert")
+    .getByRole("button", { name: "重试删除", exact: true })
+    .click();
+  await expect.poll(() => impactCalls).toBeGreaterThan(1);
+  confirm = page.locator(".ant-modal-confirm:visible");
+  await expect(confirm).toBeVisible();
+  expect(deleteUrls).toEqual([]);
+  await confirm
+    .getByRole("button", { name: "删除章节", exact: true })
+    .click();
+  await expect.poll(() => deleteUrls.length).toBe(1);
+  expect(deleteUrls[0]).toContain("expected_version=9");
+  expect(pageErrors).toEqual([]);
+});
+
+test("knowledge page delete impact failure is visible and retry rechecks impact", async ({
+  page,
+}) => {
+  const nodes = [makeTopicNode(kb.id, "topic-a", "章节A")];
+  let failImpact = true;
+  let impactCalls = 0;
+  const deleteUrls: string[] = [];
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [makeMockContent(kb.id, 0, "章节资料")] },
+    knowledgePointsByKb: { [kb.id]: 1 },
+    nodesByKb: { [kb.id]: nodes },
+    jobsByKb: { [kb.id]: [] },
+    intercept: async ({ path, method, route, respond }) => {
+      if (path === "/organization/topics/topic-a/impact" && method === "GET") {
+        impactCalls += 1;
+        if (failImpact) {
+          await route.fulfill({
+            status: 500,
+            json: { code: "ERROR", message: "影响读取失败" },
+          });
+          return "handled";
+        }
+        await respond({ children: [], point_ids: [], content_ids: [] });
+        return "handled";
+      }
+      if (path === "/organization/topics/topic-a" && method === "DELETE") {
+        deleteUrls.push(route.request().url());
+        await respond(null);
+        return "handled";
+      }
+      if (path.startsWith("/organization/topics/") && method === "GET") {
+        await respond(makeTopicDetailFixture("章节A"));
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  await openKnowledgePanel(page);
+  await page
+    .locator(".topic-outline .topic-tree-title")
+    .filter({ hasText: "章节A" })
+    .click();
+  await page
+    .getByRole("button", { name: "章节菜单", exact: true })
+    .click();
+  await page.getByRole("button", { name: "删除章节", exact: true }).click();
+  const errorAlert = page.locator(".delete-error-alert");
+  await expect(errorAlert).toBeVisible();
+  await expect(errorAlert).toContainText("影响读取失败");
+  await expect(page.locator(".ant-modal-confirm:visible")).toHaveCount(0);
+  expect(deleteUrls).toEqual([]);
+  expect(pageErrors).toEqual([]);
+  failImpact = false;
+  await errorAlert
+    .getByRole("button", { name: "重试删除", exact: true })
+    .click();
+  await expect.poll(() => impactCalls).toBe(2);
+  const confirm = page.locator(".ant-modal-confirm:visible");
+  await expect(confirm).toBeVisible();
+  await expect(confirm).toContainText("将删除「章节A」");
+  expect(deleteUrls).toEqual([]);
+  await confirm
+    .getByRole("button", { name: "保留章节", exact: true })
+    .click();
+  await expect(confirm).toBeHidden();
+  expect(deleteUrls).toEqual([]);
+  expect(pageErrors).toEqual([]);
+});
+
+test("knowledge page delete failure is visible and manual retry rechecks impact", async ({
+  page,
+}) => {
+  const nodes = [makeTopicNode(kb.id, "topic-a", "章节A")];
+  let impactCalls = 0;
+  let deleteCalls = 0;
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [makeMockContent(kb.id, 0, "章节资料")] },
+    knowledgePointsByKb: { [kb.id]: 1 },
+    nodesByKb: { [kb.id]: nodes },
+    jobsByKb: { [kb.id]: [] },
+    intercept: async ({ path, method, route, respond }) => {
+      if (path === "/organization/topics/topic-a/impact" && method === "GET") {
+        impactCalls += 1;
+        await respond({ children: [], point_ids: [], content_ids: [] });
+        return "handled";
+      }
+      if (path === "/organization/topics/topic-a" && method === "DELETE") {
+        deleteCalls += 1;
+        await route.fulfill({
+          status: 500,
+          json: { code: "ERROR", message: "删除服务异常" },
+        });
+        return "handled";
+      }
+      if (path.startsWith("/organization/topics/") && method === "GET") {
+        await respond(makeTopicDetailFixture("章节A"));
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  await openKnowledgePanel(page);
+  await page
+    .locator(".topic-outline .topic-tree-title")
+    .filter({ hasText: "章节A" })
+    .click();
+  await page
+    .getByRole("button", { name: "章节菜单", exact: true })
+    .click();
+  await page.getByRole("button", { name: "删除章节", exact: true }).click();
+  const confirm = page.locator(".ant-modal-confirm:visible");
+  await expect(confirm).toBeVisible();
+  await confirm
+    .getByRole("button", { name: "删除章节", exact: true })
+    .click();
+  await expect.poll(() => deleteCalls).toBe(1);
+  await expect(confirm).toBeHidden();
+  const errorAlert = page.locator(".delete-error-alert");
+  await expect(errorAlert).toBeVisible();
+  await expect(errorAlert).toContainText("删除服务异常");
+  expect(pageErrors).toEqual([]);
+  await errorAlert
+    .getByRole("button", { name: "重试删除", exact: true })
+    .click();
+  await expect.poll(() => impactCalls).toBeGreaterThan(1);
+  await expect(page.locator(".ant-modal-confirm:visible")).toBeVisible();
+  expect(deleteCalls).toBe(1);
+  await page
+    .locator(".ant-modal-confirm:visible")
+    .getByRole("button", { name: "保留章节", exact: true })
+    .click();
+  expect(deleteCalls).toBe(1);
+  expect(pageErrors).toEqual([]);
+});
+
+test("mobile directory reopens same selected chapter with single tap after returning", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 700 });
+  const longName = "一个用于手机重开测试的非常非常长的章节名称";
+  const nodes = Array.from({ length: 14 }, (_, index) =>
+    makeTopicNode(
+      kb.id,
+      `topic-${String(index).padStart(2, "0")}`,
+      `第${index + 1}章 ${longName}`,
+    ),
+  );
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [makeMockContent(kb.id, 0, "章节资料")] },
+    knowledgePointsByKb: { [kb.id]: 1 },
+    nodesByKb: { [kb.id]: nodes },
+    jobsByKb: { [kb.id]: [] },
+    intercept: async ({ path, method, respond }) => {
+      if (path.startsWith("/organization/topics/") && method === "GET") {
+        await respond(makeTopicDetailFixture("移动章节"));
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  await openKnowledgePanel(page, true);
+  const scroll = page.locator(".topic-tree-scroll");
+  const targetId = "topic-08";
+  const targetTitle = page.locator(`[data-topic-id="${targetId}"]`);
+  await targetTitle.scrollIntoViewIfNeeded();
+  const savedScroll = await scroll.evaluate((element) => element.scrollTop);
+  await targetTitle.click();
+  await expect(page.locator(".topic-layout")).toHaveClass(/is-mobile-detail/);
+  const back = page.getByRole("button", { name: "返回目录", exact: true });
+  await back.click();
+  await expect(page.locator(".topic-outline")).toBeVisible();
+  await expect
+    .poll(async () =>
+      page.evaluate(
+        (id) => document.activeElement?.getAttribute("data-topic-id") === id,
+        targetId,
+      ),
+    )
+    .toBe(true);
+  await targetTitle.click();
+  await expect(page.locator(".topic-layout")).toHaveClass(/is-mobile-detail/);
+  await expect(
+    page.getByRole("heading", { name: /第9章/, exact: false }),
+  ).toBeVisible();
+  await expect(page.locator(".topic-outline")).toBeHidden();
+  await back.click();
+  await expect(page.locator(".topic-outline")).toBeVisible();
+  await expect
+    .poll(async () =>
+      scroll.evaluate(
+        (element, expected) => Math.abs(element.scrollTop - expected) <= 2,
+        savedScroll,
+      ),
+    )
+    .toBe(true);
+  await expect
+    .poll(async () =>
+      page.evaluate(
+        (id) => document.activeElement?.getAttribute("data-topic-id") === id,
+        targetId,
+      ),
+    )
+    .toBe(true);
+});
+
+test("mobile reopening same chapter shows real detail content and no stale skeleton", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 700 });
+  const longName = "一个用于手机重开正文测试的非常非常长的章节名称";
+  const nodes = Array.from({ length: 14 }, (_, index) =>
+    makeTopicNode(
+      kb.id,
+      `topic-${String(index).padStart(2, "0")}`,
+      `第${index + 1}章 ${longName}`,
+    ),
+  );
+  let detailCalls = 0;
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [makeMockContent(kb.id, 0, "章节资料")] },
+    knowledgePointsByKb: { [kb.id]: 1 },
+    nodesByKb: { [kb.id]: nodes },
+    jobsByKb: { [kb.id]: [] },
+    intercept: async ({ path, method, respond }) => {
+      if (path.startsWith("/organization/topics/") && method === "GET") {
+        detailCalls += 1;
+        await respond(
+          makeTopicDetailFixture("手机章节", {
+            summaryBody: "重开后的真实综述正文",
+            pointTitle: "重开后的真实知识点",
+          }),
+        );
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  await openKnowledgePanel(page, true);
+  const targetId = "topic-08";
+  const targetTitle = page.locator(`[data-topic-id="${targetId}"]`);
+  await targetTitle.scrollIntoViewIfNeeded();
+  const scroll = page.locator(".topic-tree-scroll");
+  const savedScroll = await scroll.evaluate((element) => element.scrollTop);
+  await targetTitle.click();
+  await expect(page.locator(".chapter-summary-body")).toContainText(
+    "重开后的真实综述正文",
+  );
+  await expect(page.locator(".chapter-points-section")).toContainText(
+    "重开后的真实知识点",
+  );
+  await expect(page.locator(".topic-detail .ant-skeleton")).toHaveCount(0);
+  const back = page.getByRole("button", { name: "返回目录", exact: true });
+  await back.click();
+  await expect(page.locator(".topic-detail")).toBeHidden();
+  await targetTitle.click();
+  await expect(page.locator(".topic-detail")).toBeVisible();
+  await expect(page.locator(".chapter-summary-body")).toContainText(
+    "重开后的真实综述正文",
+  );
+  await expect(page.locator(".chapter-points-section")).toContainText(
+    "重开后的真实知识点",
+  );
+  await expect(page.locator(".topic-detail .ant-skeleton")).toHaveCount(0);
+  await expect(page.locator(".topic-outline")).toBeHidden();
+  await back.click();
+  await expect(page.locator(".topic-outline")).toBeVisible();
+  await expect
+    .poll(async () =>
+      scroll.evaluate(
+        (element, expected) => Math.abs(element.scrollTop - expected) <= 2,
+        savedScroll,
+      ),
+    )
+    .toBe(true);
+  await expect
+    .poll(async () =>
+      page.evaluate(
+        (id) => document.activeElement?.getAttribute("data-topic-id") === id,
+        targetId,
+      ),
+    )
+    .toBe(true);
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".topic-detail")).toBeVisible();
+  await expect(page.locator(".chapter-summary-body")).toContainText(
+    "重开后的真实综述正文",
+  );
+  await expect(page.locator(".topic-detail .ant-skeleton")).toHaveCount(0);
+  expect(detailCalls).toBeGreaterThanOrEqual(1);
+});
+
+test("mobile returning while detail loads and reopening shows the completed detail", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 700 });
+  let releaseDetail!: () => void;
+  let detailStarted = false;
+  let detailCalls = 0;
+  const detailGate = new Promise<void>((resolve) => {
+    releaseDetail = resolve;
+  });
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [makeMockContent(kb.id, 0, "章节资料")] },
+    knowledgePointsByKb: { [kb.id]: 1 },
+    nodesByKb: {
+      [kb.id]: [makeTopicNode(kb.id, "topic-a", "章节A")],
+    },
+    jobsByKb: { [kb.id]: [] },
+    intercept: async ({ path, method, respond }) => {
+      if (path.startsWith("/organization/topics/") && method === "GET") {
+        detailCalls += 1;
+        detailStarted = true;
+        await detailGate;
+        await respond(
+          makeTopicDetailFixture("章节A", {
+            summaryBody: "请求中返回后的真实综述",
+            pointTitle: "请求中返回后的真实知识点",
+          }),
+        );
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  await openKnowledgePanel(page, true);
+  const targetTitle = page.locator(`[data-topic-id="topic-a"]`);
+  await targetTitle.click();
+  await expect.poll(() => detailStarted).toBe(true);
+  const back = page.getByRole("button", { name: "返回目录", exact: true });
+  await back.click();
+  await expect(page.locator(".topic-outline")).toBeVisible();
+  releaseDetail();
+  await page.waitForTimeout(150);
+  await expect
+    .poll(async () =>
+      page.evaluate(
+        () => document.activeElement?.getAttribute("data-topic-id") === "topic-a",
+      ),
+    )
+    .toBe(true);
+  await targetTitle.click();
+  await expect(page.locator(".topic-detail")).toBeVisible();
+  await expect(page.locator(".chapter-summary-body")).toContainText(
+    "请求中返回后的真实综述",
+  );
+  await expect(page.locator(".chapter-points-section")).toContainText(
+    "请求中返回后的真实知识点",
+  );
+  await expect(page.locator(".topic-detail .ant-skeleton")).toHaveCount(0);
+  expect(detailCalls).toBe(1);
+});
+
+test("mobile reopening after detail failure triggers retry and shows real content", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 700 });
+  let failDetail = true;
+  let detailCalls = 0;
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [makeMockContent(kb.id, 0, "章节资料")] },
+    knowledgePointsByKb: { [kb.id]: 1 },
+    nodesByKb: {
+      [kb.id]: [makeTopicNode(kb.id, "topic-a", "章节A")],
+    },
+    jobsByKb: { [kb.id]: [] },
+    intercept: async ({ path, method, route, respond }) => {
+      if (path.startsWith("/organization/topics/") && method === "GET") {
+        detailCalls += 1;
+        if (failDetail) {
+          await route.fulfill({
+            status: 500,
+            json: { code: "ERROR", message: "详情暂时不可用" },
+          });
+          return "handled";
+        }
+        await respond(
+          makeTopicDetailFixture("章节A", {
+            summaryBody: "重试后的真实综述",
+            pointTitle: "重试后的真实知识点",
+          }),
+        );
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  await openKnowledgePanel(page, true);
+  const targetTitle = page.locator(`[data-topic-id="topic-a"]`);
+  await targetTitle.click();
+  const detailAlert = page.locator(".ant-alert").filter({
+    hasText: "章节内容读取失败",
+  });
+  await expect(detailAlert).toBeVisible();
+  expect(detailCalls).toBe(1);
+  const back = page.getByRole("button", { name: "返回目录", exact: true });
+  await back.click();
+  await expect(page.locator(".topic-outline")).toBeVisible();
+  failDetail = false;
+  await targetTitle.click();
+  await expect.poll(() => detailCalls).toBe(2);
+  await expect(page.locator(".chapter-summary-body")).toContainText(
+    "重试后的真实综述",
+  );
+  await expect(page.locator(".chapter-points-section")).toContainText(
+    "重试后的真实知识点",
+  );
+  await expect(page.locator(".topic-detail .ant-skeleton")).toHaveCount(0);
+  await expect(
+    page.locator(".ant-alert").filter({ hasText: "章节内容读取失败" }),
+  ).toHaveCount(0);
+});
+
+test("mobile returning to directory invalidates pending delete impact and later delete works", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 700 });
+  let releaseImpact!: () => void;
+  let impactStarted = false;
+  let impactCalls = 0;
+  const impactGate = new Promise<void>((resolve) => {
+    releaseImpact = resolve;
+  });
+  const deleteUrls: string[] = [];
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [makeMockContent(kb.id, 0, "章节资料")] },
+    knowledgePointsByKb: { [kb.id]: 1 },
+    nodesByKb: {
+      [kb.id]: [
+        makeTopicNode(kb.id, "topic-a", "章节A"),
+        makeTopicNode(kb.id, "topic-b", "章节B"),
+      ],
+    },
+    jobsByKb: { [kb.id]: [] },
+    intercept: async ({ path, method, route, respond }) => {
+      if (path === "/organization/topics/topic-a/impact" && method === "GET") {
+        impactCalls += 1;
+        if (impactCalls === 1) {
+          impactStarted = true;
+          await impactGate;
+        }
+        await respond({ children: [], point_ids: [], content_ids: [] });
+        return "handled";
+      }
+      if (path === "/organization/topics/topic-a" && method === "DELETE") {
+        deleteUrls.push(route.request().url());
+        await respond(null);
+        return "handled";
+      }
+      if (path.startsWith("/organization/topics/") && method === "GET") {
+        await respond(
+          makeTopicDetailFixture("章节A", {
+            summaryBody: "删除返修后的真实综述",
+            pointTitle: "删除返修后的真实知识点",
+          }),
+        );
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  await openKnowledgePanel(page, true);
+  const targetTitle = page.locator(`[data-topic-id="topic-a"]`);
+  await targetTitle.click();
+  await expect(page.locator(".chapter-summary-body")).toContainText(
+    "删除返修后的真实综述",
+  );
+  const back = page.getByRole("button", { name: "返回目录", exact: true });
+  const openDeleteMenu = async () => {
+    await page
+      .getByRole("button", { name: "章节菜单", exact: true })
+      .click();
+    await page
+      .getByRole("button", { name: "删除章节", exact: true })
+      .click();
+  };
+  await openDeleteMenu();
+  await expect.poll(() => impactStarted).toBe(true);
+  await back.click();
+  await expect(page.locator(".topic-outline")).toBeVisible();
+  releaseImpact();
+  await page.waitForTimeout(300);
+  await expect(page.locator(".ant-modal-confirm:visible")).toHaveCount(0);
+  expect(deleteUrls).toEqual([]);
+  await targetTitle.click();
+  await expect(page.locator(".chapter-summary-body")).toContainText(
+    "删除返修后的真实综述",
+  );
+  await expect(page.locator(".topic-detail .ant-skeleton")).toHaveCount(0);
+  await page.waitForTimeout(200);
+  await expect(page.locator(".ant-modal-confirm:visible")).toHaveCount(0);
+  expect(deleteUrls).toEqual([]);
+  await openDeleteMenu();
+  await expect.poll(() => impactCalls).toBe(2);
+  let confirm = page.locator(".ant-modal-confirm:visible");
+  await expect(confirm).toContainText("将删除「章节A」");
+  await confirm
+    .getByRole("button", { name: "保留章节", exact: true })
+    .click();
+  await expect(confirm).toBeHidden();
+  expect(deleteUrls).toEqual([]);
+  await openDeleteMenu();
+  await expect.poll(() => impactCalls).toBe(3);
+  confirm = page.locator(".ant-modal-confirm:visible");
+  await expect(confirm).toContainText("将删除「章节A」");
+  await confirm
+    .getByRole("button", { name: "删除章节", exact: true })
+    .click();
+  await expect.poll(() => deleteUrls.length).toBe(1);
+  expect(deleteUrls[0]).toContain(
+    "/api/v1/organization/topics/topic-a?expected_version=0",
+  );
+});
+
+test("mobile returning to directory discards late impact failure and old delete request", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 700 });
+  let releaseImpact!: () => void;
+  let impactStarted = false;
+  let impactCalls = 0;
+  const impactGate = new Promise<void>((resolve) => {
+    releaseImpact = resolve;
+  });
+  const deleteUrls: string[] = [];
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [makeMockContent(kb.id, 0, "章节资料")] },
+    knowledgePointsByKb: { [kb.id]: 1 },
+    nodesByKb: {
+      [kb.id]: [makeTopicNode(kb.id, "topic-a", "章节A")],
+    },
+    jobsByKb: { [kb.id]: [] },
+    intercept: async ({ path, method, route, respond }) => {
+      if (path === "/organization/topics/topic-a/impact" && method === "GET") {
+        impactCalls += 1;
+        if (impactCalls === 1) {
+          impactStarted = true;
+          await impactGate;
+          await route.fulfill({
+            status: 500,
+            json: { code: "ERROR", message: "旧影响读取失败" },
+          });
+          return "handled";
+        }
+        await respond({ children: [], point_ids: [], content_ids: [] });
+        return "handled";
+      }
+      if (path === "/organization/topics/topic-a" && method === "DELETE") {
+        deleteUrls.push(route.request().url());
+        await respond(null);
+        return "handled";
+      }
+      if (path.startsWith("/organization/topics/") && method === "GET") {
+        await respond(
+          makeTopicDetailFixture("章节A", {
+            summaryBody: "失败丢弃后的真实综述",
+            pointTitle: "失败丢弃后的真实知识点",
+          }),
+        );
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  await openKnowledgePanel(page, true);
+  const targetTitle = page.locator(`[data-topic-id="topic-a"]`);
+  await targetTitle.click();
+  await expect(page.locator(".chapter-summary-body")).toContainText(
+    "失败丢弃后的真实综述",
+  );
+  const back = page.getByRole("button", { name: "返回目录", exact: true });
+  await page
+    .getByRole("button", { name: "章节菜单", exact: true })
+    .click();
+  await page.getByRole("button", { name: "删除章节", exact: true }).click();
+  await expect.poll(() => impactStarted).toBe(true);
+  await back.click();
+  await expect(page.locator(".topic-outline")).toBeVisible();
+  releaseImpact();
+  await page.waitForTimeout(300);
+  await expect(page.locator(".delete-error-alert")).toHaveCount(0);
+  await expect(page.getByText("旧影响读取失败")).toHaveCount(0);
+  await expect(page.locator(".ant-modal-confirm:visible")).toHaveCount(0);
+  expect(deleteUrls).toEqual([]);
+  await targetTitle.click();
+  await expect(page.locator(".chapter-points-section")).toContainText(
+    "失败丢弃后的真实知识点",
+  );
+  await expect(page.locator(".delete-error-alert")).toHaveCount(0);
+  await expect(page.locator(".ant-modal-confirm:visible")).toHaveCount(0);
+  await page
+    .getByRole("button", { name: "章节菜单", exact: true })
+    .click();
+  await page.getByRole("button", { name: "删除章节", exact: true }).click();
+  await expect.poll(() => impactCalls).toBe(2);
+  const confirm = page.locator(".ant-modal-confirm:visible");
+  await expect(confirm).toContainText("将删除「章节A」");
+  await confirm
+    .getByRole("button", { name: "保留章节", exact: true })
+    .click();
+  await expect(confirm).toBeHidden();
+  expect(deleteUrls).toEqual([]);
+});
+
+test("mobile returning to directory during pre-delete re-read discards stale confirmation", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 700 });
+  let gateTreeRead = false;
+  let treeReadStarted = false;
+  let releaseTree!: () => void;
+  const treeGate = new Promise<void>((resolve) => {
+    releaseTree = resolve;
+  });
+  const deleteUrls: string[] = [];
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [makeMockContent(kb.id, 0, "章节资料")] },
+    knowledgePointsByKb: { [kb.id]: 1 },
+    nodesByKb: {
+      [kb.id]: [makeTopicNode(kb.id, "topic-a", "章节A")],
+    },
+    jobsByKb: { [kb.id]: [] },
+    intercept: async ({ path, method, route, respond }) => {
+      if (path === `/organization/kb/${kb.id}/tree` && method === "GET") {
+        if (gateTreeRead) {
+          treeReadStarted = true;
+          await treeGate;
+        }
+        await respondWithTreeVersion(respond, 0, [
+          makeTopicNode(kb.id, "topic-a", "章节A"),
+        ]);
+        return "handled";
+      }
+      if (path === "/organization/topics/topic-a/impact" && method === "GET") {
+        await respond({ children: [], point_ids: [], content_ids: [] });
+        return "handled";
+      }
+      if (path === "/organization/topics/topic-a" && method === "DELETE") {
+        deleteUrls.push(route.request().url());
+        await respond(null);
+        return "handled";
+      }
+      if (path.startsWith("/organization/topics/") && method === "GET") {
+        await respond(
+          makeTopicDetailFixture("章节A", {
+            summaryBody: "写前重读丢弃后的真实综述",
+            pointTitle: "写前重读丢弃后的真实知识点",
+          }),
+        );
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  await openKnowledgePanel(page, true);
+  const targetTitle = page.locator(`[data-topic-id="topic-a"]`);
+  await targetTitle.click();
+  await expect(page.locator(".chapter-summary-body")).toContainText(
+    "写前重读丢弃后的真实综述",
+  );
+  await page
+    .getByRole("button", { name: "章节菜单", exact: true })
+    .click();
+  await page.getByRole("button", { name: "删除章节", exact: true }).click();
+  let confirm = page.locator(".ant-modal-confirm:visible");
+  await expect(confirm).toBeVisible();
+  gateTreeRead = true;
+  await confirm
+    .getByRole("button", { name: "删除章节", exact: true })
+    .click();
+  await expect.poll(() => treeReadStarted).toBe(true);
+  await page.locator(".topic-mobile-back").evaluate((element) => {
+    (element as HTMLElement).click();
+  });
+  await expect(page.locator(".ant-modal-confirm:visible")).toHaveCount(0);
+  await expect(page.locator(".topic-outline")).toBeVisible();
+  releaseTree();
+  await page.waitForTimeout(300);
+  expect(deleteUrls).toEqual([]);
+  await expect(page.locator(".ant-modal-confirm:visible")).toHaveCount(0);
+  await targetTitle.click();
+  await expect(page.locator(".chapter-summary-body")).toContainText(
+    "写前重读丢弃后的真实综述",
+  );
+  await expect(page.locator(".topic-detail .ant-skeleton")).toHaveCount(0);
+  await page.waitForTimeout(200);
+  await expect(page.locator(".ant-modal-confirm:visible")).toHaveCount(0);
+  expect(deleteUrls).toEqual([]);
+  gateTreeRead = false;
+  await page
+    .getByRole("button", { name: "章节菜单", exact: true })
+    .click();
+  await page.getByRole("button", { name: "删除章节", exact: true }).click();
+  confirm = page.locator(".ant-modal-confirm:visible");
+  await expect(confirm).toContainText("将删除「章节A」");
+  await confirm
+    .getByRole("button", { name: "保留章节", exact: true })
+    .click();
+  await expect(confirm).toBeHidden();
+  expect(deleteUrls).toEqual([]);
+  expect(pageErrors).toEqual([]);
+});
+
+test("mobile retry delete tree success is discarded after returning and reopening same chapter", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 700 });
+  let gateRetryTree = false;
+  let retryTreeStarted = false;
+  let releaseRetryTree!: () => void;
+  const retryTreeGate = new Promise<void>((resolve) => {
+    releaseRetryTree = resolve;
+  });
+  let impactCalls = 0;
+  const deleteUrls: string[] = [];
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [makeMockContent(kb.id, 0, "章节资料")] },
+    knowledgePointsByKb: { [kb.id]: 1 },
+    nodesByKb: {
+      [kb.id]: [
+        makeTopicNode(kb.id, "topic-a", "章节A"),
+        makeTopicNode(kb.id, "topic-b", "章节B"),
+      ],
+    },
+    jobsByKb: { [kb.id]: [] },
+    intercept: async ({ path, method, route, respond }) => {
+      if (path === `/organization/kb/${kb.id}/tree` && method === "GET") {
+        if (gateRetryTree) {
+          retryTreeStarted = true;
+          await retryTreeGate;
+        }
+        await respondWithTreeVersion(respond, 0, [
+          makeTopicNode(kb.id, "topic-a", "章节A"),
+          makeTopicNode(kb.id, "topic-b", "章节B"),
+        ]);
+        return "handled";
+      }
+      if (path === "/organization/topics/topic-a/impact" && method === "GET") {
+        impactCalls += 1;
+        if (impactCalls === 1) {
+          await route.fulfill({
+            status: 500,
+            json: { code: "ERROR", message: "首次影响失败" },
+          });
+          return "handled";
+        }
+        await respond({ children: [], point_ids: [], content_ids: [] });
+        return "handled";
+      }
+      if (path === "/organization/topics/topic-a" && method === "DELETE") {
+        deleteUrls.push(route.request().url());
+        await respond(null);
+        return "handled";
+      }
+      if (path.startsWith("/organization/topics/") && method === "GET") {
+        await respond(
+          makeTopicDetailFixture("章节A", {
+            summaryBody: "重试返修后的真实综述",
+            pointTitle: "重试返修后的真实知识点",
+          }),
+        );
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  await openKnowledgePanel(page, true);
+  const targetTitle = page.locator(`[data-topic-id="topic-a"]`);
+  await targetTitle.click();
+  await expect(page.locator(".chapter-summary-body")).toContainText(
+    "重试返修后的真实综述",
+  );
+  const openDeleteMenu = async () => {
+    await page
+      .getByRole("button", { name: "章节菜单", exact: true })
+      .click();
+    await page
+      .getByRole("button", { name: "删除章节", exact: true })
+      .click();
+  };
+  await openDeleteMenu();
+  const errorAlert = page.locator(".delete-error-alert");
+  await expect(errorAlert).toContainText("首次影响失败");
+  expect(impactCalls).toBe(1);
+  gateRetryTree = true;
+  await errorAlert
+    .getByRole("button", { name: "重试删除", exact: true })
+    .click();
+  await expect.poll(() => retryTreeStarted).toBe(true);
+  await page
+    .getByRole("button", { name: "返回目录", exact: true })
+    .click();
+  await expect(page.locator(".topic-outline")).toBeVisible();
+  await targetTitle.click();
+  await expect(page.locator(".chapter-summary-body")).toContainText(
+    "重试返修后的真实综述",
+  );
+  releaseRetryTree();
+  await page.waitForTimeout(300);
+  expect(impactCalls).toBe(1);
+  await expect(page.locator(".ant-modal-confirm:visible")).toHaveCount(0);
+  await expect(page.locator(".delete-error-alert")).toHaveCount(0);
+  expect(deleteUrls).toEqual([]);
+  expect(pageErrors).toEqual([]);
+  await openDeleteMenu();
+  await expect.poll(() => impactCalls).toBe(2);
+  let confirm = page.locator(".ant-modal-confirm:visible");
+  await expect(confirm).toContainText("将删除「章节A」");
+  await confirm
+    .getByRole("button", { name: "保留章节", exact: true })
+    .click();
+  await expect(confirm).toBeHidden();
+  expect(deleteUrls).toEqual([]);
+  await openDeleteMenu();
+  await expect.poll(() => impactCalls).toBe(3);
+  confirm = page.locator(".ant-modal-confirm:visible");
+  await expect(confirm).toContainText("将删除「章节A」");
+  await confirm
+    .getByRole("button", { name: "删除章节", exact: true })
+    .click();
+  await expect.poll(() => deleteUrls.length).toBe(1);
+  expect(deleteUrls[0]).toContain(
+    "/api/v1/organization/topics/topic-a?expected_version=0",
+  );
+  expect(pageErrors).toEqual([]);
+});
+
+test("mobile retry delete tree failure is discarded after returning and reopening same chapter", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 700 });
+  let gateRetryTree = false;
+  let retryTreeStarted = false;
+  let releaseRetryTree!: () => void;
+  const retryTreeGate = new Promise<void>((resolve) => {
+    releaseRetryTree = resolve;
+  });
+  let impactCalls = 0;
+  const deleteUrls: string[] = [];
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [makeMockContent(kb.id, 0, "章节资料")] },
+    knowledgePointsByKb: { [kb.id]: 1 },
+    nodesByKb: {
+      [kb.id]: [makeTopicNode(kb.id, "topic-a", "章节A")],
+    },
+    jobsByKb: { [kb.id]: [] },
+    intercept: async ({ path, method, route, respond }) => {
+      if (path === `/organization/kb/${kb.id}/tree` && method === "GET") {
+        if (gateRetryTree) {
+          retryTreeStarted = true;
+          await retryTreeGate;
+          await route.fulfill({
+            status: 500,
+            json: { code: "ERROR", message: "重试树读取失败" },
+          });
+          return "handled";
+        }
+        await respondWithTreeVersion(respond, 0, [
+          makeTopicNode(kb.id, "topic-a", "章节A"),
+        ]);
+        return "handled";
+      }
+      if (path === "/organization/topics/topic-a/impact" && method === "GET") {
+        impactCalls += 1;
+        if (impactCalls === 1) {
+          await route.fulfill({
+            status: 500,
+            json: { code: "ERROR", message: "首次影响失败" },
+          });
+          return "handled";
+        }
+        await respond({ children: [], point_ids: [], content_ids: [] });
+        return "handled";
+      }
+      if (path === "/organization/topics/topic-a" && method === "DELETE") {
+        deleteUrls.push(route.request().url());
+        await respond(null);
+        return "handled";
+      }
+      if (path.startsWith("/organization/topics/") && method === "GET") {
+        await respond(
+          makeTopicDetailFixture("章节A", {
+            summaryBody: "失败重试树丢弃后的真实综述",
+            pointTitle: "失败重试树丢弃后的真实知识点",
+          }),
+        );
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  await openKnowledgePanel(page, true);
+  const targetTitle = page.locator(`[data-topic-id="topic-a"]`);
+  await targetTitle.click();
+  await expect(page.locator(".chapter-summary-body")).toContainText(
+    "失败重试树丢弃后的真实综述",
+  );
+  await page
+    .getByRole("button", { name: "章节菜单", exact: true })
+    .click();
+  await page.getByRole("button", { name: "删除章节", exact: true }).click();
+  const errorAlert = page.locator(".delete-error-alert");
+  await expect(errorAlert).toContainText("首次影响失败");
+  gateRetryTree = true;
+  await errorAlert
+    .getByRole("button", { name: "重试删除", exact: true })
+    .click();
+  await expect.poll(() => retryTreeStarted).toBe(true);
+  await page
+    .getByRole("button", { name: "返回目录", exact: true })
+    .click();
+  await expect(page.locator(".topic-outline")).toBeVisible();
+  await targetTitle.click();
+  await expect(page.locator(".chapter-points-section")).toContainText(
+    "失败重试树丢弃后的真实知识点",
+  );
+  releaseRetryTree();
+  await page.waitForTimeout(300);
+  expect(impactCalls).toBe(1);
+  await expect(page.locator(".ant-modal-confirm:visible")).toHaveCount(0);
+  await expect(page.locator(".delete-error-alert")).toHaveCount(0);
+  await expect(page.getByText("重试树读取失败")).toHaveCount(0);
+  expect(deleteUrls).toEqual([]);
+  expect(pageErrors).toEqual([]);
+});
+
+test("old retry delete request cannot clobber a newer delete operation", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 700 });
+  let gateRetryTree = false;
+  let retryTreeStarted = false;
+  let releaseRetryTree!: () => void;
+  const retryTreeGate = new Promise<void>((resolve) => {
+    releaseRetryTree = resolve;
+  });
+  let impactCalls = 0;
+  const deleteUrls: string[] = [];
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [makeMockContent(kb.id, 0, "章节资料")] },
+    knowledgePointsByKb: { [kb.id]: 1 },
+    nodesByKb: {
+      [kb.id]: [makeTopicNode(kb.id, "topic-a", "章节A")],
+    },
+    jobsByKb: { [kb.id]: [] },
+    intercept: async ({ path, method, route, respond }) => {
+      if (path === `/organization/kb/${kb.id}/tree` && method === "GET") {
+        if (gateRetryTree) {
+          retryTreeStarted = true;
+          await retryTreeGate;
+        }
+        await respondWithTreeVersion(respond, 0, [
+          makeTopicNode(kb.id, "topic-a", "章节A"),
+        ]);
+        return "handled";
+      }
+      if (path === "/organization/topics/topic-a/impact" && method === "GET") {
+        impactCalls += 1;
+        if (impactCalls === 1) {
+          await route.fulfill({
+            status: 500,
+            json: { code: "ERROR", message: "首次影响失败" },
+          });
+          return "handled";
+        }
+        await respond({ children: [], point_ids: [], content_ids: [] });
+        return "handled";
+      }
+      if (path === "/organization/topics/topic-a" && method === "DELETE") {
+        deleteUrls.push(route.request().url());
+        await respond(null);
+        return "handled";
+      }
+      if (path.startsWith("/organization/topics/") && method === "GET") {
+        await respond(makeTopicDetailFixture("章节A"));
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  await openKnowledgePanel(page, true);
+  const targetTitle = page.locator(`[data-topic-id="topic-a"]`);
+  await targetTitle.click();
+  await expect(page.locator(".chapter-summary-body")).toContainText(
+    "章节A的章节综述",
+  );
+  const openDeleteMenu = async () => {
+    await page
+      .getByRole("button", { name: "章节菜单", exact: true })
+      .click();
+    await page
+      .getByRole("button", { name: "删除章节", exact: true })
+      .click();
+  };
+  await openDeleteMenu();
+  const errorAlert = page.locator(".delete-error-alert");
+  await expect(errorAlert).toContainText("首次影响失败");
+  gateRetryTree = true;
+  await errorAlert
+    .getByRole("button", { name: "重试删除", exact: true })
+    .click();
+  await expect.poll(() => retryTreeStarted).toBe(true);
+  await openDeleteMenu();
+  await expect.poll(() => impactCalls).toBe(2);
+  let confirm = page.locator(".ant-modal-confirm:visible");
+  await expect(confirm).toContainText("将删除「章节A」");
+  releaseRetryTree();
+  await page.waitForTimeout(300);
+  expect(impactCalls).toBe(2);
+  confirm = page.locator(".ant-modal-confirm:visible");
+  await expect(confirm).toHaveCount(1);
+  await expect(confirm).toContainText("将删除「章节A」");
+  await expect(page.locator(".delete-error-alert")).toHaveCount(0);
+  expect(deleteUrls).toEqual([]);
+  await confirm
+    .getByRole("button", { name: "保留章节", exact: true })
+    .click();
+  await expect(confirm).toBeHidden();
+  expect(deleteUrls).toEqual([]);
+  expect(pageErrors).toEqual([]);
+});
+
+test("retry delete tree response is discarded after switching library", async ({
+  page,
+}) => {
+  let gateRetryTree = false;
+  let retryTreeStarted = false;
+  let releaseRetryTree!: () => void;
+  const retryTreeGate = new Promise<void>((resolve) => {
+    releaseRetryTree = resolve;
+  });
+  let impactCalls = 0;
+  const writes: string[] = [];
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  page.on("request", (request) => {
+    if (request.method() !== "GET") {
+      writes.push(`${request.method()} ${request.url()}`);
+    }
+  });
+  await mockP0Workspace(page, {
+    kbs: [kb, kbTwo],
+    contentsByKb: {
+      [kb.id]: [makeMockContent(kb.id, 0, "A资料")],
+      [kbTwo.id]: [makeMockContent(kbTwo.id, 0, "B资料")],
+    },
+    knowledgePointsByKb: { [kb.id]: 1, [kbTwo.id]: 1 },
+    nodesByKb: {
+      [kb.id]: [makeTopicNode(kb.id, "topic-a", "章节A")],
+      [kbTwo.id]: [makeTopicNode(kbTwo.id, "topic-b", "章节B")],
+    },
+    jobsByKb: { [kb.id]: [], [kbTwo.id]: [] },
+    intercept: async ({ path, method, route, respond }) => {
+      if (path === `/organization/kb/${kb.id}/tree` && method === "GET") {
+        if (gateRetryTree) {
+          retryTreeStarted = true;
+          await retryTreeGate;
+        }
+        await respondWithTreeVersion(respond, 0, [
+          makeTopicNode(kb.id, "topic-a", "章节A"),
+        ]);
+        return "handled";
+      }
+      if (path === `/organization/kb/${kbTwo.id}/tree` && method === "GET") {
+        await respondWithTreeVersion(respond, 0, [
+          makeTopicNode(kbTwo.id, "topic-b", "章节B"),
+        ]);
+        return "handled";
+      }
+      if (path === "/organization/topics/topic-a/impact" && method === "GET") {
+        impactCalls += 1;
+        if (impactCalls === 1) {
+          await route.fulfill({
+            status: 500,
+            json: { code: "ERROR", message: "首次影响失败" },
+          });
+          return "handled";
+        }
+        await respond({ children: [], point_ids: [], content_ids: [] });
+        return "handled";
+      }
+      if (path.startsWith("/organization/topics/") && method === "GET") {
+        await respond(makeTopicDetailFixture("章节"));
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  await openKnowledgePanel(page);
+  await page
+    .locator(".topic-outline .topic-tree-title")
+    .filter({ hasText: "章节A" })
+    .click();
+  await expect(page.locator(".chapter-summary-body")).toContainText(
+    "章节的章节综述",
+  );
+  await page
+    .getByRole("button", { name: "章节菜单", exact: true })
+    .click();
+  await page.getByRole("button", { name: "删除章节", exact: true }).click();
+  const errorAlert = page.locator(".delete-error-alert");
+  await expect(errorAlert).toContainText("首次影响失败");
+  gateRetryTree = true;
+  await errorAlert
+    .getByRole("button", { name: "重试删除", exact: true })
+    .click();
+  await expect.poll(() => retryTreeStarted).toBe(true);
+  await switchLibrary(page, kbTwo.name);
+  await expect(page.locator(".workspace-topbar")).toContainText(kbTwo.name);
+  await expect(
+    page.locator(".topic-outline").getByText("章节B", { exact: true }),
+  ).toBeVisible();
+  releaseRetryTree();
+  await page.waitForTimeout(300);
+  expect(impactCalls).toBe(1);
+  await expect(page.locator(".ant-modal-confirm:visible")).toHaveCount(0);
+  await expect(page.locator(".delete-error-alert")).toHaveCount(0);
+  expect(writes).toEqual([]);
+  expect(pageErrors).toEqual([]);
+});
+
+test("retry delete tree response is discarded after switching chapter", async ({
+  page,
+}) => {
+  let gateRetryTree = false;
+  let retryTreeStarted = false;
+  let releaseRetryTree!: () => void;
+  const retryTreeGate = new Promise<void>((resolve) => {
+    releaseRetryTree = resolve;
+  });
+  let impactCalls = 0;
+  const deleteUrls: string[] = [];
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [makeMockContent(kb.id, 0, "章节资料")] },
+    knowledgePointsByKb: { [kb.id]: 1 },
+    nodesByKb: {
+      [kb.id]: [
+        makeTopicNode(kb.id, "topic-a", "章节A"),
+        makeTopicNode(kb.id, "topic-b", "章节B"),
+      ],
+    },
+    jobsByKb: { [kb.id]: [] },
+    intercept: async ({ path, method, route, respond }) => {
+      if (path === `/organization/kb/${kb.id}/tree` && method === "GET") {
+        if (gateRetryTree) {
+          retryTreeStarted = true;
+          await retryTreeGate;
+          await respondWithTreeVersion(respond, 9, [
+            makeTopicNode(kb.id, "topic-a", "章节A"),
+            makeTopicNode(kb.id, "topic-b", "章节B"),
+          ]);
+          return "handled";
+        }
+        await respondWithTreeVersion(respond, 0, [
+          makeTopicNode(kb.id, "topic-a", "章节A"),
+          makeTopicNode(kb.id, "topic-b", "章节B"),
+        ]);
+        return "handled";
+      }
+      if (path === "/organization/topics/topic-a/impact" && method === "GET") {
+        impactCalls += 1;
+        if (impactCalls === 1) {
+          await route.fulfill({
+            status: 500,
+            json: { code: "ERROR", message: "首次影响失败" },
+          });
+          return "handled";
+        }
+        await respond({ children: [], point_ids: [], content_ids: [] });
+        return "handled";
+      }
+      if (path === "/organization/topics/topic-b/impact" && method === "GET") {
+        impactCalls += 1;
+        await respond({ children: [], point_ids: [], content_ids: [] });
+        return "handled";
+      }
+      if (method === "DELETE") {
+        deleteUrls.push(route.request().url());
+        await respond(null);
+        return "handled";
+      }
+      if (path.startsWith("/organization/topics/") && method === "GET") {
+        await respond(makeTopicDetailFixture("章节"));
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  await openKnowledgePanel(page);
+  await page
+    .locator(".topic-outline .topic-tree-title")
+    .filter({ hasText: "章节A" })
+    .click();
+  await expect(page.locator(".chapter-summary-body")).toContainText(
+    "章节的章节综述",
+  );
+  await page
+    .getByRole("button", { name: "章节菜单", exact: true })
+    .click();
+  await page.getByRole("button", { name: "删除章节", exact: true }).click();
+  const errorAlert = page.locator(".delete-error-alert");
+  await expect(errorAlert).toContainText("首次影响失败");
+  gateRetryTree = true;
+  await errorAlert
+    .getByRole("button", { name: "重试删除", exact: true })
+    .click();
+  await expect.poll(() => retryTreeStarted).toBe(true);
+  await page
+    .locator(".topic-outline .topic-tree-title")
+    .filter({ hasText: "章节B" })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "章节B", exact: true }),
+  ).toBeVisible();
+  releaseRetryTree();
+  await page.waitForTimeout(300);
+  expect(impactCalls).toBe(1);
+  await expect(page.locator(".ant-modal-confirm:visible")).toHaveCount(0);
+  await expect(page.locator(".delete-error-alert")).toHaveCount(0);
+  expect(deleteUrls).toEqual([]);
+  await page.getByRole("button", { name: "更多", exact: true }).click();
+  await expect(page.getByText("结构版本 0")).toBeVisible();
+  await page.getByRole("button", { name: "更多", exact: true }).click();
+  await page
+    .getByRole("button", { name: "章节菜单", exact: true })
+    .click();
+  await page.getByRole("button", { name: "删除章节", exact: true }).click();
+  await expect.poll(() => impactCalls).toBe(2);
+  const confirm = page.locator(".ant-modal-confirm:visible");
+  await expect(confirm).toContainText("将删除「章节B」");
+  await confirm
+    .getByRole("button", { name: "保留章节", exact: true })
+    .click();
+  await expect(confirm).toBeHidden();
+  expect(deleteUrls).toEqual([]);
+  expect(pageErrors).toEqual([]);
+});
+
+test("retry delete tree response is discarded after leaving knowledge page", async ({
+  page,
+}) => {
+  let gateRetryTree = false;
+  let retryTreeStarted = false;
+  let releaseRetryTree!: () => void;
+  const retryTreeGate = new Promise<void>((resolve) => {
+    releaseRetryTree = resolve;
+  });
+  let impactCalls = 0;
+  const deleteUrls: string[] = [];
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [makeMockContent(kb.id, 0, "章节资料")] },
+    knowledgePointsByKb: { [kb.id]: 1 },
+    nodesByKb: {
+      [kb.id]: [makeTopicNode(kb.id, "topic-a", "章节A")],
+    },
+    jobsByKb: { [kb.id]: [] },
+    intercept: async ({ path, method, route, respond }) => {
+      if (path === `/organization/kb/${kb.id}/tree` && method === "GET") {
+        if (gateRetryTree) {
+          retryTreeStarted = true;
+          await retryTreeGate;
+        }
+        await respondWithTreeVersion(respond, 0, [
+          makeTopicNode(kb.id, "topic-a", "章节A"),
+        ]);
+        return "handled";
+      }
+      if (path === "/organization/topics/topic-a/impact" && method === "GET") {
+        impactCalls += 1;
+        if (impactCalls === 1) {
+          await route.fulfill({
+            status: 500,
+            json: { code: "ERROR", message: "首次影响失败" },
+          });
+          return "handled";
+        }
+        await respond({ children: [], point_ids: [], content_ids: [] });
+        return "handled";
+      }
+      if (path === "/organization/topics/topic-a" && method === "DELETE") {
+        deleteUrls.push(route.request().url());
+        await respond(null);
+        return "handled";
+      }
+      if (path.startsWith("/organization/topics/") && method === "GET") {
+        await respond(makeTopicDetailFixture("章节A"));
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  await openKnowledgePanel(page);
+  await page
+    .locator(".topic-outline .topic-tree-title")
+    .filter({ hasText: "章节A" })
+    .click();
+  await expect(page.locator(".chapter-summary-body")).toContainText(
+    "章节A的章节综述",
+  );
+  await page
+    .getByRole("button", { name: "章节菜单", exact: true })
+    .click();
+  await page.getByRole("button", { name: "删除章节", exact: true }).click();
+  const errorAlert = page.locator(".delete-error-alert");
+  await expect(errorAlert).toContainText("首次影响失败");
+  gateRetryTree = true;
+  await errorAlert
+    .getByRole("button", { name: "重试删除", exact: true })
+    .click();
+  await expect.poll(() => retryTreeStarted).toBe(true);
+  const sidebar = page.getByRole("complementary", { name: "工作区导航" });
+  await sidebar.getByRole("button", { name: "我的资料", exact: true }).click();
+  await expect(
+    page.getByRole("heading", { name: "我的资料", exact: true }),
+  ).toBeVisible();
+  releaseRetryTree();
+  await page.waitForTimeout(300);
+  expect(impactCalls).toBe(1);
+  await expect(page.locator(".ant-modal-confirm:visible")).toHaveCount(0);
+  await expect(page.locator(".delete-error-alert")).toHaveCount(0);
+  expect(deleteUrls).toEqual([]);
+  expect(pageErrors).toEqual([]);
 });

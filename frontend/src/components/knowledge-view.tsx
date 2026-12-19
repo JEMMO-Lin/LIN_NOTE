@@ -155,6 +155,7 @@ export function KnowledgeView({
           kbId={knowledgeBase.id}
           knowledgeBases={knowledgeBases}
           onOpenContent={onOpenContent}
+          onImport={onImport}
           openProposalRequest={openProposalRequest}
         />
       ) : (
