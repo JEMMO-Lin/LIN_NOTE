@@ -1250,8 +1250,9 @@ test("overview shows real data and failure hint, and my materials keeps full man
 
   await page.getByRole("button", { name: "查看并重试" }).click();
   await expect(page.getByRole("heading", { name: "我的资料", exact: true })).toBeVisible();
-  const statusSelect = page.getByRole("combobox", { name: "整理状态" });
-  await expect(statusSelect.locator("..").locator("..")).toContainText("整理失败");
+  await expect(page.locator(".active-filter-chips")).toContainText(
+    "状态：整理失败",
+  );
   await expect(page.getByText("失败资料", { exact: true })).toBeVisible();
   await expect(page.getByText("整理方法一", { exact: true })).toHaveCount(0);
   await page.getByText("失败资料", { exact: true }).click();
@@ -1879,10 +1880,16 @@ test("mobile materials filter resets and data follows library switch without sid
   await expect(page.getByText("A失败资料", { exact: true })).toBeVisible();
   await expect(page.getByText("A正常资料", { exact: true })).toBeVisible();
 
+  await page.getByRole("button", { name: "筛选", exact: true }).click();
+  await expect(page.locator("#materials-filter-panel")).toBeVisible();
   await page
     .getByRole("combobox", { name: "整理状态" })
     .press("ArrowDown");
   await page.getByTitle("整理失败", { exact: true }).click();
+  await page.getByRole("button", { name: /完\s*成/ }).click();
+  await expect(page.locator(".active-filter-chips")).toContainText(
+    "状态：整理失败",
+  );
   await expect(page.getByText("A失败资料", { exact: true })).toBeVisible();
   await expect(page.getByText("A正常资料", { exact: true })).toHaveCount(0);
 
@@ -1892,12 +1899,15 @@ test("mobile materials filter resets and data follows library switch without sid
   await expect(page.locator(".mobile-context strong")).toHaveText("我的资料");
   await expect(page.getByText("B正常资料", { exact: true })).toBeVisible();
   await expect(page.getByText("A失败资料", { exact: true })).toHaveCount(0);
-  await expect(
-    page
-      .getByRole("combobox", { name: "整理状态" })
-      .locator("..")
-      .locator(".."),
-  ).toContainText("全部状态");
+  await expect(page.locator(".active-filter-chips")).toHaveCount(0);
+  await page.getByRole("button", { name: "筛选", exact: true }).click();
+  await expect(page.locator("#materials-filter-panel")).toContainText(
+    "全部状态",
+  );
+  await expect(page.locator("#materials-filter-panel")).toContainText(
+    "全部来源",
+  );
+  await page.getByRole("button", { name: /完\s*成/ }).click();
   await expect(
     page.getByRole("heading", { name: "我的资料", exact: true }),
   ).toBeVisible();
@@ -3824,9 +3834,9 @@ test("overview distinguishes failed and stopped material extraction", async ({
   await expect(
     page.getByRole("heading", { name: "我的资料", exact: true }),
   ).toBeVisible();
-  await expect(
-    page.getByRole("combobox", { name: "整理状态" }).locator("..").locator(".."),
-  ).toContainText("整理失败");
+  await expect(page.locator(".active-filter-chips")).toContainText(
+    "状态：整理失败",
+  );
 });
 
 test("overview shows real proposal counts and opens preview confirmation flow", async ({
@@ -10519,4 +10529,684 @@ test("legal wiki scope snapshots restore and submit exact original selectors", a
     kb_id: kbTwo.id,
     top_k: 8,
   });
+});
+
+test("overview and materials compact the first screen on short desktop without overflow", async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 1100, height: 600 });
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: {
+      [kb.id]: [
+        makeMockContent(kb.id, 0, "短屏资料一"),
+        makeMockContent(kb.id, 1, "短屏资料二"),
+      ],
+    },
+    nodesByKb: {
+      [kb.id]: [
+        makeTopicNode(kb.id, "topic-one", "学习方法"),
+        makeTopicNode(kb.id, "topic-child", "复盘", "topic-one"),
+      ],
+    },
+    knowledgePointsByKb: { [kb.id]: 4 },
+    jobsByKb: { [kb.id]: [] },
+  });
+  await expect(page.locator(".overview-hero h1")).toContainText(kb.name);
+  await expect(page.locator(".workflow-guide")).not.toHaveClass(/is-loading/);
+  const heroBox = await page.locator(".overview-hero").boundingBox();
+  expect(heroBox?.height || 0).toBeLessThanOrEqual(120);
+  const heroActionsBox = await page
+    .locator(".overview-hero-actions")
+    .boundingBox();
+  expect((heroActionsBox?.y || 0) + (heroActionsBox?.height || 0)).toBeLessThanOrEqual(
+    600,
+  );
+  const statBox = await page.locator(".stat-card").first().boundingBox();
+  expect(statBox?.height || 0).toBeLessThanOrEqual(100);
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth + 1,
+    ),
+  ).toBe(true);
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.screenshot({
+    path: testInfo.outputPath("p2-overview-short.png"),
+    fullPage: false,
+    animations: "disabled",
+  });
+
+  const sidebar = page.getByRole("complementary", { name: "工作区导航" });
+  await sidebar.getByRole("button", { name: "我的资料", exact: true }).click();
+  await expect(page.getByText("共 2 份资料", { exact: false })).toBeVisible();
+  for (const locator of [
+    page.getByRole("textbox", { name: "在当前知识库中筛选" }),
+    page.getByRole("combobox", { name: "章节筛选" }),
+    page.getByRole("button", { name: "筛选", exact: true }),
+    page.getByRole("combobox", { name: "内容排序" }),
+    page.getByRole("button", { name: "列表视图", exact: true }),
+    page.getByRole("button", { name: "卡片视图", exact: true }),
+  ]) {
+    await expect(locator).toBeVisible();
+  }
+  await expect(page.getByRole("combobox", { name: "整理状态" })).toHaveCount(0);
+  await expect(page.getByRole("combobox", { name: "内容来源" })).toHaveCount(0);
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth + 1,
+    ),
+  ).toBe(true);
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.screenshot({
+    path: testInfo.outputPath("p2-materials-short.png"),
+    fullPage: false,
+    animations: "disabled",
+  });
+});
+
+test("materials list shows metadata and filter panel chips are removable", async ({
+  page,
+}, testInfo) => {
+  const longTitle =
+    "这是一个用于检查长标题省略与高密度列表展示的超长资料标题示例";
+  const contentRequests: string[] = [];
+  page.on("request", (request) => {
+    if (
+      request.method() === "GET" &&
+      request.url().includes("/api/v1/contents?") &&
+      request.url().includes("page_size=8")
+    ) {
+      contentRequests.push(request.url());
+    }
+  });
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: {
+      [kb.id]: [
+        {
+          ...makeMockContent(kb.id, 0, longTitle),
+          collection_topic_id: "topic-one",
+        },
+        {
+          ...makeMockContent(kb.id, 1, "图片失败资料", "failed", null),
+          source_type: "image",
+          collection_topic_id: "topic-child",
+        },
+        {
+          ...makeMockContent(kb.id, 2, "链接整理中资料", "pending", null),
+          source_type: "url",
+          collection_topic_id: null,
+        },
+        {
+          ...makeMockContent(kb.id, 3, "已合并文本资料"),
+          collection_topic_id: "topic-one",
+          merge_status: "merged",
+        },
+      ],
+    },
+    nodesByKb: {
+      [kb.id]: [
+        makeTopicNode(kb.id, "topic-one", "学习方法"),
+        makeTopicNode(kb.id, "topic-child", "复盘", "topic-one"),
+      ],
+    },
+    knowledgePointsByKb: { [kb.id]: 4 },
+    jobsByKb: { [kb.id]: [] },
+  });
+  const sidebar = page.getByRole("complementary", { name: "工作区导航" });
+  await sidebar.getByRole("button", { name: "我的资料", exact: true }).click();
+  await expect(page.getByText("共 3 份资料", { exact: false })).toBeVisible();
+  await expect(page.locator(".materials-list")).toBeVisible();
+  await expect(page.locator(".content-card")).toHaveCount(0);
+  const head = page.locator(".materials-list-head");
+  for (const label of ["名称", "所属章节", "来源", "状态", "时间"]) {
+    await expect(head).toContainText(label);
+  }
+  const longRow = page.locator(".material-row").filter({ hasText: longTitle });
+  await expect(longRow).toContainText("学习方法");
+  await expect(longRow).toContainText("文本");
+  await expect(longRow).toContainText("已整理");
+  await expect(longRow.locator(".material-date")).not.toHaveText("");
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth + 1,
+    ),
+  ).toBe(true);
+  await page.screenshot({
+    path: testInfo.outputPath("p2-materials-list.png"),
+    fullPage: false,
+    animations: "disabled",
+  });
+
+  await page.getByRole("button", { name: "筛选", exact: true }).click();
+  const panel = page.locator("#materials-filter-panel");
+  await expect(panel).toBeVisible();
+  await page.getByRole("combobox", { name: "内容来源" }).press("ArrowDown");
+  await page.getByTitle("图片", { exact: true }).click();
+  await page.getByRole("combobox", { name: "整理状态" }).press("ArrowDown");
+  await page.getByTitle("整理失败", { exact: true }).click();
+  await page.getByText("显示已合并内容", { exact: true }).click();
+  await page.getByRole("button", { name: /完\s*成/ }).click();
+  const chips = page.locator(".active-filter-chips");
+  await expect(chips).toContainText("来源：图片");
+  await expect(chips).toContainText("状态：整理失败");
+  await expect(chips).toContainText("显示已合并内容");
+  await expect(page.getByText("图片失败资料", { exact: true })).toBeVisible();
+  await expect(page.getByText(longTitle, { exact: true })).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "筛选", exact: true }),
+  ).toContainText("3");
+  expect(
+    contentRequests.some(
+      (url) =>
+        url.includes("source_type=image") &&
+        url.includes("status=failed") &&
+        url.includes("include_merged=true"),
+    ),
+  ).toBe(true);
+
+  await page
+    .getByRole("button", { name: "移除筛选：显示已合并内容", exact: true })
+    .click();
+  await expect(chips).not.toContainText("显示已合并内容");
+  await page
+    .getByRole("button", { name: "移除筛选：来源：图片", exact: true })
+    .click();
+  await expect(chips).not.toContainText("来源：图片");
+  await expect(chips).toContainText("状态：整理失败");
+  await page
+    .getByRole("button", { name: "移除筛选：状态：整理失败", exact: true })
+    .click();
+  await expect(page.locator(".active-filter-chips")).toHaveCount(0);
+  await expect(page.getByText(longTitle, { exact: true })).toBeVisible();
+  expect(
+    contentRequests.some((url) => url.includes("source_type=all")),
+  ).toBe(false);
+});
+
+test("materials card view keeps query state and handles trusted images, fallback and long titles", async ({
+  page,
+}, testInfo) => {
+  const localSvg =
+    "<svg xmlns='http://www.w3.org/2000/svg' width='120' height='80'><rect width='120' height='80' fill='#b3c9b8'/></svg>";
+  const longTitle =
+    "检索资料 11 用于检查卡片长标题换行和摘要显示的特别特别长的资料名称示例";
+  const items = Array.from({ length: 12 }, (_, index) => {
+    const item = {
+      ...makeMockContent(
+        kb.id,
+        index,
+        index === 11
+          ? longTitle
+          : `检索资料 ${String(index).padStart(2, "0")}`,
+        "processed",
+        `第 ${index + 1} 份资料的摘要内容。`,
+      ),
+      collection_topic_id: "topic-one",
+    };
+    if (index === 8) item.metadata = { thumbnail_url: "/local-cover.svg" };
+    if (index === 9) {
+      item.metadata = {
+        thumbnail_url: "https://p2-preview.invalid/broken",
+        image_url: "//p2-preview.invalid/protocol-relative.png",
+        cover_url: "not a valid url",
+      };
+    }
+    if (index === 10) item.metadata = { thumbnail_url: "/missing-cover.png" };
+    return item;
+  });
+  const contentRequests: string[] = [];
+  const externalRequests: string[] = [];
+  const imageRequests: string[] = [];
+  let localCoverRequests = 0;
+  let missingCoverRequests = 0;
+  page.on("request", (request) => {
+    if (
+      request.method() === "GET" &&
+      request.url().includes("/api/v1/contents?") &&
+      request.url().includes("page_size=8")
+    ) {
+      contentRequests.push(request.url());
+    }
+    if (request.resourceType() === "image") imageRequests.push(request.url());
+  });
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: items },
+    nodesByKb: {
+      [kb.id]: [makeTopicNode(kb.id, "topic-one", "学习方法")],
+    },
+    knowledgePointsByKb: { [kb.id]: 12 },
+    jobsByKb: { [kb.id]: [] },
+  });
+  await page.route(
+    /^https?:\/\/(?!127\.0\.0\.1(?::\d+)?\/|localhost(?::\d+)?\/)/,
+    async (route) => {
+      externalRequests.push(route.request().url());
+      await route.fulfill({ status: 404, body: "" });
+    },
+  );
+  await page.route("**/local-cover.svg", async (route) => {
+    localCoverRequests += 1;
+    await route.fulfill({
+      status: 200,
+      contentType: "image/svg+xml",
+      body: localSvg,
+    });
+  });
+  await page.route("**/missing-cover.png", async (route) => {
+    missingCoverRequests += 1;
+    await route.fulfill({ status: 404, body: "" });
+  });
+  const sidebar = page.getByRole("complementary", { name: "工作区导航" });
+  await sidebar.getByRole("button", { name: "我的资料", exact: true }).click();
+  await expect(page.getByText("共 12 份资料", { exact: false })).toBeVisible();
+  const search = page.getByRole("textbox", { name: "在当前知识库中筛选" });
+  await search.fill("检索资料");
+  await page.getByRole("combobox", { name: "章节筛选" }).press("ArrowDown");
+  await page.getByTitle("学习方法（含子章节）", { exact: true }).click();
+  await page.getByRole("button", { name: "筛选", exact: true }).click();
+  await page.getByRole("combobox", { name: "内容来源" }).press("ArrowDown");
+  await page.getByTitle("文本", { exact: true }).click();
+  await page.getByRole("combobox", { name: "整理状态" }).press("ArrowDown");
+  await page.getByTitle("已整理", { exact: true }).click();
+  await page.getByRole("button", { name: /完\s*成/ }).click();
+  await page.getByRole("combobox", { name: "内容排序" }).press("ArrowDown");
+  await page.getByTitle("按标题排序", { exact: true }).click();
+  await expect(page.locator(".active-filter-chips")).toContainText("关键词：检索资料");
+  await expect(page.locator(".active-filter-chips")).toContainText("章节：学习方法");
+  await page.locator(".ant-pagination-item-2").click();
+  await expect(page.getByText("检索资料 08", { exact: true })).toBeVisible();
+  await expect(page.locator(".ant-pagination-item-active")).toHaveText("2");
+  const requestsBeforeToggle = contentRequests.length;
+  const lastUrlBeforeToggle = contentRequests[contentRequests.length - 1];
+
+  await page.getByRole("button", { name: "卡片视图", exact: true }).click();
+  await expect(page.locator(".content-grid")).toBeVisible();
+  await expect(page.locator(".content-card")).toHaveCount(4);
+  await expect(search).toHaveValue("检索资料");
+  await expect(page.locator(".active-filter-chips")).toContainText("来源：文本");
+  await expect(page.locator(".active-filter-chips")).toContainText("状态：已整理");
+  await expect(page.locator(".ant-pagination-item-active")).toHaveText("2");
+  expect(contentRequests.length).toBe(requestsBeforeToggle);
+  expect(contentRequests[contentRequests.length - 1]).toBe(lastUrlBeforeToggle);
+  await expect
+    .poll(() => page.locator(".content-card-image img").count())
+    .toBe(1);
+  expect(localCoverRequests).toBe(1);
+  await expect.poll(() => missingCoverRequests).toBe(1);
+  const pageOrigin = new URL(page.url()).origin;
+  expect(externalRequests).toEqual([]);
+  expect(imageRequests.length).toBeGreaterThan(0);
+  expect(
+    imageRequests.every((url) => new URL(url).origin === pageOrigin),
+  ).toBe(true);
+  expect(
+    await page
+      .locator(".content-card-image img")
+      .evaluate((element) => (element as HTMLImageElement).complete),
+  ).toBe(true);
+  const safeCard = page
+    .locator(".content-card")
+    .filter({ hasText: "检索资料 08" });
+  await expect(safeCard.locator(".content-card-image img")).toHaveCount(1);
+  const externalCard = page
+    .locator(".content-card")
+    .filter({ hasText: "检索资料 09" });
+  await expect(externalCard.locator("img")).toHaveCount(0);
+  await expect(externalCard.locator(".content-source-icon")).toBeVisible();
+  const brokenCard = page
+    .locator(".content-card")
+    .filter({ hasText: "检索资料 10" });
+  await expect(brokenCard.locator("img")).toHaveCount(0);
+  await expect(brokenCard.locator(".content-source-icon")).toBeVisible();
+  await expect(
+    page.locator(".content-card").filter({ hasText: longTitle }),
+  ).toContainText("第 12 份资料的摘要内容。");
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth + 1,
+    ),
+  ).toBe(true);
+  await page.screenshot({
+    path: testInfo.outputPath("p2-materials-card-view.png"),
+    fullPage: false,
+    animations: "disabled",
+  });
+
+  await page.getByRole("button", { name: "列表视图", exact: true }).click();
+  await expect(page.locator(".materials-list")).toBeVisible();
+  await expect(search).toHaveValue("检索资料");
+  await expect(page.locator(".active-filter-chips")).toContainText("章节：学习方法");
+  await expect(page.locator(".ant-pagination-item-active")).toHaveText("2");
+  expect(contentRequests.length).toBe(requestsBeforeToggle);
+});
+
+test("materials delayed cross-library responses and failure retry are isolated", async ({
+  page,
+}) => {
+  let releaseA!: () => void;
+  const gateA = new Promise<void>((resolve) => {
+    releaseA = resolve;
+  });
+  let gateStarted = false;
+  let failNextB = false;
+  const nonGetRequests: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() !== "GET") nonGetRequests.push(request.url());
+  });
+  await mockP0Workspace(page, {
+    kbs: [kb, kbTwo],
+    contentsByKb: {
+      [kb.id]: [makeMockContent(kb.id, 0, "A资料")],
+      [kbTwo.id]: [makeMockContent(kbTwo.id, 0, "B资料")],
+    },
+    knowledgePointsByKb: { [kb.id]: 1, [kbTwo.id]: 1 },
+    jobsByKb: { [kb.id]: [], [kbTwo.id]: [] },
+    intercept: async ({ path, method, url, route, respond, kbId }) => {
+      if (
+        path !== "/contents" ||
+        method !== "GET" ||
+        url.searchParams.get("page_size") !== "8"
+      ) {
+        return "continue";
+      }
+      if (kbId === kb.id && !gateStarted) {
+        gateStarted = true;
+        await gateA;
+        await respond([makeMockContent(kb.id, 9, "迟到A资料")], 1);
+        return "handled";
+      }
+      if (kbId === kbTwo.id && failNextB) {
+        failNextB = false;
+        await route.fulfill({
+          status: 500,
+          json: { code: "ERROR", message: "资料服务暂不可用", data: null },
+        });
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  const sidebar = page.getByRole("complementary", { name: "工作区导航" });
+  await sidebar.getByRole("button", { name: "我的资料", exact: true }).click();
+  await expect.poll(() => gateStarted).toBe(true);
+  await switchLibrary(page, kbTwo.name);
+  await expect(page.locator(".workspace-topbar")).toContainText(kbTwo.name);
+  await expect(page.getByText("B资料", { exact: true })).toBeVisible();
+  releaseA();
+  await page.waitForTimeout(150);
+  await expect(page.getByText("迟到A资料", { exact: true })).toHaveCount(0);
+  await expect(page.getByText("B资料", { exact: true })).toBeVisible();
+
+  failNextB = true;
+  await page
+    .getByRole("textbox", { name: "在当前知识库中筛选" })
+    .fill("B");
+  const alert = page.locator(".materials-view .ant-alert");
+  await expect(alert).toContainText("资料服务暂不可用");
+  await alert.getByRole("button", { name: /重\s*试/ }).click();
+  await expect(page.getByText("B资料", { exact: true })).toBeVisible();
+  await expect(page.locator(".materials-view .ant-alert")).toHaveCount(0);
+  expect(
+    nonGetRequests.filter(
+      (url) =>
+        url.includes("/organization/") ||
+        url.includes("/templates/preview") ||
+        url.includes("/llm/test") ||
+        url.includes("/points/ask") ||
+        (url.includes("/contents/") && url.includes("/process")),
+    ),
+  ).toEqual([]);
+});
+
+test("materials mobile keyboard filters, view toggle, empty search and add action avoid overflow", async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const longTitle =
+    "手机窄屏下也需要完整换行展示的超长资料标题名称示例";
+  const nonGetRequests: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() !== "GET") nonGetRequests.push(request.url());
+  });
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: {
+      [kb.id]: [
+        makeMockContent(kb.id, 0, longTitle),
+        makeMockContent(kb.id, 1, "手机失败资料", "failed", null),
+      ],
+    },
+    nodesByKb: {
+      [kb.id]: [makeTopicNode(kb.id, "topic-one", "学习方法")],
+    },
+    knowledgePointsByKb: { [kb.id]: 2 },
+    jobsByKb: { [kb.id]: [] },
+  });
+  await page.getByRole("button", { name: "打开侧栏" }).click();
+  await page.getByRole("button", { name: "我的资料", exact: true }).click();
+  await expect(page.getByText(longTitle, { exact: true })).toBeVisible();
+  await expect(page.getByText("手机失败资料", { exact: true })).toBeVisible();
+  const filterButton = page.getByRole("button", { name: "筛选", exact: true });
+  await filterButton.focus();
+  await page.keyboard.press("Enter");
+  await expect(filterButton).toHaveAttribute("aria-expanded", "true");
+  await expect(page.locator("#materials-filter-panel")).toBeVisible();
+  await page.getByRole("combobox", { name: "整理状态" }).press("ArrowDown");
+  await page.getByTitle("整理失败", { exact: true }).click();
+  const doneButton = page.getByRole("button", { name: /完\s*成/ });
+  await doneButton.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#materials-filter-panel")).toHaveCount(0);
+  await expect(page.locator(".active-filter-chips")).toContainText("状态：整理失败");
+  await expect(page.getByText("手机失败资料", { exact: true })).toBeVisible();
+  await expect(page.getByText(longTitle, { exact: true })).toHaveCount(0);
+  const removeChip = page.getByRole("button", {
+    name: "移除筛选：状态：整理失败",
+    exact: true,
+  });
+  await removeChip.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".active-filter-chips")).toHaveCount(0);
+  await expect(page.getByText(longTitle, { exact: true })).toBeVisible();
+
+  const cardButton = page.getByRole("button", { name: "卡片视图", exact: true });
+  await cardButton.focus();
+  await page.keyboard.press("Space");
+  await expect(page.locator(".content-grid")).toBeVisible();
+  await expect(cardButton).toHaveAttribute("aria-pressed", "true");
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth + 1,
+    ),
+  ).toBe(true);
+  const listButton = page.getByRole("button", { name: "列表视图", exact: true });
+  await listButton.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".materials-list")).toBeVisible();
+
+  const search = page.getByRole("textbox", { name: "在当前知识库中筛选" });
+  await search.fill("不存在的检索词");
+  await expect(page.getByText("没有符合筛选的资料")).toBeVisible();
+  await page
+    .locator(".content-empty")
+    .getByRole("button", { name: "清除筛选", exact: true })
+    .click();
+  await expect(search).toHaveValue("");
+  await expect(page.getByText(longTitle, { exact: true })).toBeVisible();
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth + 1,
+    ),
+  ).toBe(true);
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.screenshot({
+    path: testInfo.outputPath("p2-materials-mobile.png"),
+    fullPage: false,
+    animations: "disabled",
+  });
+  expect(
+    nonGetRequests.filter(
+      (url) =>
+        url.includes("/organization/") ||
+        url.includes("/templates/preview") ||
+        url.includes("/llm/test") ||
+        url.includes("/points/ask") ||
+        (url.includes("/contents/") && url.includes("/process")),
+    ),
+  ).toEqual([]);
+});
+
+test("materials empty library keeps add action and first-layer controls without overflow", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [] },
+    knowledgePointsByKb: { [kb.id]: 0 },
+    jobsByKb: { [kb.id]: [] },
+  });
+  await page.getByRole("button", { name: "打开侧栏" }).click();
+  await page.getByRole("button", { name: "我的资料", exact: true }).click();
+  await expect(page.getByText("共 0 份资料", { exact: false })).toBeVisible();
+  await expect(page.getByText("这里还空着，收进第一份资料吧")).toBeVisible();
+  await expect(
+    page.getByRole("textbox", { name: "在当前知识库中筛选" }),
+  ).toBeVisible();
+  await expect(page.getByRole("button", { name: "筛选", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "卡片视图", exact: true })).toBeVisible();
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth + 1,
+    ),
+  ).toBe(true);
+  await page
+    .locator(".content-empty")
+    .getByRole("button", { name: "添加资料", exact: true })
+    .click();
+  await expect(page.locator(".ant-drawer-content")).toContainText("资料标题");
+});
+
+test("materials filter keyboard focus returns to trigger and adjacent chips at 320px", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  const writes: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() !== "GET") writes.push(request.url());
+  });
+  await mockP0Workspace(page, {
+    kbs: [kb, kbTwo],
+    contentsByKb: {
+      [kb.id]: [
+        makeMockContent(
+          kb.id,
+          0,
+          "较长标题用来检查三百二十像素显示完整内容",
+        ),
+        makeMockContent(kb.id, 1, "只有这条失败", "failed", null),
+      ],
+      [kbTwo.id]: [],
+    },
+    knowledgePointsByKb: { [kb.id]: 2, [kbTwo.id]: 0 },
+    jobsByKb: { [kb.id]: [], [kbTwo.id]: [] },
+  });
+  await page.getByRole("button", { name: "打开侧栏" }).click();
+  await page.getByRole("button", { name: "我的资料", exact: true }).click();
+  await expect(page.getByText("只有这条失败", { exact: true })).toBeVisible();
+  const filter = page.getByRole("button", { name: "筛选", exact: true });
+  const panel = page.locator("#materials-filter-panel");
+  await filter.focus();
+  await page.keyboard.press("Enter");
+  await expect(panel).toBeVisible();
+  const status = page.getByRole("combobox", { name: "整理状态" });
+  await status.focus();
+  await page.keyboard.press("ArrowDown");
+  for (let index = 0; index < 4; index += 1) {
+    await page.keyboard.press("ArrowDown");
+  }
+  await page.keyboard.press("Enter");
+  await expect(
+    page.getByRole("button", {
+      name: "移除筛选：状态：整理失败",
+      exact: true,
+    }),
+  ).toBeVisible();
+  await page.getByRole("combobox", { name: "内容来源" }).press("ArrowDown");
+  await page.getByTitle("文本", { exact: true }).click();
+  await expect(panel).toBeVisible();
+  const done = page.getByRole("button", { name: /完\s*成/ });
+  await done.focus();
+  await page.keyboard.press("Enter");
+  await expect(panel).toHaveCount(0);
+  await expect(filter).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("combobox", { name: "内容排序" })).toBeFocused();
+
+  await filter.focus();
+  await page.keyboard.press("Enter");
+  await expect(panel).toBeVisible();
+  await page.getByRole("combobox", { name: "整理状态" }).focus();
+  await page.keyboard.press("Escape");
+  await expect(panel).toHaveCount(0);
+  await expect(filter).toBeFocused();
+
+  const removeSource = page.getByRole("button", {
+    name: "移除筛选：来源：文本",
+    exact: true,
+  });
+  const removeStatus = page.getByRole("button", {
+    name: "移除筛选：状态：整理失败",
+    exact: true,
+  });
+  await expect(removeSource).toBeVisible();
+  await expect(removeStatus).toBeVisible();
+  await removeSource.focus();
+  await page.keyboard.press("Enter");
+  await expect(removeSource).toHaveCount(0);
+  await expect(removeStatus).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(
+    page.getByRole("button", { name: "清除全部", exact: true }),
+  ).toBeFocused();
+  await removeStatus.focus();
+  await page.keyboard.press("Enter");
+  await expect(removeStatus).toHaveCount(0);
+  await expect(filter).toBeFocused();
+
+  await filter.press("Enter");
+  await page.getByRole("combobox", { name: "整理状态" }).press("ArrowDown");
+  await page.getByTitle("整理失败", { exact: true }).click();
+  await page.getByRole("button", { name: /完\s*成/ }).click();
+  await expect(filter).toBeFocused();
+  const clearAll = page.getByRole("button", { name: "清除全部", exact: true });
+  await clearAll.focus();
+  await page.keyboard.press("Enter");
+  await expect(clearAll).toHaveCount(0);
+  await expect(filter).toBeFocused();
+
+  const search = page.getByRole("textbox", { name: "在当前知识库中筛选" });
+  await search.fill("没有的筛选词");
+  await expect(page.getByText("没有符合筛选的资料")).toBeVisible();
+  const clearEmpty = page
+    .locator(".content-empty")
+    .getByRole("button", { name: "清除筛选", exact: true });
+  await clearEmpty.focus();
+  await page.keyboard.press("Enter");
+  await expect(search).toHaveValue("");
+  await expect(filter).toBeFocused();
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(321);
+
+  await page.getByRole("button", { name: "打开侧栏" }).click();
+  await switchLibrary(page, kbTwo.name);
+  await expect(page.getByText("这里还空着，收进第一份资料吧")).toBeVisible();
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(321);
+  expect(writes).toEqual([]);
 });

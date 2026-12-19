@@ -845,7 +845,7 @@ export function OverviewView({
                 ? "正在读取统计"
                 : statsUnavailable
                   ? "统计暂时不可用"
-                  : "份资料已收进当前知识库"}
+                  : "份资料"}
             </small>
           </div>
         </article>
@@ -879,7 +879,7 @@ export function OverviewView({
                 ? "正在读取统计"
                 : statsUnavailable
                   ? "统计暂时不可用"
-                  : "由 AI 提炼和连接"}
+                  : "由 AI 提炼"}
             </small>
           </div>
         </article>
