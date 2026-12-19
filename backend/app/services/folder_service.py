@@ -78,15 +78,58 @@ class FolderService:
         await self.db.flush()
 
     async def resolve_scope(
-        self, user_id, kb_id=None, kb_ids=None, folder_id=None, topic_id=None
+        self,
+        user_id,
+        kb_id=None,
+        kb_ids=None,
+        folder_id=None,
+        topic_id=None,
+        content_ids=None,
     ):
+        from app.models.content_item import ContentItem
         from app.services.knowledge_base_service import KnowledgeBaseService
         from app.services.topic_service import TopicService
 
-        if sum([bool(kb_id), kb_ids is not None, bool(folder_id)]) > 1 or (
-            topic_id and (kb_ids is not None or folder_id)
+        selectors = [
+            bool(kb_id),
+            kb_ids is not None,
+            bool(folder_id),
+            content_ids is not None,
+        ]
+        if sum(selectors) > 1 or (
+            topic_id and (kb_ids is not None or folder_id or content_ids is not None)
         ):
-            raise ValidationError("请选择单库、库集合、文件夹或章节中的一个查询范围")
+            raise ValidationError(
+                "请选择单库、库集合、文件夹、所选资料或章节中的一个查询范围"
+            )
+        if content_ids is not None:
+            if not content_ids:
+                raise ValidationError("请至少选择一份资料")
+            if any(not str(value).strip() for value in content_ids):
+                raise ValidationError("所选资料范围包含无效资料")
+            ids = list(dict.fromkeys(str(value) for value in content_ids))
+            rows = list(
+                await self.db.execute(
+                    select(ContentItem.id, ContentItem.kb_id, ContentItem.merge_status)
+                    .join(KnowledgeBase, ContentItem.kb_id == KnowledgeBase.id)
+                    .where(
+                        ContentItem.id.in_(ids),
+                        KnowledgeBase.user_id == user_id,
+                    )
+                )
+            )
+            found = {str(row.id): (str(row.kb_id), row.merge_status) for row in rows}
+            if set(found) != set(ids):
+                raise NotFoundError("所选资料不存在或已失效，请重新选择")
+            if any(status != "active" for _, status in found.values()):
+                raise ValidationError("所选资料已合并或失效，请重新选择")
+            return {
+                "kb_ids": sorted({kb for kb, _ in found.values()}),
+                "content_ids": sorted(ids),
+                "topic_id": None,
+                "folder_id": None,
+                "include_descendants": False,
+            }
         if topic_id:
             node = await TopicService(self.db).owned_node(user_id, topic_id)
             if kb_id and kb_id != str(node.kb_id):

@@ -16,9 +16,9 @@ from app.services.search_service import SearchService
 router = APIRouter()
 
 
-def _get_search_service(db: AsyncSession, llm_router: ILLMRouter, user_id=None, topic_id=None, kb_ids=None, folder_id=None) -> SearchService:
+def _get_search_service(db: AsyncSession, llm_router: ILLMRouter, user_id=None, topic_id=None, kb_ids=None, folder_id=None, content_ids=None) -> SearchService:
     """装配检索依赖链：LLM 路由 → 混合检索引擎 → 检索服务"""
-    engine = HybridSearchService(llm_router=llm_router, db=db, user_id=user_id, topic_id=topic_id, kb_ids=kb_ids, folder_id=folder_id)
+    engine = HybridSearchService(llm_router=llm_router, db=db, user_id=user_id, topic_id=topic_id, kb_ids=kb_ids, folder_id=folder_id, content_ids=content_ids)
     return SearchService(search_engine=engine)
 
 
@@ -30,7 +30,7 @@ async def search(
     llm_router: ILLMRouter = Depends(get_current_llm_router),
 ):
     """混合检索：向量 + 关键词融合"""
-    service = _get_search_service(db, llm_router, user_id, payload.topic_id, payload.kb_ids, payload.folder_id)
+    service = _get_search_service(db, llm_router, user_id, payload.topic_id, payload.kb_ids, payload.folder_id, payload.content_ids)
     if payload.kb_id:
         kb = await db.get(KnowledgeBase, payload.kb_id)
         if kb is None or str(kb.user_id) != user_id:
@@ -57,6 +57,7 @@ async def search(
                 score=h.score,
                 content_id=h.content_id,
                 kb_id=h.kb_id,
+                content_title=h.content_title,
                 retrieval_backend=service.engine.retrieval_backend,
             )
             for h in hits

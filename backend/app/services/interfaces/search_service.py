@@ -18,6 +18,7 @@ class SearchHit:
     score: float
     content_id: Optional[str] = None
     kb_id: Optional[str] = None
+    content_title: Optional[str] = None
 
 
 class ISearchService(ABC):

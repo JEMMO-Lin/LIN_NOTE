@@ -14,7 +14,7 @@ import { App, Button, Modal, Skeleton, Typography } from "antd";
 import { ContentDetailDrawer } from "@/components/content-detail-drawer";
 import { ImportDrawer } from "@/components/import-drawer";
 import { KnowledgeBaseModal } from "@/components/knowledge-base-modal";
-import { KnowledgeView } from "@/components/knowledge-view";
+import { KnowledgeView, type AskDraft } from "@/components/knowledge-view";
 import { MaterialsView } from "@/components/materials-view";
 import { OverviewView, type MaterialsStatusPreset } from "@/components/overview-view";
 import { SearchView } from "@/components/search-view";
@@ -25,6 +25,10 @@ import { WikiView } from "@/components/wiki-view";
 import { LibrarySpace } from "@/components/library-space";
 import { ExportView } from "@/components/export-view";
 import {
+  wikiScopeFromEntry,
+  type QuerySourceLabel,
+} from "@/components/query-scope-picker";
+import {
   ApiError,
   authApi,
   folderApi,
@@ -32,7 +36,11 @@ import {
   type Folder,
 } from "@/services/api";
 import { useAppStore } from "@/stores/app-store";
-import type { KnowledgeBase, KnowledgeBaseStats } from "@/types";
+import type {
+  KnowledgeBase,
+  KnowledgeBaseStats,
+  WikiEntry,
+} from "@/types";
 
 const VIEW_LABELS: Record<WorkspaceView, string> = {
   libraries: "我的空间",
@@ -130,6 +138,8 @@ export function Workspace() {
     nonce: number;
   } | null>(null);
   const proposalRequestSeq = useRef(0);
+  const [askDraft, setAskDraft] = useState<AskDraft | null>(null);
+  const askDraftSeq = useRef(0);
 
   const activeKnowledgeBase = useMemo(
     () =>
@@ -405,7 +415,72 @@ export function Workspace() {
       }));
     }
     setProposalRequest(null);
+    setAskDraft(null);
     setView(nextView);
+    window.requestAnimationFrame(() =>
+      window.scrollTo({ top: 0, behavior: "smooth" }),
+    );
+  };
+
+  const openAskWithSources = (sources: QuerySourceLabel[]) => {
+    if (!sources.length) return;
+    setSelectedContentId(null);
+    setImportOpen(false);
+    setProposalRequest(null);
+    askDraftSeq.current += 1;
+    setAskDraft({
+      nonce: askDraftSeq.current,
+      scope: {
+        kind: "sources",
+        contentIds: Array.from(
+          new Set(sources.map((source) => source.contentId)),
+        ),
+        sources,
+      },
+    });
+    setView("ask");
+    window.requestAnimationFrame(() =>
+      window.scrollTo({ top: 0, behavior: "smooth" }),
+    );
+  };
+
+  const openWikiReuse = (entry: WikiEntry) => {
+    const scope = wikiScopeFromEntry(entry);
+    if (!scope) return;
+    let targetKbId = activeKnowledgeBaseId;
+    if (scope.kind === "current") {
+      if (
+        !entry.kb_id ||
+        !knowledgeBases.some((kb) => kb.id === entry.kb_id)
+      ) {
+        return;
+      }
+      targetKbId = entry.kb_id;
+    } else if (scope.kind === "topic" || scope.kind === "sources") {
+      if (
+        entry.kb_id &&
+        knowledgeBases.some((kb) => kb.id === entry.kb_id)
+      ) {
+        targetKbId = entry.kb_id;
+      }
+    }
+    if (
+      targetKbId &&
+      targetKbId !== activeKnowledgeBaseId &&
+      knowledgeBases.some((kb) => kb.id === targetKbId)
+    ) {
+      setActiveKnowledgeBaseId(targetKbId);
+    }
+    setSelectedContentId(null);
+    setImportOpen(false);
+    setProposalRequest(null);
+    askDraftSeq.current += 1;
+    setAskDraft({
+      nonce: askDraftSeq.current,
+      question: entry.question,
+      scope,
+    });
+    setView("ask");
     window.requestAnimationFrame(() =>
       window.scrollTo({ top: 0, behavior: "smooth" }),
     );
@@ -441,7 +516,10 @@ export function Workspace() {
   const changeKnowledgeBase = (id: string) => {
     const switching = id !== activeKnowledgeBaseId;
     const libraryView = LIBRARY_VIEWS.includes(view);
-    if (switching) setActiveKnowledgeBaseId(id);
+    if (switching) {
+      setActiveKnowledgeBaseId(id);
+      setAskDraft(null);
+    }
     if (!switching && libraryView) return;
     setSelectedContentId(null);
     setImportOpen(false);
@@ -672,6 +750,7 @@ export function Workspace() {
                   knowledgeBases={knowledgeBases}
                   activeKnowledgeBaseId={activeKnowledgeBaseId}
                   onOpenContent={setSelectedContentId}
+                  onAskWithSources={openAskWithSources}
                 />
               )}
               {(view === "knowledge" || view === "ask") && (
@@ -682,9 +761,11 @@ export function Workspace() {
                   mode={view === "ask" ? "ask" : "tree"}
                   onOpenContent={setSelectedContentId}
                   onImport={() => setImportOpen(true)}
+                  onOpenWiki={() => changeView("wiki")}
                   openProposalRequest={
                     view === "knowledge" ? proposalRequest : null
                   }
+                  askDraft={view === "ask" ? askDraft : null}
                 />
               )}
               {view === "templates" && (
@@ -697,7 +778,10 @@ export function Workspace() {
                 <WikiView
                   key={activeKnowledgeBaseId}
                   knowledgeBase={activeKnowledgeBase}
+                  knowledgeBases={knowledgeBases}
+                  folders={folders}
                   onOpenContent={setSelectedContentId}
+                  onReuse={openWikiReuse}
                 />
               )}
               {view === "settings" && (

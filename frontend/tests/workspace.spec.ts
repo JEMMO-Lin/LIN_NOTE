@@ -974,6 +974,13 @@ async function mockP0Workspace(
     ).map(([key, list]) => [key, list.map((item) => ({ ...item }))]),
   );
   const nodesByKb = options.nodesByKb ?? {};
+  const wikiByKb: Record<string, Array<Record<string, unknown>>> =
+    Object.fromEntries(
+      Object.entries(options.wikiByKb ?? {}).map(([key, list]) => [
+        key,
+        list.map((entry) => ({ ...entry })),
+      ]),
+    );
   await page.addInitScript(
     ({ collapsed, onboardingDone }) => {
       localStorage.setItem("knowflow-token", "test-session");
@@ -1124,9 +1131,31 @@ async function mockP0Workspace(
     if (path === "/wiki" && method === "GET") {
       const kbId = url.searchParams.get("kb_id");
       const list = kbId
-        ? options.wikiByKb?.[kbId] || []
-        : Object.values(options.wikiByKb || {}).flat();
+        ? wikiByKb[kbId] || []
+        : Object.values(wikiByKb).flat();
       return respond(list, list.length);
+    }
+    const wikiMatch = path.match(/^\/wiki\/([^/]+)$/);
+    if (wikiMatch) {
+      const entryId = wikiMatch[1];
+      for (const list of Object.values(wikiByKb)) {
+        const index = list.findIndex((entry) => entry.id === entryId);
+        if (index === -1) continue;
+        if (method === "DELETE") {
+          list.splice(index, 1);
+          return respond(null);
+        }
+        if (method === "PATCH" && payload) {
+          const updated = { ...list[index], ...payload };
+          list[index] = updated;
+          return respond(updated);
+        }
+        return respond(list[index]);
+      }
+      return route.fulfill({
+        status: 404,
+        json: { code: "NOT_FOUND", message: "精选问答条目不存在", data: null },
+      });
     }
     if (path === "/points" && method === "GET") return respond([], 0);
     if (path === "/points/ask" && method === "POST") {
@@ -1391,8 +1420,8 @@ test("switching libraries preserves the applicable page, clears old state and ig
     .click();
   await expect(page.getByRole("heading", { name: "搜索", exact: true })).toBeVisible();
   await expect(page.locator(".search-heading")).toContainText(kbTwo.name);
-  await page.getByPlaceholder(/我收藏过哪些/).fill("构图");
-  await page.getByPlaceholder(/我收藏过哪些/).press("Enter");
+  await page.getByPlaceholder(/用户访谈方法/).fill("构图");
+  await page.getByPlaceholder(/用户访谈方法/).press("Enter");
   await expect(page.getByText("来自绘画知识库的知识点", { exact: true })).toBeVisible();
   expect(searchCalls.length).toBe(1);
   expect(searchCalls[0].kb_id).toBe(kbTwo.id);
@@ -9139,4 +9168,1355 @@ test("retry delete tree response is discarded after leaving knowledge page", asy
   await expect(page.locator(".delete-error-alert")).toHaveCount(0);
   expect(deleteUrls).toEqual([]);
   expect(pageErrors).toEqual([]);
+});
+
+test("search focuses existing materials and isolates condition changes, failures and late results", async ({
+  page,
+}, testInfo) => {
+  const searchCalls: Array<Record<string, unknown>> = [];
+  let releaseOldSearch!: () => void;
+  const oldSearchGate = new Promise<void>((resolve) => {
+    releaseOldSearch = resolve;
+  });
+  let call = 0;
+  await mockP0Workspace(page, {
+    kbs: [kb, kbTwo],
+    contentsByKb: {
+      [kb.id]: [makeMockContent(kb.id, 0, "访谈方法")],
+      [kbTwo.id]: [makeMockContent(kbTwo.id, 0, "复盘方法")],
+    },
+    nodesByKb: {
+      [kb.id]: [
+        makeTopicNode(kb.id, "topic-parent", "访谈研究"),
+        makeTopicNode(kb.id, "topic-child", "追问技巧", "topic-parent"),
+      ],
+    },
+    folders: [
+      {
+        id: "folder-one",
+        name: "研究资料",
+        position: 0,
+        auto_classify: false,
+        version: 0,
+      },
+    ],
+    searchHandler: async (payload, route) => {
+      searchCalls.push(payload);
+      call += 1;
+      if (call === 1) {
+        await route.fulfill({
+          json: {
+            code: "OK",
+            message: "",
+            data: [
+              {
+                point_id: "p-a",
+                title: "访谈追问",
+                content: "先问真实经历",
+                score: 0.9,
+                content_id: "kb-one-content-0",
+                kb_id: kb.id,
+                content_title: "访谈方法",
+                retrieval_backend: "local",
+              },
+            ],
+            total: 1,
+          },
+        });
+        return;
+      }
+      if (call === 2) {
+        await oldSearchGate;
+        await route.fulfill({
+          json: {
+            code: "OK",
+            message: "",
+            data: [
+              {
+                point_id: "late",
+                title: "迟到旧结果",
+                content: "旧结果",
+                score: 0.8,
+                content_id: "late-content",
+                kb_id: kb.id,
+              },
+            ],
+            total: 1,
+          },
+        });
+        return;
+      }
+      if (call === 3) {
+        await route.fulfill({
+          json: {
+            code: "OK",
+            message: "",
+            data: [
+              {
+                point_id: "p-b",
+                title: "多库结果",
+                content: "来自绘画库",
+                score: 0.7,
+                content_id: "kb-two-content-0",
+                kb_id: kbTwo.id,
+                content_title: "复盘方法",
+              },
+            ],
+            total: 1,
+          },
+        });
+        return;
+      }
+      if (call === 4) {
+        await route.fulfill({
+          status: 500,
+          json: { code: "ERROR", message: "检索服务暂不可用", data: null },
+        });
+        return;
+      }
+      await route.fulfill({
+        json: { code: "OK", message: "", data: [], total: 0 },
+      });
+    },
+  });
+  await page
+    .locator(".workspace-topbar")
+    .getByRole("button", { name: "打开搜索", exact: true })
+    .click();
+  await expect(page.getByRole("heading", { name: "搜索", exact: true })).toBeVisible();
+  await expect(page.getByText("检索已有资料和知识点", { exact: true })).toBeVisible();
+  await expect(page.getByText("带着来源去提问", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "用户访谈方法", exact: true }).click();
+  await expect(page.getByPlaceholder(/用户访谈方法/)).toHaveValue("用户访谈方法");
+  expect(searchCalls.length).toBe(0);
+  await page.getByRole("button", { name: "搜索", exact: true }).click();
+  await expect(page.getByText("访谈追问", { exact: true })).toBeVisible();
+  await expect(page.locator(".result-card")).toContainText(
+    "来源库：测试知识库 · 来源资料：访谈方法",
+  );
+  await page.screenshot({
+    path: testInfo.outputPath("p1-search-results.png"),
+    fullPage: true,
+    animations: "disabled",
+  });
+  expect(searchCalls[0]).toEqual({
+    query: "用户访谈方法",
+    kb_id: kb.id,
+    mode: "hybrid",
+    top_k: 20,
+  });
+
+  await page.getByRole("combobox", { name: "搜索方式" }).press("ArrowDown");
+  await page.getByTitle("精确关键词", { exact: true }).click();
+  await expect(page.getByText("访谈追问", { exact: true })).toHaveCount(0);
+  await expect(page.locator(".search-suggestions")).toBeVisible();
+
+  await page.getByPlaceholder(/用户访谈方法/).fill("访谈");
+  await page.getByPlaceholder(/用户访谈方法/).press("Enter");
+  await expect.poll(() => searchCalls.length).toBe(2);
+  await page.getByRole("combobox", { name: "查询范围类型" }).press("ArrowDown");
+  await page.getByTitle("多个知识库", { exact: true }).click();
+  await page.getByRole("combobox", { name: "选择多个知识库" }).click();
+  await page.getByTitle(kbTwo.name, { exact: true }).click();
+  await page.keyboard.press("Escape");
+  releaseOldSearch();
+  await page.waitForTimeout(150);
+  await expect(page.getByText("迟到旧结果", { exact: true })).toHaveCount(0);
+  await expect(page.locator(".search-suggestions")).toBeVisible();
+  await page.getByRole("button", { name: "搜索", exact: true }).click();
+  await expect(page.getByText("多库结果", { exact: true })).toBeVisible();
+  expect(searchCalls[2]).toEqual({
+    query: "访谈",
+    kb_ids: [kbTwo.id],
+    mode: "keyword",
+    top_k: 20,
+  });
+
+  await page.getByRole("combobox", { name: "查询范围类型" }).press("ArrowDown");
+  await page.getByTitle("搜索整个文件夹", { exact: true }).click();
+  await expect(page.getByText("多库结果", { exact: true })).toHaveCount(0);
+  expect(searchCalls.length).toBe(3);
+  await page.getByRole("combobox", { name: "选择文件夹" }).click();
+  await page.getByTitle("研究资料", { exact: true }).click();
+  await page.getByPlaceholder(/用户访谈方法/).fill("失败检索");
+  await page.getByRole("button", { name: "搜索", exact: true }).click();
+  const resultAlert = page.locator(".search-results .ant-alert");
+  await expect(resultAlert).toContainText("检索服务暂不可用");
+  await expect(page.locator(".search-results")).not.toContainText("找到 0 个");
+  expect(searchCalls[3]).toEqual({
+    query: "失败检索",
+    folder_id: "folder-one",
+    mode: "keyword",
+    top_k: 20,
+  });
+  await resultAlert
+    .getByRole("button", { name: "重试搜索", exact: true })
+    .click();
+  await expect(page.locator(".content-empty")).toContainText(
+    "暂时没有找到匹配的资料或知识点",
+  );
+  expect(searchCalls[4]).toEqual(searchCalls[3]);
+
+  await page.getByRole("combobox", { name: "查询范围类型" }).press("ArrowDown");
+  await page.getByTitle("当前章节及子章节", { exact: true }).click();
+  await page.getByRole("combobox", { name: "选择章节" }).click();
+  await page
+    .getByTitle("访谈研究 → 追问技巧（含子章节）", { exact: true })
+    .click();
+  await page.getByPlaceholder(/用户访谈方法/).fill("章节搜索");
+  await page.getByRole("button", { name: "搜索", exact: true }).click();
+  await expect(page.locator(".content-empty")).toBeVisible();
+  expect(searchCalls[5]).toEqual({
+    query: "章节搜索",
+    kb_id: kb.id,
+    topic_id: "topic-child",
+    mode: "keyword",
+    top_k: 20,
+  });
+});
+
+test("search results carry explicit material scope into ask without auto submission", async ({
+  page,
+}, testInfo) => {
+  const askCalls: Array<Record<string, unknown>> = [];
+  let releaseScopedAsk!: () => void;
+  const scopedAskGate = new Promise<void>((resolve) => {
+    releaseScopedAsk = resolve;
+  });
+  await mockP0Workspace(page, {
+    kbs: [kb, kbTwo],
+    contentsByKb: {
+      [kb.id]: [makeMockContent(kb.id, 0, "配色资料一")],
+      [kbTwo.id]: [makeMockContent(kbTwo.id, 0, "配色资料二")],
+    },
+    searchHandler: async (_payload, route) => {
+      await route.fulfill({
+        json: {
+          code: "OK",
+          message: "",
+          data: [
+            {
+              point_id: "p1",
+              title: "配色原则一",
+              content: "主色与辅助色保持层次",
+              score: 0.95,
+              content_id: "kb-one-content-0",
+              kb_id: kb.id,
+              content_title: "配色资料一",
+            },
+            {
+              point_id: "p2",
+              title: "配色原则二",
+              content: "对比色用于强调",
+              score: 0.85,
+              content_id: "kb-two-content-0",
+              kb_id: kbTwo.id,
+              content_title: "配色资料二",
+            },
+          ],
+          total: 2,
+        },
+      });
+    },
+    askHandler: async (payload, route) => {
+      askCalls.push(payload);
+      if (payload.question === "范围问题" && payload.kb_id === kb.id) {
+        await scopedAskGate;
+        await route.fulfill({
+          json: {
+            code: "OK",
+            message: "",
+            data: {
+              answer: "旧范围回答",
+              sources: [],
+              wiki_hit: false,
+              wiki_created: false,
+            },
+          },
+        });
+        return;
+      }
+      if (payload.question === "范围问题") {
+        await route.fulfill({
+          json: {
+            code: "OK",
+            message: "",
+            data: {
+              answer: "新范围回答",
+              sources: [],
+              wiki_hit: false,
+              wiki_created: false,
+            },
+          },
+        });
+        return;
+      }
+      await route.fulfill({
+        json: {
+          code: "OK",
+          message: "",
+          data: {
+            answer: "配色资料强调主次与对比。",
+            sources: [
+              {
+                point_id: "p1",
+                title: "配色原则一",
+                content: "主色与辅助色保持层次",
+                score: 0.9,
+                content_id: "kb-one-content-0",
+                kb_id: kb.id,
+                content_title: "配色资料一",
+              },
+              {
+                point_id: "p2",
+                title: "配色原则二",
+                content: "对比色用于强调",
+                score: 0.8,
+                content_id: "kb-two-content-0",
+                kb_id: kbTwo.id,
+                content_title: "配色资料二",
+              },
+            ],
+            answer_source: "rag",
+            wiki_hit: false,
+            ask_count: 1,
+            wiki_entry_id: "wiki-new",
+            wiki_created: false,
+          },
+        },
+      });
+    },
+  });
+  await page
+    .locator(".workspace-topbar")
+    .getByRole("button", { name: "打开搜索", exact: true })
+    .click();
+  await page.getByPlaceholder(/用户访谈方法/).fill("配色");
+  await page.getByPlaceholder(/用户访谈方法/).press("Enter");
+  await expect(page.getByText("配色原则一", { exact: true })).toBeVisible();
+  const askButton = page.getByRole("button", {
+    name: "根据这些资料提问",
+    exact: true,
+  });
+  await expect(askButton).toBeDisabled();
+  await page.getByRole("checkbox", { name: "选择资料：配色资料一" }).check();
+  await page.getByRole("checkbox", { name: "选择资料：配色资料二" }).check();
+  await expect(page.locator(".search-selection-bar")).toContainText(
+    "已选 2 份资料",
+  );
+  await page.screenshot({
+    path: testInfo.outputPath("p1-search-selection.png"),
+    fullPage: true,
+    animations: "disabled",
+  });
+  await askButton.click();
+  await expect(page.locator(".topbar-page")).toHaveText("AI 问答");
+  await expect(page.locator(".ask-source-scope")).toContainText("所选资料范围");
+  await expect(page.locator(".ask-source-chips")).toContainText(
+    "配色资料一 · 测试知识库",
+  );
+  await expect(page.locator(".ask-source-chips")).toContainText(
+    "配色资料二 · 绘画知识库",
+  );
+  expect(askCalls.length).toBe(0);
+  const questionBox = page.getByRole("textbox", {
+    name: "向知识库提问的问题",
+  });
+  await questionBox.fill("这些资料怎么说？");
+  await page.getByRole("button", { name: "向知识库提问", exact: true }).click();
+  await expect(page.getByText("配色资料强调主次与对比。", { exact: true })).toBeVisible();
+  expect(askCalls[0]).toEqual({
+    question: "这些资料怎么说？",
+    content_ids: ["kb-one-content-0", "kb-two-content-0"],
+    top_k: 8,
+  });
+  await expect(page.getByText("根据资料生成", { exact: true })).toBeVisible();
+  await expect(page.getByText("已保存为候选", { exact: true })).toBeVisible();
+  await expect(page.locator(".answer-sources")).toContainText("来源库：测试知识库");
+  await expect(page.locator(".answer-sources")).toContainText("来源库：绘画知识库");
+  await page.screenshot({
+    path: testInfo.outputPath("p1-ask-sources.png"),
+    fullPage: true,
+    animations: "disabled",
+  });
+  await page
+    .getByRole("button", { name: "查看引用原文：配色原则一", exact: true })
+    .click();
+  const drawer = page.locator(".ant-drawer-content").filter({ hasText: "配色资料一" });
+  await expect(drawer).toBeVisible();
+  await drawer.getByText("展开原始内容", { exact: true }).click();
+  await expect(drawer).toContainText("配色资料一的原文内容");
+  await drawer.locator(".ant-drawer-close").click();
+  await expect(page.locator(".ant-drawer-open")).toHaveCount(0);
+
+  while (await page.locator(".ask-source-chips .ant-tag-close-icon").count()) {
+    await page.locator(".ask-source-chips .ant-tag-close-icon").first().click();
+  }
+  await expect(page.locator(".ask-source-scope .scope-error")).toContainText(
+    "所选资料范围为空",
+  );
+  const callsBeforeEmpty = askCalls.length;
+  await page.getByRole("button", { name: "向知识库提问", exact: true }).click();
+  await expect(page.locator(".ask-panel .ant-alert")).toContainText(
+    "请至少保留一份所选资料，或改用知识库范围",
+  );
+  expect(askCalls.length).toBe(callsBeforeEmpty);
+
+  await page.getByRole("button", { name: "改用知识库范围", exact: true }).click();
+  await expect(page.getByRole("combobox", { name: "查询范围类型" })).toBeVisible();
+  await questionBox.fill("范围问题");
+  await page.getByRole("button", { name: "向知识库提问", exact: true }).click();
+  await expect.poll(() => askCalls.length).toBe(2);
+  await page.getByRole("combobox", { name: "查询范围类型" }).press("ArrowDown");
+  await page.getByTitle("多个知识库", { exact: true }).click();
+  await page.getByRole("combobox", { name: "选择多个知识库" }).click();
+  await page.getByTitle(kbTwo.name, { exact: true }).click();
+  await page.keyboard.press("Escape");
+  releaseScopedAsk();
+  await page.waitForTimeout(150);
+  await expect(page.getByText("旧范围回答", { exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "向知识库提问", exact: true }).click();
+  await expect(page.getByText("新范围回答", { exact: true })).toBeVisible();
+  expect(askCalls[2]).toEqual({
+    question: "范围问题",
+    kb_ids: [kbTwo.id],
+    top_k: 8,
+  });
+  await expect(page.getByText("旧范围回答", { exact: true })).toHaveCount(0);
+});
+
+test("ask keeps scoped requests, source library names, failure retry and key isolation", async ({
+  page,
+}) => {
+  const askCalls: Array<Record<string, unknown>> = [];
+  let failureAttempts = 0;
+  await mockP0Workspace(page, {
+    kbs: [kb, kbTwo],
+    contentsByKb: {
+      [kb.id]: [makeMockContent(kb.id, 0, "访谈资料")],
+      [kbTwo.id]: [makeMockContent(kbTwo.id, 0, "绘画资料")],
+    },
+    nodesByKb: {
+      [kb.id]: [
+        makeTopicNode(kb.id, "topic-parent", "学习"),
+        makeTopicNode(kb.id, "topic-child", "复盘", "topic-parent"),
+      ],
+    },
+    askHandler: async (payload, route) => {
+      askCalls.push(payload);
+      if (payload.question === "章节问题") {
+        await route.fulfill({
+          json: {
+            code: "OK",
+            message: "",
+            data: {
+              answer: "章节回答",
+              sources: [
+                {
+                  point_id: "p-cross",
+                  title: "跨库章节知识点",
+                  content: "来源内容",
+                  score: 0.8,
+                  content_id: "kb-two-content-0",
+                  kb_id: kbTwo.id,
+                  content_title: "绘画资料",
+                },
+              ],
+              answer_source: "rag",
+              wiki_hit: false,
+              wiki_created: false,
+            },
+          },
+        });
+        return;
+      }
+      if (payload.question === "多库问题") {
+        await route.fulfill({
+          json: {
+            code: "OK",
+            message: "",
+            data: {
+              answer: "多库回答",
+              sources: [],
+              wiki_hit: false,
+              wiki_created: false,
+            },
+          },
+        });
+        return;
+      }
+      if (payload.question === "失败问题" && failureAttempts === 0) {
+        failureAttempts += 1;
+        await route.fulfill({
+          status: 500,
+          json: { code: "ERROR", message: "模型服务不可用", data: null },
+        });
+        return;
+      }
+      await route.fulfill({
+        json: {
+          code: "OK",
+          message: "",
+          data: {
+            answer: "重试成功",
+            sources: [],
+            wiki_hit: false,
+            wiki_created: false,
+          },
+        },
+      });
+    },
+  });
+  const sidebar = page.getByRole("complementary", { name: "工作区导航" });
+  await sidebar.getByRole("button", { name: "AI 问答", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "AI 问答", exact: true })).toBeVisible();
+  expect(askCalls.length).toBe(0);
+  await page.getByRole("combobox", { name: "查询范围类型" }).press("ArrowDown");
+  await page.getByTitle("当前章节及子章节", { exact: true }).click();
+  await page.getByRole("combobox", { name: "选择章节" }).click();
+  await page.getByTitle("学习 → 复盘（含子章节）", { exact: true }).click();
+  await page.getByRole("textbox").fill("章节问题");
+  await page.getByRole("button", { name: "向知识库提问", exact: true }).click();
+  await expect(page.getByText("章节回答", { exact: true })).toBeVisible();
+  expect(askCalls[0]).toEqual({
+    question: "章节问题",
+    kb_id: kb.id,
+    topic_id: "topic-child",
+    top_k: 8,
+  });
+  await expect(page.locator(".answer-sources")).toContainText("来源库：绘画知识库");
+
+  await page.getByRole("combobox", { name: "查询范围类型" }).press("ArrowDown");
+  await page.getByTitle("多个知识库", { exact: true }).click();
+  await page.getByRole("combobox", { name: "选择多个知识库" }).click();
+  await page
+    .locator(".ant-select-item-option")
+    .filter({ hasText: kb.name })
+    .click();
+  await page
+    .locator(".ant-select-item-option")
+    .filter({ hasText: kbTwo.name })
+    .click();
+  await page.keyboard.press("Escape");
+  await page.getByRole("textbox").fill("多库问题");
+  await page.getByRole("button", { name: "向知识库提问", exact: true }).click();
+  await expect(page.getByText("多库回答", { exact: true })).toBeVisible();
+  expect(askCalls[1].question).toBe("多库问题");
+  expect(
+    [...((askCalls[1].kb_ids as string[]) || [])].sort(),
+  ).toEqual([kb.id, kbTwo.id].sort());
+  expect(askCalls[1].top_k).toBe(8);
+
+  await page.getByRole("textbox").fill("失败问题");
+  const callsBeforeFailure = askCalls.length;
+  await page.getByRole("button", { name: "向知识库提问", exact: true }).click();
+  const askAlert = page.locator(".ask-panel .ant-alert");
+  await expect(askAlert).toContainText("回答生成失败");
+  await expect(askAlert).toContainText("模型服务不可用");
+  expect(askCalls.length).toBe(callsBeforeFailure + 1);
+  await expect(page.getByText("多库回答", { exact: true })).toHaveCount(0);
+  await askAlert.getByRole("button", { name: "重试提问", exact: true }).click();
+  await expect(page.getByText("重试成功", { exact: true })).toBeVisible();
+  expect(askCalls.length).toBe(callsBeforeFailure + 2);
+});
+
+test("wiki shows real scope and source details, supports filters, publish toggle and scoped reuse", async ({
+  page,
+}, testInfo) => {
+  const askCalls: Array<Record<string, unknown>> = [];
+  const wikiPatches: Array<Record<string, unknown>> = [];
+  page.on("request", (request) => {
+    if (
+      request.url().includes("/wiki/") &&
+      request.method() === "PATCH" &&
+      request.postData()
+    ) {
+      try {
+        wikiPatches.push(request.postDataJSON());
+      } catch {
+        // ignore malformed test capture
+      }
+    }
+  });
+  await mockP0Workspace(page, {
+    kbs: [kb, kbTwo],
+    contentsByKb: {
+      [kb.id]: [makeMockContent(kb.id, 0, "配色资料")],
+      [kbTwo.id]: [makeMockContent(kbTwo.id, 0, "绘画资料")],
+    },
+    wikiByKb: {
+      [kb.id]: [
+        {
+          ...makeWikiEntry(kb.id, "wiki-cand", "候选问题", "候选答案", false),
+          ask_count: 2,
+          query_scope: {
+            kb_ids: [kb.id],
+            content_ids: ["kb-one-content-0"],
+          },
+          sources: [
+            {
+              point_id: "p1",
+              title: "配色知识点",
+              content: "配色知识内容",
+              score: 0.8,
+              content_id: "kb-one-content-0",
+              kb_id: kb.id,
+              content_title: "配色资料",
+            },
+          ],
+        },
+        {
+          ...makeWikiEntry(kb.id, "wiki-pub", "已发布问题", "已发布答案", true),
+          ask_count: 5,
+          query_scope: { kb_ids: [kb.id, kbTwo.id] },
+          sources: [
+            {
+              point_id: "p2",
+              title: "绘画知识点",
+              content: "绘画知识内容",
+              score: 0.9,
+              content_id: "kb-two-content-0",
+              kb_id: kbTwo.id,
+              content_title: "绘画资料",
+            },
+          ],
+        },
+      ],
+    },
+    askHandler: async (payload, route) => {
+      askCalls.push(payload);
+      await route.fulfill({
+        json: {
+          code: "OK",
+          message: "",
+          data: {
+            answer: "已发布答案",
+            sources: [
+              {
+                point_id: "p2",
+                title: "绘画知识点",
+                content: "绘画知识内容",
+                score: 0.9,
+                content_id: "kb-two-content-0",
+                kb_id: kbTwo.id,
+                content_title: "绘画资料",
+              },
+            ],
+            answer_source: "wiki",
+            wiki_hit: true,
+            ask_count: 6,
+            wiki_entry_id: "wiki-pub",
+            wiki_created: false,
+          },
+        },
+      });
+    },
+  });
+  const sidebar = page.getByRole("complementary", { name: "工作区导航" });
+  await sidebar.getByRole("button", { name: "精选问答", exact: true }).click();
+  await expect(page.locator(".wiki-view")).toContainText("不保存逐轮对话历史");
+  await expect(page.locator(".wiki-filter-row")).toContainText(
+    "共 2 条：候选 1 · 已发布 1",
+  );
+  const candidate = page.locator(".wiki-entry").filter({ hasText: "候选问题" });
+  const published = page.locator(".wiki-entry").filter({ hasText: "已发布问题" });
+  await expect(candidate).toContainText("候选");
+  await expect(candidate).toContainText("所选资料范围（1 份资料）");
+  await expect(candidate).toContainText("来源库：测试知识库");
+  await expect(candidate).toContainText("资料：配色资料");
+  await expect(published).toContainText("已发布");
+  await expect(published).toContainText("多个知识库：测试知识库、绘画知识库");
+  await expect(published).toContainText("来源库：绘画知识库");
+  await expect(published).toContainText("资料：绘画资料");
+  await page.screenshot({
+    path: testInfo.outputPath("p1-wiki-desktop.png"),
+    fullPage: true,
+    animations: "disabled",
+  });
+
+  await page
+    .getByRole("button", { name: "查看引用原文：配色知识点", exact: true })
+    .click();
+  const drawer = page.locator(".ant-drawer-content").filter({ hasText: "配色资料" });
+  await expect(drawer).toBeVisible();
+  await drawer.getByText("展开原始内容", { exact: true }).click();
+  await expect(drawer).toContainText("配色资料的原文内容");
+  await drawer.locator(".ant-drawer-close").click();
+  await expect(page.locator(".ant-drawer-open")).toHaveCount(0);
+
+  const scopeSelect = page.getByRole("combobox", { name: "精选问答范围类型" });
+  await scopeSelect.press("ArrowDown");
+  await page.getByTitle("所选资料范围", { exact: true }).click();
+  await expect(candidate).toBeVisible();
+  await expect(published).toHaveCount(0);
+  await scopeSelect.press("ArrowDown");
+  await page.getByTitle("单个知识库", { exact: true }).click();
+  await expect(page.getByText("当前范围筛选下没有精选问答条目")).toBeVisible();
+  await expect(page.getByText("还没有精选问答条目", { exact: false })).toHaveCount(0);
+  await page.getByRole("button", { name: "查看全部范围类型", exact: true }).click();
+  await expect(candidate).toBeVisible();
+  await expect(published).toBeVisible();
+
+  await candidate.getByRole("button", { name: "发布", exact: true }).click();
+  await expect(candidate).toContainText("已发布");
+  expect(wikiPatches[0]).toEqual({ is_published: true });
+  await candidate.getByRole("button", { name: "取消发布", exact: true }).click();
+  await expect(candidate).toContainText("候选");
+  expect(wikiPatches[1]).toEqual({ is_published: false });
+
+  await candidate.getByRole("button", { name: "再次提问", exact: true }).click();
+  await expect(page.locator(".ask-source-scope")).toContainText("配色资料");
+  await expect(
+    page.getByRole("textbox", { name: "向知识库提问的问题" }),
+  ).toHaveValue("候选问题");
+  expect(askCalls.length).toBe(0);
+  await sidebar.getByRole("button", { name: "精选问答", exact: true }).click();
+  await expect(page.locator(".wiki-view")).toBeVisible();
+
+  await published.getByRole("button", { name: "复用提问", exact: true }).click();
+  await expect(page.locator(".topbar-page")).toHaveText("AI 问答");
+  const questionBox = page.getByRole("textbox", { name: "向知识库提问的问题" });
+  await expect(questionBox).toHaveValue("已发布问题");
+  await expect(page.locator(".ask-panel")).toContainText("测试知识库");
+  await expect(page.locator(".ask-panel")).toContainText("绘画知识库");
+  expect(askCalls.length).toBe(0);
+  await page.getByRole("button", { name: "向知识库提问", exact: true }).click();
+  await expect(page.getByText("来自已保存的问答", { exact: true })).toBeVisible();
+  await expect(page.getByText("已复用已发布答案", { exact: true })).toBeVisible();
+  await expect(page.locator(".answer-sources")).toContainText("来源库：绘画知识库");
+  expect(askCalls[0].question).toBe("已发布问题");
+  expect(
+    [...((askCalls[0].kb_ids as string[]) || [])].sort(),
+  ).toEqual([kb.id, kbTwo.id].sort());
+  expect(askCalls[0].top_k).toBe(8);
+});
+
+test("wiki load failure recovers and delete requires confirmation with visible failure", async ({
+  page,
+}) => {
+  let wikiGets = 0;
+  let deleteAttempts = 0;
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [makeMockContent(kb.id, 0, "待删资料")] },
+    wikiByKb: {
+      [kb.id]: [makeWikiEntry(kb.id, "wiki-del", "待删除问题", "待删除答案", false)],
+    },
+    intercept: async ({ path, method, route }) => {
+      if (path === "/wiki" && method === "GET") {
+        wikiGets += 1;
+        if (wikiGets === 1) {
+          await route.fulfill({
+            status: 500,
+            json: { code: "ERROR", message: "精选服务暂不可用", data: null },
+          });
+          return "handled";
+        }
+      }
+      return "continue";
+    },
+  });
+  await page.route("**/api/v1/wiki/wiki-del", async (route) => {
+    if (route.request().method() !== "DELETE") {
+      await route.fallback();
+      return;
+    }
+    deleteAttempts += 1;
+    if (deleteAttempts === 1) {
+      await route.fulfill({
+        status: 500,
+        json: { code: "ERROR", message: "删除服务暂不可用", data: null },
+      });
+      return;
+    }
+    await route.fallback();
+  });
+  const sidebar = page.getByRole("complementary", { name: "工作区导航" });
+  await sidebar.getByRole("button", { name: "精选问答", exact: true }).click();
+  const loadAlert = page.locator(".wiki-view .ant-alert");
+  await expect(loadAlert).toContainText("精选问答加载失败");
+  await expect(loadAlert).toContainText("精选服务暂不可用");
+  await expect(page.getByText("还没有精选问答条目", { exact: false })).toHaveCount(0);
+  await loadAlert.getByRole("button", { name: "重试读取", exact: true }).click();
+  const entry = page.locator(".wiki-entry").filter({ hasText: "待删除问题" });
+  await expect(entry).toBeVisible();
+
+  await entry.getByRole("button", { name: "删除", exact: true }).click();
+  const popconfirm = page.locator(".ant-popconfirm");
+  await expect(popconfirm).toContainText("删除这个精选问答条目？");
+  await popconfirm.getByRole("button", { name: /取\s*消/ }).click();
+  await expect(entry).toBeVisible();
+  expect(deleteAttempts).toBe(0);
+
+  await entry.getByRole("button", { name: "删除", exact: true }).click();
+  await page
+    .locator(".ant-popconfirm")
+    .getByRole("button", { name: /删\s*除/ })
+    .click();
+  await expect.poll(() => deleteAttempts).toBe(1);
+  await expect(entry).toBeVisible();
+  await expect(page.locator(".ant-message")).toContainText("删除服务暂不可用");
+
+  await entry.getByRole("button", { name: "删除", exact: true }).click();
+  await page
+    .locator(".ant-popconfirm")
+    .getByRole("button", { name: /删\s*除/ })
+    .click();
+  await expect.poll(() => deleteAttempts).toBe(2);
+  await expect(
+    page.getByText("还没有精选问答条目，先在 AI 问答中提出一个问题"),
+  ).toBeVisible();
+});
+
+test("mobile keyboard search selection asks on submit without overflow or auto calls", async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const askCalls: Array<Record<string, unknown>> = [];
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [makeMockContent(kb.id, 0, "便携资料")] },
+    searchHandler: async (_payload, route) => {
+      await route.fulfill({
+        json: {
+          code: "OK",
+          message: "",
+          data: [
+            {
+              point_id: "p-mobile",
+              title: "移动端知识点",
+              content: "移动端检索内容",
+              score: 0.88,
+              content_id: "kb-one-content-0",
+              kb_id: kb.id,
+              content_title: "便携资料",
+            },
+          ],
+          total: 1,
+        },
+      });
+    },
+    askHandler: async (payload, route) => {
+      askCalls.push(payload);
+      await route.fulfill({
+        json: {
+          code: "OK",
+          message: "",
+          data: {
+            answer: "移动端回答",
+            sources: [
+              {
+                point_id: "p-mobile",
+                title: "移动端知识点",
+                content: "移动端检索内容",
+                score: 0.88,
+                content_id: "kb-one-content-0",
+                kb_id: kb.id,
+                content_title: "便携资料",
+              },
+            ],
+            answer_hit: false,
+            wiki_hit: false,
+            wiki_created: false,
+          },
+        },
+      });
+    },
+  });
+  await page
+    .locator(".mobile-header")
+    .getByRole("button", { name: "打开搜索", exact: true })
+    .click();
+  await expect(page.getByRole("heading", { name: "搜索", exact: true })).toBeVisible();
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth + 1,
+    ),
+  ).toBe(true);
+  const input = page.getByPlaceholder(/用户访谈方法/);
+  await input.fill("移动检索");
+  await input.press("Enter");
+  const checkbox = page.getByRole("checkbox", { name: "选择资料：便携资料" });
+  await expect(checkbox).toBeVisible();
+  await checkbox.focus();
+  await page.keyboard.press("Space");
+  await expect(checkbox).toBeChecked();
+  const askButton = page.getByRole("button", {
+    name: "根据这些资料提问",
+    exact: true,
+  });
+  await askButton.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".mobile-context strong")).toHaveText("AI 问答");
+  await expect(page.locator(".ask-source-scope")).toContainText("便携资料");
+  await expect(page.locator(".ask-save-hint")).toContainText("不保存逐轮对话历史");
+  await page.screenshot({
+    path: testInfo.outputPath("p1-mobile-ask-scope.png"),
+    fullPage: true,
+    animations: "disabled",
+  });
+  expect(askCalls.length).toBe(0);
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth + 1,
+    ),
+  ).toBe(true);
+  const questionBox = page.getByRole("textbox", {
+    name: "向知识库提问的问题",
+  });
+  await questionBox.fill("第一行");
+  await questionBox.press("Shift+Enter");
+  await page.keyboard.type("第二行");
+  expect(askCalls.length).toBe(0);
+  await questionBox.press("Enter");
+  await expect(page.getByText("移动端回答", { exact: true })).toBeVisible();
+  expect(askCalls.length).toBe(1);
+  expect(askCalls[0].question).toBe("第一行\n第二行");
+  expect(askCalls[0].content_ids).toEqual(["kb-one-content-0"]);
+  await page.screenshot({
+    path: testInfo.outputPath("p1-mobile-ask-answer.png"),
+    fullPage: true,
+    animations: "disabled",
+  });
+  await page
+    .getByRole("button", { name: "查看引用原文：移动端知识点", exact: true })
+    .click();
+  const drawer = page.locator(".ant-drawer-content").filter({ hasText: "便携资料" });
+  await expect(drawer).toBeVisible();
+  await drawer.getByText("展开原始内容", { exact: true }).click();
+  await expect(drawer).toContainText("便携资料的原文内容");
+  expect(pageErrors).toEqual([]);
+});
+
+test("legacy global wiki reuse stays explicitly global and malformed scopes cannot widen", async ({
+  page,
+}) => {
+  const calls: Array<Record<string, unknown>> = [];
+  await mockP0Workspace(page, {
+    kbs: [kb, kbTwo],
+    wikiByKb: {
+      global: [
+        {
+          ...makeWikiEntry(
+            kb.id,
+            "legacy-global",
+            "Legacy global question",
+            "Legacy global answer",
+          ),
+          kb_id: null,
+          query_scope: {},
+          sources: [
+            {
+              point_id: "p-global",
+              title: "Legacy reference",
+              content: "color",
+              score: 0.9,
+              content_id: "kb-two-content-0",
+              kb_id: kbTwo.id,
+            },
+          ],
+        },
+        {
+          ...makeWikiEntry(
+            kb.id,
+            "bad-scope",
+            "Malformed scope question",
+            "Malformed scope answer",
+          ),
+          kb_id: null,
+          query_scope: { kb_ids: [] },
+          sources: [],
+        },
+      ],
+    },
+    askHandler: async (payload, route) => {
+      calls.push(payload);
+      await route.fulfill({
+        json: {
+          data: {
+            answer: "answer",
+            sources: [],
+            wiki_hit: false,
+          },
+        },
+      });
+    },
+  });
+  const sidebar = page.getByRole("complementary", { name: "工作区导航" });
+  await sidebar.getByRole("button", { name: "精选问答", exact: true }).click();
+  await page
+    .locator(".wiki-view .ant-segmented")
+    .getByText("全部知识库", { exact: true })
+    .click();
+  const globalCard = page
+    .locator(".wiki-entry")
+    .filter({ hasText: "Legacy global question" });
+  await expect(globalCard).toContainText("全部知识库");
+  const malformedCard = page
+    .locator(".wiki-entry")
+    .filter({ hasText: "Malformed scope question" });
+  await expect(malformedCard).not.toContainText("全部知识库");
+  await expect(malformedCard).toContainText("范围信息不完整");
+  await expect(
+    malformedCard.getByRole("button", { name: "复用提问", exact: true }),
+  ).toBeDisabled();
+
+  await globalCard
+    .getByRole("button", { name: "复用提问", exact: true })
+    .click();
+  await expect(page.locator(".topbar-page")).toHaveText("AI 问答");
+  await expect(
+    page.getByRole("textbox", { name: "向知识库提问的问题" }),
+  ).toHaveValue("Legacy global question");
+  await expect(page.locator(".ask-panel")).toContainText("全部知识库");
+  expect(calls).toHaveLength(0);
+  await page.getByRole("button", { name: "向知识库提问", exact: true }).click();
+  await expect.poll(() => calls.length).toBe(1);
+  expect(calls[0]).toEqual({ question: "Legacy global question", top_k: 8 });
+});
+
+test("ask labels degraded local excerpt as non-model, blocks candidate tags and retries manually", async ({
+  page,
+}) => {
+  let attempts = 0;
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [makeMockContent(kb.id, 0, "资料")] },
+    askHandler: async (_payload, route) => {
+      attempts += 1;
+      if (attempts === 1) {
+        await route.fulfill({
+          json: {
+            code: "OK",
+            message: "",
+            data: {
+              answer:
+                "模型不可用，以下为本地检索摘录（未由模型综合）：资料原文摘录",
+              sources: [
+                {
+                  point_id: "p-degraded",
+                  title: "资料知识点",
+                  content: "资料原文摘录",
+                  score: 0.8,
+                  content_id: "kb-one-content-0",
+                  kb_id: kb.id,
+                },
+              ],
+              answer_source: "rag",
+              wiki_hit: false,
+              wiki_created: false,
+              ask_count: 0,
+              wiki_entry_id: "wiki-existing",
+              answer_degraded: true,
+            },
+          },
+        });
+        return;
+      }
+      await route.fulfill({
+        json: {
+          code: "OK",
+          message: "",
+          data: {
+            answer: "模型恢复后的回答",
+            sources: [
+              {
+                point_id: "p-degraded",
+                title: "资料知识点",
+                content: "资料原文摘录",
+                score: 0.8,
+                content_id: "kb-one-content-0",
+                kb_id: kb.id,
+              },
+            ],
+            answer_source: "rag",
+            wiki_hit: false,
+            wiki_created: true,
+            ask_count: 1,
+            wiki_entry_id: "wiki-new",
+            answer_degraded: false,
+          },
+        },
+      });
+    },
+  });
+  const sidebar = page.getByRole("complementary", { name: "工作区导航" });
+  await sidebar.getByRole("button", { name: "AI 问答", exact: true }).click();
+  await page.getByRole("textbox").fill("模型失败问题");
+  await page.getByRole("button", { name: "向知识库提问", exact: true }).click();
+  await expect(
+    page.getByText("非模型回答（本地检索摘录）", { exact: true }),
+  ).toBeVisible();
+  await expect(page.locator(".answer-card")).toContainText("未由模型综合");
+  await expect(page.locator(".answer-card")).not.toContainText("根据资料生成");
+  await expect(page.locator(".answer-card")).not.toContainText("已保存为候选");
+  await expect(page.locator(".answer-card")).not.toContainText("已发布到精选问答");
+  const degradedAlert = page.locator(".answer-degraded-alert");
+  await expect(degradedAlert).toContainText("模型调用失败");
+  await expect(degradedAlert).toContainText("未创建、覆盖或发布精选问答");
+  expect(attempts).toBe(1);
+
+  await degradedAlert
+    .getByRole("button", { name: "重试提问", exact: true })
+    .click();
+  await expect(page.getByText("模型恢复后的回答", { exact: true })).toBeVisible();
+  await expect(page.getByText("根据资料生成", { exact: true })).toBeVisible();
+  await expect(page.getByText("已发布到精选问答", { exact: true })).toBeVisible();
+  await expect(page.getByText("已保存为候选", { exact: true })).toHaveCount(0);
+  expect(attempts).toBe(2);
+});
+
+test("conflicting wiki scope selectors disable reuse and ask again without navigation or requests", async ({
+  page,
+}) => {
+  let askCalls = 0;
+  const conflictScope = {
+    topic_id: "one-chapter",
+    folder_id: "folder-existing",
+    kb_ids: [kb.id],
+  };
+  await mockP0Workspace(page, {
+    kbs: [kb, kbTwo],
+    folders: [
+      {
+        id: "folder-existing",
+        name: "研究资料",
+        position: 0,
+        auto_classify: false,
+        version: 0,
+      },
+    ],
+    wikiByKb: {
+      [kb.id]: [
+        {
+          ...makeWikiEntry(
+            kb.id,
+            "conflict-published",
+            "Contradictory selector question",
+            "Conflict answer",
+            true,
+          ),
+          query_scope: conflictScope,
+        },
+        {
+          ...makeWikiEntry(
+            kb.id,
+            "conflict-candidate",
+            "Contradictory candidate question",
+            "Conflict candidate answer",
+            false,
+          ),
+          query_scope: conflictScope,
+        },
+      ],
+    },
+    askHandler: async (_payload, route) => {
+      askCalls += 1;
+      await route.fulfill({
+        json: { data: { answer: "unexpected", sources: [], wiki_hit: false } },
+      });
+    },
+  });
+  const sidebar = page.getByRole("complementary", { name: "工作区导航" });
+  await sidebar.getByRole("button", { name: "精选问答", exact: true }).click();
+  const publishedConflict = page
+    .locator(".wiki-entry")
+    .filter({ hasText: "Contradictory selector question" });
+  const candidateConflict = page
+    .locator(".wiki-entry")
+    .filter({ hasText: "Contradictory candidate question" });
+  await expect(publishedConflict).toContainText("范围信息不完整");
+  await expect(candidateConflict).toContainText("范围信息不完整");
+  await expect(
+    publishedConflict.getByRole("button", { name: "复用提问", exact: true }),
+  ).toBeDisabled();
+  await expect(
+    candidateConflict.getByRole("button", { name: "再次提问", exact: true }),
+  ).toBeDisabled();
+  await expect(page.locator(".topbar-page")).toHaveText("精选问答");
+  expect(askCalls).toBe(0);
+});
+
+test("legal wiki scope snapshots restore and submit exact original selectors", async ({
+  page,
+}) => {
+  const calls: Array<Record<string, unknown>> = [];
+  await mockP0Workspace(page, {
+    kbs: [kb, kbTwo],
+    folders: [
+      {
+        id: "folder-existing",
+        name: "研究资料",
+        position: 0,
+        auto_classify: false,
+        version: 0,
+      },
+    ],
+    nodesByKb: {
+      [kb.id]: [
+        makeTopicNode(kb.id, "topic-parent", "学习"),
+        makeTopicNode(kb.id, "topic-child", "复盘", "topic-parent"),
+      ],
+    },
+    wikiByKb: {
+      [kb.id]: [
+        {
+          ...makeWikiEntry(
+            kb.id,
+            "folder-snapshot",
+            "Folder snapshot question",
+            "Folder answer",
+            true,
+          ),
+          query_scope: {
+            folder_id: "folder-existing",
+            kb_ids: [kb.id, kbTwo.id],
+            topic_id: null,
+            include_descendants: false,
+          },
+        },
+        {
+          ...makeWikiEntry(
+            kb.id,
+            "topic-snapshot",
+            "Topic snapshot question",
+            "Topic answer",
+            true,
+          ),
+          query_scope: {
+            topic_id: "topic-child",
+            kb_ids: [kb.id],
+            include_descendants: true,
+          },
+        },
+        {
+          ...makeWikiEntry(
+            kb.id,
+            "selected-snapshot",
+            "Selected snapshot question",
+            "Selected answer",
+            true,
+          ),
+          query_scope: {
+            content_ids: ["kb-one-content-0"],
+            kb_ids: [kb.id],
+            folder_id: null,
+            topic_id: null,
+            include_descendants: false,
+          },
+          sources: [
+            {
+              point_id: "p-selected",
+              title: "配色知识点",
+              content: "配色知识内容",
+              score: 0.9,
+              content_id: "kb-one-content-0",
+              kb_id: kb.id,
+              content_title: "配色资料",
+            },
+          ],
+        },
+      ],
+      [kbTwo.id]: [
+        {
+          ...makeWikiEntry(
+            kbTwo.id,
+            "single-library",
+            "Single library question",
+            "Single answer",
+            true,
+          ),
+          query_scope: {},
+        },
+      ],
+    },
+    askHandler: async (payload, route) => {
+      calls.push(payload);
+      await route.fulfill({
+        json: { data: { answer: "answer", sources: [], wiki_hit: false } },
+      });
+    },
+  });
+  const sidebar = page.getByRole("complementary", { name: "工作区导航" });
+  await sidebar.getByRole("button", { name: "精选问答", exact: true }).click();
+  const folderCard = page
+    .locator(".wiki-entry")
+    .filter({ hasText: "Folder snapshot question" });
+  await expect(folderCard).toContainText("搜索整个文件夹：研究资料");
+  const topicCard = page
+    .locator(".wiki-entry")
+    .filter({ hasText: "Topic snapshot question" });
+  await expect(topicCard).toContainText("当前章节及子章节");
+  const selectedCard = page
+    .locator(".wiki-entry")
+    .filter({ hasText: "Selected snapshot question" });
+  await expect(selectedCard).toContainText("所选资料范围（1 份资料）");
+
+  const submitReuse = async (cardText: string) => {
+    const before = calls.length;
+    await page
+      .locator(".wiki-entry")
+      .filter({ hasText: cardText })
+      .getByRole("button", { name: "复用提问", exact: true })
+      .click();
+    await expect(page.locator(".topbar-page")).toHaveText("AI 问答");
+    await expect(
+      page.getByRole("textbox", { name: "向知识库提问的问题" }),
+    ).toHaveValue(cardText);
+    expect(calls.length).toBe(before);
+    await page.getByRole("button", { name: "向知识库提问", exact: true }).click();
+    await expect.poll(() => calls.length).toBe(before + 1);
+    expect(calls[before]).toBeTruthy();
+    await sidebar.getByRole("button", { name: "精选问答", exact: true }).click();
+    await expect(page.locator(".wiki-view")).toBeVisible();
+  };
+
+  await submitReuse("Folder snapshot question");
+  expect(calls[0]).toEqual({
+    question: "Folder snapshot question",
+    folder_id: "folder-existing",
+    top_k: 8,
+  });
+
+  await submitReuse("Topic snapshot question");
+  expect(calls[1]).toEqual({
+    question: "Topic snapshot question",
+    kb_id: kb.id,
+    topic_id: "topic-child",
+    top_k: 8,
+  });
+
+  await submitReuse("Selected snapshot question");
+  expect(calls[2]).toEqual({
+    question: "Selected snapshot question",
+    content_ids: ["kb-one-content-0"],
+    top_k: 8,
+  });
+
+  await page
+    .locator(".wiki-view .ant-segmented")
+    .getByText("全部知识库", { exact: true })
+    .click();
+  const singleCard = page
+    .locator(".wiki-entry")
+    .filter({ hasText: "Single library question" });
+  await expect(singleCard).toContainText("来源库：绘画知识库");
+  await singleCard
+    .getByRole("button", { name: "复用提问", exact: true })
+    .click();
+  await expect(page.locator(".topbar-page")).toHaveText("AI 问答");
+  await expect(
+    page.getByRole("textbox", { name: "向知识库提问的问题" }),
+  ).toHaveValue("Single library question");
+  await expect(page.locator(".workspace-topbar")).toContainText(kbTwo.name);
+  expect(calls.length).toBe(3);
+  await page.getByRole("button", { name: "向知识库提问", exact: true }).click();
+  await expect.poll(() => calls.length).toBe(4);
+  expect(calls[3]).toEqual({
+    question: "Single library question",
+    kb_id: kbTwo.id,
+    top_k: 8,
+  });
 });

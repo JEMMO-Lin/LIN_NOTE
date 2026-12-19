@@ -22,6 +22,7 @@ class AnswerResult:
     answer: str
     hits: list[SearchHit]
     answer_source: str = "rag"
+    answer_degraded: bool = False
     wiki_hit: bool = False
     ask_count: int = 0
     wiki_entry_id: str | None = None
@@ -118,11 +119,26 @@ class KnowledgeService:
         return result.answer, result.hits
 
     async def answer_with_meta(
-        self, user_id: str, question: str, kb_id: str | None, top_k: int, topic_id: str | None = None, kb_ids=None, folder_id=None
+        self,
+        user_id: str,
+        question: str,
+        kb_id: str | None,
+        top_k: int,
+        topic_id: str | None = None,
+        kb_ids=None,
+        folder_id=None,
+        content_ids=None,
     ) -> AnswerResult:
         from app.services.folder_service import FolderService
-        resolved = await FolderService(self.db).resolve_scope(user_id, kb_id, kb_ids, folder_id, topic_id)
-        query_scope = resolved if kb_ids is not None or folder_id else None
+        resolved = await FolderService(self.db).resolve_scope(
+            user_id, kb_id, kb_ids, folder_id, topic_id, content_ids
+        )
+        query_scope = resolved if kb_ids is not None or folder_id or content_ids is not None else None
+        wiki_kb_id = kb_id
+        if content_ids is not None:
+            # Keep a single-library entry visible in that library; multi-library
+            # selected-source entries are stored as user-scoped entries.
+            wiki_kb_id = resolved["kb_ids"][0] if len(resolved["kb_ids"]) == 1 else None
         if topic_id:
             from app.services.topic_service import TopicService
             from app.core.exceptions import ValidationError
@@ -130,32 +146,52 @@ class KnowledgeService:
             if kb_id and str(node.kb_id) != kb_id:
                 raise ValidationError("章节与问答知识库不一致")
             kb_id = str(node.kb_id)
+            wiki_kb_id = kb_id
             query_scope = {"kb_ids": [kb_id], "topic_id": topic_id, "include_descendants": True}
         if kb_id:
             await self._ensure_kb_access(user_id, kb_id)
         if self.search is None or self.ai is None:
             return AnswerResult("知识问答服务尚未配置。", [])
+        if not resolved["kb_ids"]:
+            # Explicit empty ranges (e.g. an empty folder) must not reach a
+            # legacy saved answer or the model.
+            return AnswerResult(
+                "当前范围内没有找到可用于回答的资料，请调整范围或补充资料后再试。",
+                [],
+            )
 
         wiki: WikiService | None = None
         wiki_entry = None
+        validation_scope = (
+            query_scope
+            if query_scope is not None
+            else ({"kb_ids": [kb_id]} if kb_id else None)
+        )
         if settings.llm_wiki_enabled:
             wiki = WikiService(self.db, settings.llm_wiki_publish_threshold)
-            lookup = await wiki.record_and_lookup(user_id, question, kb_id, query_scope=query_scope)
-            wiki_entry = lookup.entry
-            if lookup.is_hit:
-                return AnswerResult(
-                    answer=wiki_entry.answer or "",
-                    hits=wiki.restore_sources(wiki_entry),
-                    answer_source="wiki",
-                    wiki_hit=True,
-                    ask_count=wiki_entry.ask_count,
-                    wiki_entry_id=str(wiki_entry.id),
-                )
+            lookup = await wiki.lookup_for_answer(
+                user_id,
+                question,
+                wiki_kb_id,
+                query_scope=query_scope,
+                validation_scope=validation_scope,
+            )
+            if lookup is not None:
+                wiki_entry = lookup.entry
+                if lookup.is_hit:
+                    return AnswerResult(
+                        answer=wiki_entry.answer or "",
+                        hits=wiki.restore_sources(wiki_entry),
+                        answer_source="wiki",
+                        wiki_hit=True,
+                        ask_count=wiki_entry.ask_count,
+                        wiki_entry_id=str(wiki_entry.id),
+                    )
 
         hits = await self.search.search_documents(
             question, kb_id, mode="hybrid", top_k=top_k
         )
-        if not hits and kb_id and topic_id is None and kb_ids is None and folder_id is None:
+        if not hits and kb_id and topic_id is None and kb_ids is None and folder_id is None and content_ids is None:
             # Database fallback is limited to slices generated after distillation.
             result = await self.db.execute(
                 select(KnowledgePoint)
@@ -181,17 +217,49 @@ class KnowledgeService:
                 )
                 for point in points[:top_k]
             ]
-        if kb_id is None:
+        if kb_id is None and content_ids is None:
             allowed = await self._allowed_kb_ids(user_id)
             hits = [hit for hit in hits if hit.kb_id in allowed]
+        if not hits:
+            # Do not call the model or publish an unsupported answer when the
+            # selected scope has no eligible material.
+            return AnswerResult(
+                answer="当前范围内没有找到可用于回答的资料，请调整范围或补充资料后再试。",
+                hits=[],
+                ask_count=wiki_entry.ask_count if wiki_entry is not None else 0,
+                wiki_entry_id=str(wiki_entry.id) if wiki_entry is not None else None,
+                wiki_created=False,
+            )
         context = "\n\n".join(
             f"[{index + 1}] {hit.title}\n{hit.content}"
             for index, hit in enumerate(hits)
         )
         answer = await self.ai.answer(question, context)
+        answer_meta = getattr(self.ai, "last_answer_meta", None) or {}
+        if answer_meta.get("degraded"):
+            # Preserve the local excerpt for the user, but never treat the
+            # failed model call as a saved/publishable curated answer.
+            return AnswerResult(
+                answer=answer,
+                hits=hits,
+                answer_source="rag",
+                answer_degraded=True,
+                wiki_hit=False,
+                ask_count=wiki_entry.ask_count if wiki_entry is not None else 0,
+                wiki_entry_id=str(wiki_entry.id) if wiki_entry is not None else None,
+                wiki_created=False,
+            )
         wiki_created = False
-        if wiki is not None and wiki_entry is not None:
-            wiki_created = await wiki.learn(wiki_entry, answer, hits)
+        if wiki is not None:
+            wiki_entry, wiki_created = await wiki.save_learned_answer(
+                user_id,
+                question,
+                wiki_kb_id,
+                query_scope,
+                wiki_entry,
+                answer,
+                hits,
+            )
         return AnswerResult(
             answer=answer,
             hits=hits,

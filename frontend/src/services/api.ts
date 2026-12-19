@@ -289,6 +289,8 @@ export const searchApi = {
   search: (payload: {
     kb_ids?: string[];
     folder_id?: string;
+    topic_id?: string;
+    content_ids?: string[];
     query: string;
     kb_id?: string;
     mode?: SearchMode;
@@ -387,6 +389,7 @@ export const knowledgeApi = {
   ask: (payload: {
     kb_ids?: string[];
     folder_id?: string;
+    content_ids?: string[];
     question: string;
     kb_id?: string;
     top_k?: number;

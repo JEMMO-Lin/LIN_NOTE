@@ -1,13 +1,14 @@
 ﻿"use client";
 
 import { useEffect, useRef, useState } from "react";
+import type { TextAreaRef } from "antd/es/input/TextArea";
 import { PlusOutlined, SendOutlined } from "@ant-design/icons";
 import {
+  Alert,
   App,
   Button,
   Empty,
   Input,
-  Select,
   Skeleton,
   Tag,
   Typography,
@@ -30,33 +31,50 @@ import {
 } from "@/services/api";
 import type { AskResponse, KnowledgeBase } from "@/types";
 
+export type AskDraft = {
+  nonce: number;
+  question?: string;
+  scope: QueryScope;
+};
+
 type Props = {
   knowledgeBase: KnowledgeBase | null;
   onOpenContent: (id: string) => void;
   onImport?: () => void;
+  onOpenWiki?: () => void;
   mode: "tree" | "ask";
   knowledgeBases?: KnowledgeBase[];
   openProposalRequest?: ProposalJumpRequest | null;
+  askDraft?: AskDraft | null;
 };
 
 export function KnowledgeView({
   knowledgeBase,
   onOpenContent,
   onImport,
+  onOpenWiki,
   mode,
   knowledgeBases = [],
   openProposalRequest = null,
+  askDraft = null,
 }: Props) {
   const { message } = App.useApp();
-  const [question, setQuestion] = useState("");
+  const textareaRef = useRef<TextAreaRef>(null);
+  const [question, setQuestion] = useState(askDraft?.question ?? "");
   const [answer, setAnswer] = useState<AskResponse | null>(null);
   const [asking, setAsking] = useState(false);
-  const [topicId, setTopicId] = useState<string>();
+  const [askError, setAskError] = useState<string | null>(null);
+  const [scope, setScope] = useState<QueryScope>(
+    askDraft?.scope ?? { kind: "current" },
+  );
   const [topics, setTopics] = useState<TopicNode[]>([]);
-  const [scope, setScope] = useState<QueryScope>({ kind: "current" });
+  const [topicsLoading, setTopicsLoading] = useState(false);
+  const [topicsError, setTopicsError] = useState<string | null>(null);
+  const [topicsRevision, setTopicsRevision] = useState(0);
   const askSequence = useRef(0);
   const kbIdRef = useRef(knowledgeBase?.id);
   const mountedRef = useRef(true);
+  const draftNonceRef = useRef(askDraft?.nonce ?? 0);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -72,37 +90,93 @@ export function KnowledgeView({
   }, [knowledgeBase?.id]);
 
   useEffect(() => {
+    if (!askDraft || askDraft.nonce === draftNonceRef.current) return;
+    draftNonceRef.current = askDraft.nonce;
+    askSequence.current += 1;
+    setQuestion(askDraft.question ?? "");
+    setScope(askDraft.scope);
+    setAnswer(null);
+    setAsking(false);
+    setAskError(null);
+  }, [askDraft]);
+
+  useEffect(() => {
     if (!knowledgeBase || mode !== "ask") return;
     let active = true;
-    topicApi
-      .tree(knowledgeBase.id)
-      .then((result) => {
-        if (active) setTopics(result.data.nodes);
-      })
-      .catch(() => {
-        if (active) message.error("章节范围读取失败，请重试");
-      });
+    const timer = window.setTimeout(() => {
+      if (!active) return;
+      setTopicsLoading(true);
+      setTopicsError(null);
+      setTopics([]);
+      topicApi
+        .tree(knowledgeBase.id)
+        .then((result) => {
+          if (active) setTopics(result.data.nodes);
+        })
+        .catch(() => {
+          if (!active) return;
+          setTopics([]);
+          setTopicsError("章节范围读取失败，请重试");
+        })
+        .finally(() => {
+          if (active) setTopicsLoading(false);
+        });
+    }, 0);
     return () => {
       active = false;
+      window.clearTimeout(timer);
     };
-  }, [knowledgeBase, message, mode]);
+  }, [knowledgeBase, mode, topicsRevision]);
+
+  const updateScope = (value: QueryScope) => {
+    askSequence.current += 1;
+    setAsking(false);
+    setScope(value);
+    setAnswer(null);
+    setAskError(null);
+  };
+
+  const removeSource = (contentId: string) => {
+    if (scope.kind !== "sources") return;
+    updateScope({
+      ...scope,
+      contentIds: (scope.contentIds || []).filter((id) => id !== contentId),
+      sources: (scope.sources || []).filter(
+        (source) => source.contentId !== contentId,
+      ),
+    });
+  };
 
   const ask = async () => {
     if (asking || !knowledgeBase) return;
-    if (!question.trim()) {
+    const text = question.trim();
+    if (!text) {
       message.info("先输入一个问题");
+      textareaRef.current?.focus();
+      return;
+    }
+    let scopeFields;
+    try {
+      scopeFields = scopePayload(scope, knowledgeBase.id);
+    } catch (scopeError) {
+      const detail =
+        scopeError instanceof ApiError
+          ? scopeError.message
+          : "请先选择问答范围";
+      setAskError(detail);
+      message.warning(detail);
       return;
     }
     const requestId = ++askSequence.current;
     const kbId = knowledgeBase.id;
     setAsking(true);
     setAnswer(null);
+    setAskError(null);
     try {
       const result = await knowledgeApi.ask({
-        question: question.trim(),
-        ...scopePayload(scope, kbId),
+        question: text,
+        ...scopeFields,
         top_k: 8,
-        topic_id: scope.kind === "current" ? topicId : undefined,
       });
       if (
         !mountedRef.current ||
@@ -118,7 +192,10 @@ export function KnowledgeView({
         kbIdRef.current !== kbId
       )
         return;
-      message.error(error instanceof ApiError ? error.message : "回答生成失败");
+      const detail =
+        error instanceof ApiError ? error.message : "回答生成失败";
+      setAskError(detail);
+      message.error(detail);
     } finally {
       if (
         mountedRef.current &&
@@ -132,6 +209,17 @@ export function KnowledgeView({
   if (!knowledgeBase)
     return <Empty description="创建知识库后即可维护知识脉络和进行 AI 问答" />;
   const isAsk = mode === "ask";
+  const sourceNames = new Map(knowledgeBases.map((kb) => [kb.id, kb.name]));
+  const sources = answer?.sources ?? [];
+  const sourceScopeEmpty =
+    scope.kind === "sources" && !(scope.contentIds || []).length;
+  const askDescription =
+    scope.kind === "all"
+      ? "当前范围为全部知识库：基于你拥有的全部知识库资料生成回答，附上可回到原文并标注来源库名的引用。只有你提交问题后才会请求回答，浏览页面不会调用模型。"
+      : scope.kind === "sources"
+        ? "当前仅基于所选资料范围生成回答，附上可回到原文并标注来源库名的引用。只有你主动提交问题后才会请求回答，浏览页面不会调用模型。"
+        : `基于「${knowledgeBase.name}」的资料或你明确选择的资料范围生成回答，附上可回到原文并标注来源库名的引用。只有你提交问题后才会请求回答，浏览页面不会调用模型。`;
+
   return (
     <div className="knowledge-view view-enter">
       <div className="knowledge-heading">
@@ -139,7 +227,7 @@ export function KnowledgeView({
           <Typography.Title>{isAsk ? "AI 问答" : "知识脉络"}</Typography.Title>
           <Typography.Paragraph>
             {isAsk
-              ? `基于「${knowledgeBase.name}」的资料生成回答，并附上可追溯的来源。`
+              ? askDescription
               : `浏览「${knowledgeBase.name}」已保存的章节与知识点。查看页面不会启动 AI 生成任务。`}
           </Typography.Paragraph>
         </div>
@@ -160,33 +248,71 @@ export function KnowledgeView({
         />
       ) : (
         <section className="ask-panel">
-          <QueryScopePicker
-            value={scope}
-            onChange={(value) => {
-              setScope(value);
-              setTopicId(undefined);
-              setAnswer(null);
-            }}
-            knowledgeBases={knowledgeBases}
-          />
-          <Select
-            aria-label="问答章节范围"
-            disabled={scope.kind !== "current"}
-            allowClear
-            value={topicId}
-            onChange={(value) => {
-              setTopicId(value);
-              setAnswer(null);
-            }}
-            placeholder="当前知识库全部知识"
-            style={{ minWidth: 240, marginBottom: 16 }}
-            options={topics.map((node) => ({
-              value: node.id,
-              label: `${topics.find((parent) => parent.id === node.parent_id)?.name ? `${topics.find((parent) => parent.id === node.parent_id)?.name} → ` : ""}${node.name}（含子章节）`,
-            }))}
-          />
+          {scope.kind === "sources" ? (
+            <div className="ask-source-scope">
+              <div className="ask-source-scope-head">
+                <div>
+                  <strong>所选资料范围</strong>
+                  <span>
+                    本次回答只检索你从搜索结果中选择的资料，并返回对应引用；不会静默扩大范围。
+                  </span>
+                </div>
+                <Button onClick={() => updateScope({ kind: "current" })}>
+                  改用知识库范围
+                </Button>
+              </div>
+              <div className="ask-source-chips">
+                {(scope.sources || []).map((source) => (
+                  <Tag
+                    key={source.contentId}
+                    closable
+                    onClose={(event) => {
+                      event.preventDefault();
+                      removeSource(source.contentId);
+                    }}
+                  >
+                    {source.title}
+                    {source.kbId
+                      ? ` · ${sourceNames.get(source.kbId) || "未知来源库"}`
+                      : ""}
+                  </Tag>
+                ))}
+                {(!scope.sources || scope.sources.length === 0) &&
+                  (scope.contentIds || []).map((contentId) => (
+                    <Tag
+                      key={contentId}
+                      closable
+                      onClose={(event) => {
+                        event.preventDefault();
+                        removeSource(contentId);
+                      }}
+                    >
+                      所选资料
+                    </Tag>
+                  ))}
+              </div>
+              {sourceScopeEmpty && (
+                <div className="scope-error" role="alert">
+                  所选资料范围为空，请保留至少一份资料，或点击“改用知识库范围”。
+                </div>
+              )}
+            </div>
+          ) : (
+            <QueryScopePicker
+              value={scope}
+              onChange={updateScope}
+              knowledgeBases={knowledgeBases}
+              topics={topics}
+              topicsLoading={topicsLoading}
+              topicsError={topicsError}
+              onRetryTopics={() => setTopicsRevision((value) => value + 1)}
+              purpose="问答"
+            />
+          )}
           <div className="ask-composer">
             <Input.TextArea
+              ref={textareaRef}
+              aria-label="向知识库提问的问题"
               value={question}
               onChange={(event) => setQuestion(event.target.value)}
               autoSize={{ minRows: 3, maxRows: 6 }}
@@ -208,41 +334,111 @@ export function KnowledgeView({
               向知识库提问
             </Button>
           </div>
+          <Typography.Text type="secondary" className="ask-save-hint">
+            保存与历史：每次提问会按问题和范围保存或更新一条精选问答候选并累计提问次数，保留最近一次回答；发布后的条目会在相同范围再次提出相同问题时优先复用。模型失败时仅保留本地检索摘录，不保存、覆盖或发布精选问答，也不累计发布计数。当前不保存逐轮对话历史。
+          </Typography.Text>
           {asking ? (
             <Skeleton active paragraph={{ rows: 4 }} />
           ) : answer ? (
-            <div className="answer-card">
-              <div className="answer-label">
-                {answer.wiki_hit ? "来自已保存的问答" : "根据资料生成"}
-                {answer.wiki_created && <Tag color="green">已保存到精选问答</Tag>}
-              </div>
-              <Typography.Paragraph className="answer-text">
-                {answer.answer}
-              </Typography.Paragraph>
-              {answer.sources.length > 0 && (
-                <div className="answer-sources">
-                  <span>参考来源</span>
-                  {answer.sources.map((source) => (
-                    <button
-                      key={source.point_id}
-                      onClick={() =>
-                        source.content_id && onOpenContent(source.content_id)
-                      }
-                    >
-                      <strong>{source.title}</strong>
-                      <small>
-                        来源库：
-                        {knowledgeBases.find((kb) => kb.id === source.kb_id)
-                          ?.name || source.kb_id}
-                      </small>
-                      <Tag>{Math.round(source.score * 100)}%</Tag>
-                    </button>
-                  ))}
+            <>
+              <div className="answer-card">
+                <div className="answer-label">
+                  <span className="answer-label-text">
+                    {answer.answer_degraded
+                      ? "非模型回答（本地检索摘录）"
+                      : answer.wiki_hit
+                        ? "来自已保存的问答"
+                        : sources.length
+                          ? "根据资料生成"
+                          : "当前范围没有可引用资料"}
+                  </span>
+                  {!answer.answer_degraded &&
+                    answer.wiki_hit &&
+                    answer.ask_count > 0 && (
+                      <Tag>累计提问 {answer.ask_count} 次</Tag>
+                    )}
+                  {!answer.answer_degraded && answer.wiki_created && (
+                    <Tag color="green">已发布到精选问答</Tag>
+                  )}
+                  {!answer.answer_degraded &&
+                    !answer.wiki_hit &&
+                    !answer.wiki_created &&
+                    answer.wiki_entry_id && <Tag>已保存为候选</Tag>}
+                  {!answer.answer_degraded && answer.wiki_hit && (
+                    <Tag>已复用已发布答案</Tag>
+                  )}
                 </div>
+                <Typography.Paragraph className="answer-text">
+                  {answer.answer}
+                </Typography.Paragraph>
+                {sources.length > 0 && (
+                  <div className="answer-sources">
+                    <span>参考来源</span>
+                    {sources.map((source) => (
+                      <button
+                        type="button"
+                        key={source.point_id}
+                        disabled={!source.content_id}
+                        aria-label={`查看引用原文：${source.title}`}
+                        onClick={() =>
+                          source.content_id && onOpenContent(source.content_id)
+                        }
+                      >
+                        <strong>{source.title}</strong>
+                        <small>
+                          来源库：
+                          {(source.kb_id && sourceNames.get(source.kb_id)) ||
+                            (source.kb_id ? "未知来源库" : knowledgeBase.name)}
+                        </small>
+                        <Tag>
+                          {Math.round(
+                            Math.min(1, Math.max(0, source.score)) * 100,
+                          )}
+                          %
+                        </Tag>
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {!answer.answer_degraded &&
+                  (answer.wiki_entry_id || answer.wiki_created) &&
+                  onOpenWiki && (
+                    <div className="answer-actions">
+                      <Button type="link" onClick={onOpenWiki}>
+                        查看精选问答
+                      </Button>
+                    </div>
+                  )}
+              </div>
+              {answer.answer_degraded && (
+                <Alert
+                  className="answer-degraded-alert"
+                  type="warning"
+                  showIcon
+                  message="模型调用失败，当前为本地检索摘录（非模型回答）"
+                  description="未创建、覆盖或发布精选问答，也未累计发布计数。请稍后手动重试。"
+                  action={
+                    <Button size="small" onClick={() => void ask()}>
+                      重试提问
+                    </Button>
+                  }
+                />
               )}
-            </div>
+            </>
+          ) : askError ? (
+            <Alert
+              type="error"
+              showIcon
+              message="回答生成失败"
+              description={askError}
+              action={
+                <Button size="small" onClick={() => void ask()}>
+                  重试提问
+                </Button>
+              }
+            />
           ) : (
-            <Empty description="输入问题，答案会附上参考来源" />
+            <Empty description="输入问题，答案会附上参考来源和来源库名" />
           )}
         </section>
       )}

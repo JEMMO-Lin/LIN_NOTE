@@ -85,6 +85,7 @@ export type SearchResult = {
   score: number;
   content_id?: string | null;
   kb_id?: string | null;
+  content_title?: string | null;
 };
 
 export type ProviderInfo = {
@@ -193,6 +194,7 @@ export type AskResponse = {
   answer: string;
   sources: SearchResult[];
   answer_source: "rag" | "wiki";
+  answer_degraded?: boolean;
   wiki_hit: boolean;
   ask_count: number;
   wiki_entry_id?: string | null;
@@ -200,7 +202,13 @@ export type AskResponse = {
 };
 
 export type WikiEntry = {
-  query_scope?: { kb_ids?: string[]; topic_id?: string; folder_id?: string };
+  query_scope?: {
+    kb_ids?: string[];
+    topic_id?: string | null;
+    folder_id?: string | null;
+    content_ids?: string[];
+    include_descendants?: boolean;
+  };
   id: string;
   kb_id: string | null;
   question: string;

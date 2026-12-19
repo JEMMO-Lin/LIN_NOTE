@@ -54,6 +54,7 @@ class SearchResult(BaseModel):
     score: float
     content_id: Optional[str] = None
     kb_id: Optional[str] = None
+    content_title: Optional[str] = None
     retrieval_backend: str = "local"
 
 
@@ -61,6 +62,7 @@ class SearchQuery(BaseModel):
     kb_ids: list[str] | None = Field(default=None, min_length=1, max_length=100)
     folder_id: str | None = None
     topic_id: str | None = None
+    content_ids: list[str] | None = Field(default=None, min_length=1, max_length=100)
     """检索请求"""
 
     query: str = Field(min_length=1)
@@ -73,6 +75,7 @@ class AskRequest(BaseModel):
     kb_ids: list[str] | None = Field(default=None, min_length=1, max_length=100)
     folder_id: str | None = None
     topic_id: str | None = None
+    content_ids: list[str] | None = Field(default=None, min_length=1, max_length=100)
     question: str = Field(min_length=1, max_length=1000)
     kb_id: Optional[str] = None
     top_k: int = Field(8, ge=1, le=20)
@@ -82,6 +85,7 @@ class AskResponse(BaseModel):
     answer: str
     sources: list[SearchResult] = Field(default_factory=list)
     answer_source: str = Field("rag", pattern="^(rag|wiki)$")
+    answer_degraded: bool = False
     wiki_hit: bool = False
     ask_count: int = 0
     wiki_entry_id: Optional[str] = None

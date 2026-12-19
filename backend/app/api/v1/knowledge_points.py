@@ -23,14 +23,14 @@ from app.services.search_service import SearchService
 router = APIRouter()
 
 
-async def _service(db: AsyncSession, with_ai: bool = False, user_id=None, topic_id=None, kb_ids=None, folder_id=None) -> KnowledgeService:
+async def _service(db: AsyncSession, with_ai: bool = False, user_id=None, topic_id=None, kb_ids=None, folder_id=None, content_ids=None) -> KnowledgeService:
     if not with_ai:
         return KnowledgeService(db)
     llm = await get_user_llm_router(db, user_id)
     return KnowledgeService(
         db,
         ai_service=AIService(llm_router=llm, prompt_manager=get_prompt_manager()),
-        search_service=SearchService(HybridSearchService(llm_router=llm, db=db, user_id=user_id, topic_id=topic_id, kb_ids=kb_ids, folder_id=folder_id)),
+        search_service=SearchService(HybridSearchService(llm_router=llm, db=db, user_id=user_id, topic_id=topic_id, kb_ids=kb_ids, folder_id=folder_id, content_ids=content_ids)),
     )
 
 
@@ -56,8 +56,8 @@ async def ask_knowledge(
     user_id: str = Depends(get_current_user_id),
     db: AsyncSession = Depends(get_db),
 ):
-    result = await (await _service(db, with_ai=True, user_id=user_id, topic_id=payload.topic_id, kb_ids=payload.kb_ids, folder_id=payload.folder_id)).answer_with_meta(
-        user_id, payload.question, payload.kb_id, payload.top_k, topic_id=payload.topic_id, kb_ids=payload.kb_ids, folder_id=payload.folder_id,
+    result = await (await _service(db, with_ai=True, user_id=user_id, topic_id=payload.topic_id, kb_ids=payload.kb_ids, folder_id=payload.folder_id, content_ids=payload.content_ids)).answer_with_meta(
+        user_id, payload.question, payload.kb_id, payload.top_k, topic_id=payload.topic_id, kb_ids=payload.kb_ids, folder_id=payload.folder_id, content_ids=payload.content_ids,
     )
     sources = [
         SearchResult(
@@ -67,6 +67,7 @@ async def ask_knowledge(
             score=hit.score,
             content_id=hit.content_id,
             kb_id=hit.kb_id,
+            content_title=hit.content_title,
         )
         for hit in result.hits
     ]
@@ -75,6 +76,7 @@ async def ask_knowledge(
             answer=result.answer,
             sources=sources,
             answer_source=result.answer_source,
+            answer_degraded=result.answer_degraded,
             wiki_hit=result.wiki_hit,
             ask_count=result.ask_count,
             wiki_entry_id=result.wiki_entry_id,

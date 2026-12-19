@@ -72,6 +72,7 @@ class AIService:
         self.prompts = prompt_manager
         self.cache = cache
         self.strict = strict
+        self.last_answer_meta = {"degraded": False, "error": None}
 
     async def distill_content(self, text: str, source_type: str = "text") -> dict:
         """Turn parsed source material into the canonical knowledge text."""
@@ -279,12 +280,14 @@ class AIService:
 
     async def answer(self, question: str, context: str) -> str:
         """基于上下文的问答"""
+        self.last_answer_meta = {"degraded": False, "error": None}
         prompt = self.prompts.render("answer", question=question, context=context)
         try:
             resp = await self.llm.complete(prompt, task_type=TaskType.ANSWER)
             return resp.content
         except Exception as exc:
             logger.warning("LLM 问答不可用，启用本地降级: %s", exc)
+            self.last_answer_meta = {"degraded": True, "error": str(exc)}
             excerpt = context[:1200].strip()
             return (
                 f"模型不可用，以下为本地检索摘录（未由模型综合）：{excerpt}"

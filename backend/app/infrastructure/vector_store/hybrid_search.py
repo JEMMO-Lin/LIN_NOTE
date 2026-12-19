@@ -41,6 +41,7 @@ class HybridSearchService(ISearchService):
         topic_id: str | None = None,
         kb_ids: list[str] | None = None,
         folder_id: str | None = None,
+        content_ids: list[str] | None = None,
     ):
         self.llm = llm_router
         self.db = db
@@ -49,25 +50,53 @@ class HybridSearchService(ISearchService):
         self.topic_id = topic_id
         self.kb_ids = kb_ids
         self.folder_id = folder_id
+        self.content_ids = content_ids
         self.retrieval_backend = "local"
+
+    async def _attach_content_titles(self, hits):
+        ids = {hit.content_id for hit in hits if hit.content_id}
+        if not ids:
+            return hits
+        rows = await self.db.execute(
+            select(ContentItem.id, ContentItem.title).where(ContentItem.id.in_(ids))
+        )
+        titles = {str(row.id): row.title for row in rows}
+        for hit in hits:
+            if hit.content_id:
+                hit.content_title = titles.get(str(hit.content_id))
+        return hits
 
     async def _authorized_search(self, query, kb_id, mode, top_k):
         from app.models.knowledge_base import KnowledgeBase
         from app.models.organization import TopicPointLink
         from app.services.topic_service import TopicService
-        from app.services.knowledge_base_service import KnowledgeBaseService
         from app.models.organization import TopicNode
         from app.services.folder_service import FolderService
-        scope = await FolderService(self.db).resolve_scope(self.user_id, kb_id, self.kb_ids, self.folder_id, self.topic_id)
+        scope = await FolderService(self.db).resolve_scope(
+            self.user_id,
+            kb_id,
+            self.kb_ids,
+            self.folder_id,
+            self.topic_id,
+            self.content_ids,
+        )
         owned = select(KnowledgeBase.id).where(KnowledgeBase.user_id == self.user_id)
-        selected = scope["kb_ids"]
-        linked = select(TopicPointLink.point_id).join(TopicNode, TopicPointLink.topic_id == TopicNode.id).where(TopicNode.kb_id.in_(selected), TopicPointLink.status == "confirmed")
-        stmt = select(KnowledgePoint).join(ContentItem, KnowledgePoint.content_id == ContentItem.id).where(
+        selected_content_ids = scope.get("content_ids")
+        base = select(KnowledgePoint).join(ContentItem, KnowledgePoint.content_id == ContentItem.id).where(
             KnowledgePoint.kb_id.in_(owned), KnowledgePoint.archived.is_(False),
             ContentItem.merge_status == "active", ContentItem.distilled_text.is_not(None),
             ContentItem.distilled_text != "",
-            (KnowledgePoint.kb_id.in_(selected)) | (KnowledgePoint.id.in_(linked)),
         )
+        if selected_content_ids:
+            # Explicit selected materials are a hard boundary: never add linked
+            # points from outside the selected contents, even with hybrid/vector.
+            stmt = base.where(ContentItem.id.in_(selected_content_ids))
+        else:
+            selected = scope["kb_ids"]
+            linked = select(TopicPointLink.point_id).join(TopicNode, TopicPointLink.topic_id == TopicNode.id).where(TopicNode.kb_id.in_(selected), TopicPointLink.status == "confirmed")
+            stmt = base.where(
+                (KnowledgePoint.kb_id.in_(selected)) | (KnowledgePoint.id.in_(linked)),
+            )
         if self.topic_id:
             service = TopicService(self.db)
             node = await service.owned_node(self.user_id, self.topic_id)
@@ -121,10 +150,12 @@ class HybridSearchService(ISearchService):
         vector_hits.sort(key=lambda hit: hit.score, reverse=True)
         self.retrieval_backend = "vector" if vector_hits else "local"
         if mode == "vector":
-            return vector_hits[:top_k] or local
-        if mode == "keyword":
-            return local
-        return self._fusion_rank(vector_hits, local, top_k) if vector_hits else local
+            ranked = vector_hits[:top_k] or local
+        elif mode == "keyword":
+            ranked = local
+        else:
+            ranked = self._fusion_rank(vector_hits, local, top_k) if vector_hits else local
+        return await self._attach_content_titles(ranked)
 
     async def search(
         self,
