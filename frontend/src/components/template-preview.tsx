@@ -18,9 +18,11 @@ import type { ContentItem, KnowledgeBase, TemplateField } from "@/types";
 export function TemplatePreview({
   form,
   knowledgeBases,
+  onBeforeGenerate,
 }: {
   form: FormInstance;
   knowledgeBases: KnowledgeBase[];
+  onBeforeGenerate?: () => boolean;
 }) {
   const { message } = App.useApp();
   const fields: TemplateField[] = Form.useWatch("fields", form) || [];
@@ -66,6 +68,7 @@ export function TemplatePreview({
     };
   }, [kbId, keyword, message]);
   const generate = async () => {
+    if (onBeforeGenerate && !onBeforeGenerate()) return;
     try {
       const draft = await form.validateFields();
       if (!contentId) return;

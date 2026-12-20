@@ -11210,3 +11210,963 @@ test("materials filter keyboard focus returns to trigger and adjacent chips at 3
   ).toBeLessThanOrEqual(321);
   expect(writes).toEqual([]);
 });
+
+test("template presets and custom fields generate stable unique field names", async ({
+  page,
+}, testInfo) => {
+  const templates: Array<Record<string, unknown>> = [];
+  const createPayloads: Array<Record<string, unknown>> = [];
+  const updatePayloads: Array<Record<string, unknown>> = [];
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [] },
+    knowledgePointsByKb: { [kb.id]: 0 },
+    jobsByKb: { [kb.id]: [] },
+    intercept: async ({ path, method, payload, respond }) => {
+      if (path === "/templates" && method === "GET") {
+        await respond(templates);
+        return "handled";
+      }
+      if (path === "/templates" && method === "POST") {
+        const body = structuredClone(payload as Record<string, unknown>);
+        createPayloads.push(body);
+        const saved = {
+          id: `tpl-created-${templates.length + 1}`,
+          user_id: "user-one",
+          ...body,
+          created_at: stamp,
+          updated_at: stamp,
+        };
+        templates.unshift(saved);
+        await respond(saved);
+        return "handled";
+      }
+      const templateId = path.match(/^\/templates\/([^/]+)$/)?.[1];
+      if (templateId && method === "PATCH") {
+        const body = structuredClone(payload as Record<string, unknown>);
+        updatePayloads.push(body);
+        const index = templates.findIndex((item) => item.id === templateId);
+        templates[index] = { ...templates[index], ...body, updated_at: stamp };
+        await respond(templates[index]);
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  const sidebar = page.getByRole("complementary", { name: "工作区导航" });
+  await sidebar.getByRole("button", { name: "总结模板", exact: true }).click();
+  await page.getByRole("button", { name: "新建模板", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.locator("#name")).toBeVisible();
+  await expect(dialog.locator("#template-advanced-fields")).toHaveCount(0);
+  await expect(dialog.locator(".template-field-row")).toHaveCount(2);
+  const presetGroup = dialog.getByRole("group", { name: "论文阅读常用提取项" });
+  for (const label of ["研究背景", "研究方法", "实验结果", "创新点", "局限"]) {
+    await expect(
+      presetGroup.getByRole("checkbox", { name: label, exact: true }),
+    ).toBeVisible();
+  }
+  const backgroundPreset = presetGroup.getByRole("checkbox", {
+    name: "研究背景",
+    exact: true,
+  });
+  await backgroundPreset.focus();
+  await page.keyboard.press("Space");
+  await expect(backgroundPreset).toBeChecked();
+  await expect(dialog.locator(".template-field-row")).toHaveCount(3);
+  await expect(
+    dialog.locator(".template-field-row").nth(2).locator("input"),
+  ).toHaveValue("研究背景");
+  await backgroundPreset.focus();
+  await page.keyboard.press("Space");
+  await expect(backgroundPreset).not.toBeChecked();
+  await expect(dialog.locator(".template-field-row")).toHaveCount(2);
+  await backgroundPreset.focus();
+  await page.keyboard.press("Space");
+  await expect(dialog.locator(".template-field-row")).toHaveCount(3);
+
+  await dialog.locator("#name").fill("论文阅读模板");
+  const addButton = dialog.getByRole("button", {
+    name: "添加字段",
+    exact: true,
+  });
+  await addButton.click();
+  await addButton.click();
+  await expect(dialog.locator(".template-field-row")).toHaveCount(5);
+  await dialog.locator("#fields_3_label").fill("研究背景");
+  await dialog.locator("#fields_4_label").fill("核心知识点");
+  await dialog.locator("#fields_0_label").fill("内容摘要（改）");
+  const moveUpButton = dialog.getByRole("button", {
+    name: "上移字段 5",
+    exact: true,
+  });
+  await moveUpButton.focus();
+  await page.keyboard.press("Enter");
+  await expect(dialog.locator(".template-preview")).toContainText("研究背景");
+  await dialog
+    .getByRole("button", { name: "保存模板", exact: true })
+    .click();
+  await expect.poll(() => createPayloads.length).toBe(1);
+  await expect(dialog).toHaveCount(0);
+  const createdFields = createPayloads[0].fields as Array<{
+    name: string;
+    label: string;
+    required: boolean;
+    max_length: number | null;
+  }>;
+  expect(createdFields.map((field) => field.label)).toEqual([
+    "内容摘要（改）",
+    "核心知识点",
+    "研究背景",
+    "核心知识点",
+    "研究背景",
+  ]);
+  expect(createdFields.map((field) => field.name)).toEqual([
+    "summary",
+    "points",
+    "research_background",
+    "field_2",
+    "field_1",
+  ]);
+  expect(new Set(createdFields.map((field) => field.name)).size).toBe(5);
+  expect(
+    createdFields.every((field) =>
+      /^[a-zA-Z][a-zA-Z0-9_]*$/.test(field.name),
+    ),
+  ).toBe(true);
+
+  const card = page.locator(".template-card").filter({ hasText: "论文阅读模板" });
+  await card
+    .getByRole("button", { name: "编辑模板：论文阅读模板", exact: true })
+    .click();
+  const reopened = page.getByRole("dialog");
+  await expect(reopened.locator(".template-field-row")).toHaveCount(5);
+  await reopened
+    .getByRole("button", { name: /高级编辑/ })
+    .focus();
+  await page.keyboard.press("Enter");
+  const advancedPanel = reopened.locator("#template-advanced-fields");
+  await expect(advancedPanel).toBeVisible();
+  await expect(reopened.locator("#fields_0_name")).toHaveValue("summary");
+  await expect(reopened.locator("#fields_2_name")).toHaveValue(
+    "research_background",
+  );
+  await expect(reopened.locator("#fields_3_name")).toHaveValue("field_2");
+  await expect(reopened.locator("#fields_4_name")).toHaveValue("field_1");
+  await expect(reopened.locator("#fields_4_name")).toHaveAttribute(
+    "readonly",
+    "",
+  );
+  await reopened
+    .locator("#fields_4_label")
+    .fill("研究背景与问题");
+  await reopened
+    .getByRole("button", { name: "保存模板", exact: true })
+    .click();
+  await expect.poll(() => updatePayloads.length).toBe(1);
+  const updatedFields = updatePayloads[0].fields as Array<{
+    name: string;
+    label: string;
+  }>;
+  expect(updatedFields.map((field) => field.name)).toEqual([
+    "summary",
+    "points",
+    "research_background",
+    "field_2",
+    "field_1",
+  ]);
+  expect(updatedFields[4].label).toBe("研究背景与问题");
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth + 1,
+    ),
+  ).toBe(true);
+  await page.screenshot({
+    path: testInfo.outputPath("p2-template-reopened.png"),
+    fullPage: false,
+    animations: "disabled",
+  });
+});
+
+test("old template editing preserves keys, advanced options and retries save failure", async ({
+  page,
+}, testInfo) => {
+  const legacyTemplate = {
+    id: "tpl-legacy",
+    user_id: "user-one",
+    name: "旧版摘录模板",
+    description: "旧说明",
+    fields: [
+      {
+        name: "summary",
+        label: "内容摘要",
+        required: true,
+        max_length: 300,
+      },
+      {
+        name: "custom_note",
+        label: "自定义批注",
+        required: false,
+        max_length: null,
+      },
+    ],
+    default_style: "medium",
+    is_default: false,
+    created_at: stamp,
+    updated_at: stamp,
+  };
+  let failOnce = true;
+  const patchPayloads: Array<Record<string, unknown>> = [];
+  const templates: Array<Record<string, unknown>> = [legacyTemplate];
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [] },
+    knowledgePointsByKb: { [kb.id]: 0 },
+    jobsByKb: { [kb.id]: [] },
+    intercept: async ({ path, method, payload, route, respond }) => {
+      if (path === "/templates" && method === "GET") {
+        await respond(templates);
+        return "handled";
+      }
+      if (path === "/templates/tpl-legacy" && method === "PATCH") {
+        const body = structuredClone(payload as Record<string, unknown>);
+        patchPayloads.push(body);
+        if (failOnce) {
+          failOnce = false;
+          await route.fulfill({
+            status: 500,
+            json: { code: "ERROR", message: "保存超时，请重试" },
+          });
+          return "handled";
+        }
+        templates[0] = { ...templates[0], ...body, updated_at: stamp };
+        await respond(templates[0]);
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  const sidebar = page.getByRole("complementary", { name: "工作区导航" });
+  await sidebar.getByRole("button", { name: "总结模板", exact: true }).click();
+  const card = page.locator(".template-card").filter({ hasText: "旧版摘录模板" });
+  await card
+    .getByRole("button", { name: "编辑模板：旧版摘录模板", exact: true })
+    .click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.locator("#name")).toHaveValue("旧版摘录模板");
+  await expect(dialog.locator("#template-advanced-fields")).toHaveCount(0);
+  const advancedToggle = dialog.getByRole("button", { name: /高级编辑/ });
+  await advancedToggle.focus();
+  await page.keyboard.press("Enter");
+  const advancedPanel = dialog.locator("#template-advanced-fields");
+  await expect(advancedPanel).toBeVisible();
+  await expect(dialog.locator("#fields_0_name")).toHaveValue("summary");
+  await expect(dialog.locator("#fields_1_name")).toHaveValue("custom_note");
+  await expect(dialog.locator("#fields_0_name")).toHaveAttribute(
+    "readonly",
+    "",
+  );
+  await expect(dialog.locator("#fields_0_max_length")).toHaveValue("300");
+  await expect(dialog.locator("#fields_0_required")).toBeChecked();
+  await expect(dialog.locator("#fields_1_required")).not.toBeChecked();
+  const presetGroup = dialog.getByRole("group", { name: "论文阅读常用提取项" });
+  const limitationPreset = presetGroup.getByRole("checkbox", {
+    name: "局限",
+    exact: true,
+  });
+  await limitationPreset.focus();
+  await page.keyboard.press("Space");
+  await expect(dialog.locator(".template-field-row")).toHaveCount(3);
+  const addButton = dialog.getByRole("button", {
+    name: "添加字段",
+    exact: true,
+  });
+  await addButton.click();
+  await expect(dialog.locator(".template-field-row")).toHaveCount(4);
+  await dialog.locator("#fields_3_label").fill("自定义批注");
+  await dialog.locator("#fields_3_max_length").fill("420");
+  await dialog.locator("#fields_0_label").fill("摘要（改）");
+  await expect(advancedPanel).toBeVisible();
+  await expect(dialog.locator("#fields_2_name")).toHaveValue("limitations");
+  await expect(dialog.locator("#fields_3_name")).toHaveValue("field_1");
+
+  await dialog
+    .getByRole("button", { name: "保存模板", exact: true })
+    .click();
+  const saveError = dialog.locator(".template-save-error");
+  await expect(saveError).toContainText("模板保存失败");
+  await expect(saveError).toContainText("保存超时，请重试");
+  expect(patchPayloads.length).toBe(1);
+  await expect(dialog).toBeVisible();
+  await expect(dialog.locator("#name")).toHaveValue("旧版摘录模板");
+  await expect(dialog.locator("#fields_0_label")).toHaveValue("摘要（改）");
+  await expect(dialog.locator("#fields_2_name")).toHaveValue("limitations");
+  await expect(dialog.locator("#fields_3_label")).toHaveValue("自定义批注");
+  await expect(dialog.locator("#fields_3_max_length")).toHaveValue("420");
+
+  await saveError
+    .getByRole("button", { name: "重试保存", exact: true })
+    .click();
+  await expect.poll(() => patchPayloads.length).toBe(2);
+  await expect(saveError).toHaveCount(0);
+  await expect(dialog).toHaveCount(0);
+  const payload = patchPayloads[1];
+  expect(payload.description).toBe("旧说明");
+  expect(payload.default_style).toBe("medium");
+  expect(payload.is_default).toBe(false);
+  const fields = payload.fields as Array<{
+    name: string;
+    label: string;
+    required: boolean;
+    max_length: number | null;
+  }>;
+  expect(fields.map((field) => field.name)).toEqual([
+    "summary",
+    "custom_note",
+    "limitations",
+    "field_1",
+  ]);
+  expect(new Set(fields.map((field) => field.name)).size).toBe(4);
+  expect(fields[0]).toEqual({
+    name: "summary",
+    label: "摘要（改）",
+    required: true,
+    max_length: 300,
+  });
+  expect(fields[1]).toEqual({
+    name: "custom_note",
+    label: "自定义批注",
+    required: false,
+    max_length: null,
+  });
+  expect(fields[2]).toMatchObject({
+    name: "limitations",
+    label: "局限",
+  });
+  expect(fields[3]).toEqual({
+    name: "field_1",
+    label: "自定义批注",
+    required: true,
+    max_length: 420,
+  });
+  await expect(card).toContainText("摘要（改）");
+  await expect(card).toContainText("局限");
+  await page.screenshot({
+    path: testInfo.outputPath("p2-template-editor-updated.png"),
+    fullPage: false,
+    animations: "disabled",
+  });
+});
+
+test("saved template fields and defaults stay consistent with preview and import", async ({
+  page,
+}) => {
+  const templates: Array<Record<string, unknown>> = [];
+  const previewPayloads: Array<Record<string, unknown>> = [];
+  const createPayloads: Array<Record<string, unknown>> = [];
+  const textImports: Array<Record<string, unknown>> = [];
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [makeMockContent(kb.id, 0, "论文资料")] },
+    knowledgePointsByKb: { [kb.id]: 2 },
+    jobsByKb: { [kb.id]: [] },
+    intercept: async ({ path, method, payload, respond }) => {
+      if (path === "/templates" && method === "GET") {
+        await respond(templates);
+        return "handled";
+      }
+      if (path === "/templates" && method === "POST") {
+        const body = structuredClone(payload as Record<string, unknown>);
+        createPayloads.push(body);
+        const saved = {
+          id: "tpl-saved",
+          user_id: "user-one",
+          ...body,
+          created_at: stamp,
+          updated_at: stamp,
+        };
+        templates.splice(0, templates.length, saved);
+        await respond(saved);
+        return "handled";
+      }
+      if (path === "/templates/preview" && method === "POST") {
+        const body = structuredClone(payload as Record<string, unknown>);
+        previewPayloads.push(body);
+        const fields = body.fields as Array<{ name: string; label: string }>;
+        await respond({
+          result: Object.fromEntries(
+            fields.map((field) => [field.name, `生成-${field.label}`]),
+          ),
+          content_title: "论文资料",
+          configuration_label: "测试模型 / 论文阅读",
+          saved_to_material: false,
+        });
+        return "handled";
+      }
+      if (path === "/contents/text" && method === "POST") {
+        const body = structuredClone(payload as Record<string, unknown>);
+        textImports.push(body);
+        await respond(
+          makeMockContent(kb.id, 0, String(body.title || "导入资料"), "pending", null),
+        );
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  const sidebar = page.getByRole("complementary", { name: "工作区导航" });
+  await sidebar.getByRole("button", { name: "总结模板", exact: true }).click();
+  await page.getByRole("button", { name: "新建模板", exact: true }).click();
+  let dialog = page.getByRole("dialog");
+  await dialog.locator("#name").fill("论文阅读模板");
+  const presetGroup = dialog.getByRole("group", { name: "论文阅读常用提取项" });
+  await presetGroup
+    .getByRole("checkbox", { name: "研究背景", exact: true })
+    .click();
+  await presetGroup
+    .getByRole("checkbox", { name: "局限", exact: true })
+    .click();
+  await dialog
+    .getByRole("combobox", { name: "默认详略" })
+    .press("ArrowDown");
+  await page.getByTitle("详细", { exact: true }).click();
+  await dialog
+    .locator("textarea")
+    .fill("论文阅读时优先提取背景、方法和局限。");
+  await dialog.getByText("设为默认模板", { exact: true }).click();
+  await dialog
+    .getByRole("button", { name: "保存模板", exact: true })
+    .click();
+  await expect.poll(() => createPayloads.length).toBe(1);
+  expect(createPayloads[0]).toMatchObject({
+    name: "论文阅读模板",
+    description: "论文阅读时优先提取背景、方法和局限。",
+    default_style: "detailed",
+    is_default: true,
+  });
+  const savedFields = createPayloads[0].fields as Array<{
+    name: string;
+    label: string;
+    required: boolean;
+    max_length: number | null;
+  }>;
+  expect(savedFields.map((field) => field.name)).toEqual([
+    "summary",
+    "points",
+    "research_background",
+    "limitations",
+  ]);
+
+  const card = page.locator(".template-card").filter({ hasText: "论文阅读模板" });
+  await expect(card).toContainText("默认");
+  await card
+    .getByRole("button", { name: "编辑模板：论文阅读模板", exact: true })
+    .click();
+  dialog = page.getByRole("dialog");
+  expect(previewPayloads.length).toBe(0);
+  await dialog.getByRole("combobox", { name: "试用资料" }).click();
+  await page.getByTitle("论文资料", { exact: true }).click();
+  await dialog
+    .getByRole("button", { name: "使用真实资料试生成", exact: true })
+    .click();
+  await expect.poll(() => previewPayloads.length).toBe(1);
+  expect(previewPayloads[0]).toMatchObject({
+    name: "论文阅读模板",
+    default_style: "detailed",
+    fields: savedFields,
+    content_id: "kb-one-content-0",
+  });
+  await expect(dialog.locator(".template-preview")).toContainText(
+    "生成-研究背景",
+  );
+  await expect(dialog.locator(".template-preview")).toContainText(
+    "生成-局限",
+  );
+  await dialog.getByRole("button", { name: /取\s*消/, exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(previewPayloads.length).toBe(1);
+
+  await sidebar.getByRole("button", { name: "添加资料", exact: true }).click();
+  const drawer = page.locator(".ant-drawer-open .ant-drawer-content");
+  await expect(drawer).toBeVisible();
+  await drawer.locator(".import-advanced .ant-collapse-header").click();
+  await expect(drawer.locator(".import-advanced-grid")).toContainText(
+    "论文阅读模板",
+  );
+  await expect(drawer.locator(".import-advanced-grid")).toContainText("详细");
+  await drawer.getByLabel("资料标题").fill("论文阅读资料");
+  await drawer.getByLabel("正文").fill("保存后按默认模板提炼。");
+  await drawer.getByRole("button", { name: "保存并整理", exact: true }).click();
+  await expect.poll(() => textImports.length).toBe(1);
+  expect(textImports[0]).toMatchObject({
+    kb_id: kb.id,
+    title: "论文阅读资料",
+    template_id: "tpl-saved",
+    summary_style: "detailed",
+  });
+  expect(previewPayloads.length).toBe(1);
+});
+
+test("template editor stays usable with keyboard and narrow screen", async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 360, height: 760 });
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [] },
+    knowledgePointsByKb: { [kb.id]: 0 },
+    jobsByKb: { [kb.id]: [] },
+    intercept: async ({ path, method, respond }) => {
+      if (path === "/templates" && method === "GET") {
+        await respond([]);
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  await page.getByRole("button", { name: "打开侧栏" }).click();
+  await page.getByRole("button", { name: "总结模板", exact: true }).click();
+  const newButton = page.getByRole("button", { name: "新建模板", exact: true });
+  await newButton.focus();
+  await page.keyboard.press("Enter");
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.locator("#name")).toBeVisible();
+  await expect(
+    dialog.getByRole("group", { name: "论文阅读常用提取项" }),
+  ).toBeVisible();
+  const backgroundPreset = dialog
+    .getByRole("group", { name: "论文阅读常用提取项" })
+    .getByRole("checkbox", { name: "研究背景", exact: true });
+  await backgroundPreset.focus();
+  await page.keyboard.press("Space");
+  await expect(backgroundPreset).toBeChecked();
+  await expect(dialog.locator(".template-field-row")).toHaveCount(3);
+  const advancedToggle = dialog.getByRole("button", { name: /高级编辑/ });
+  await advancedToggle.focus();
+  await page.keyboard.press("Enter");
+  await expect(dialog.locator("#template-advanced-fields")).toBeVisible();
+  await expect(dialog.locator("#fields_0_name")).toHaveValue("summary");
+  expect(
+    await dialog.evaluate(
+      (element) => element.scrollWidth <= element.clientWidth + 1,
+    ),
+  ).toBe(true);
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth + 1,
+    ),
+  ).toBe(true);
+  const formBox = await dialog.locator("form").boundingBox();
+  const previewBox = await dialog.locator(".template-preview").boundingBox();
+  expect(formBox).toBeTruthy();
+  expect(previewBox).toBeTruthy();
+  expect(previewBox!.y).toBeGreaterThan(formBox!.y + formBox!.height - 1);
+  await page.screenshot({
+    path: testInfo.outputPath("p2-template-editor-narrow.png"),
+    fullPage: false,
+    animations: "disabled",
+  });
+});
+
+test("template max length rejects fractional values on blur, save and preview without sending", async ({
+  page,
+}) => {
+  const templates: Array<Record<string, unknown>> = [];
+  const createPayloads: Array<Record<string, unknown>> = [];
+  const previewPayloads: Array<Record<string, unknown>> = [];
+  const existing = makeMockContent(kb.id, 0, "论文资料");
+  const maxLengthError = "字数上限必须为 20 至 5000 的整数，或留空";
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [existing] },
+    knowledgePointsByKb: { [kb.id]: 1 },
+    jobsByKb: { [kb.id]: [] },
+    intercept: async ({ path, method, payload, respond }) => {
+      if (path === "/templates" && method === "GET") {
+        await respond(templates);
+        return "handled";
+      }
+      if (path === "/templates" && method === "POST") {
+        const body = structuredClone(payload as Record<string, unknown>);
+        createPayloads.push(body);
+        const saved = {
+          id: "tpl-max-length",
+          user_id: "user-one",
+          ...body,
+          created_at: stamp,
+          updated_at: stamp,
+        };
+        templates.unshift(saved);
+        await respond(saved);
+        return "handled";
+      }
+      if (path === "/templates/preview" && method === "POST") {
+        const body = structuredClone(payload as Record<string, unknown>);
+        previewPayloads.push(body);
+        const fields = body.fields as Array<{ name: string; label: string }>;
+        await respond({
+          result: Object.fromEntries(
+            fields.map((field) => [field.name, `生成-${field.label}`]),
+          ),
+          content_title: existing.title,
+          saved_to_material: false,
+        });
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+
+  const sidebar = page.getByRole("complementary", { name: "工作区导航" });
+  await sidebar.getByRole("button", { name: "总结模板", exact: true }).click();
+  await page.getByRole("button", { name: "新建模板", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.locator("#name").fill("字数上限校验模板");
+  await dialog.getByRole("button", { name: /高级编辑/ }).click();
+  const maxLength = dialog.getByRole("spinbutton", {
+    name: "字数上限 1",
+    exact: true,
+  });
+  const error = dialog.locator("#fields_0_max_length_help");
+  const expectInvalidFraction = async () => {
+    await expect(maxLength).toHaveValue("57.5");
+    await expect(maxLength).toHaveAttribute("aria-invalid", "true");
+    await expect(maxLength).toHaveAttribute(
+      "aria-describedby",
+      /fields_0_max_length_help/,
+    );
+    await expect(error).toBeVisible();
+    await expect(error).toContainText(maxLengthError);
+  };
+
+  await maxLength.fill("57.5");
+  await maxLength.press("Tab");
+  await expectInvalidFraction();
+  expect(createPayloads.length).toBe(0);
+  expect(previewPayloads.length).toBe(0);
+
+  await dialog.getByRole("button", { name: /高级编辑/ }).click();
+  await expect(dialog.locator("#template-advanced-fields")).toHaveCount(0);
+  await dialog
+    .getByRole("button", { name: "保存模板", exact: true })
+    .click();
+  await expect(dialog.locator("#template-advanced-fields")).toBeVisible();
+  await expect(maxLength).toBeFocused();
+  await expectInvalidFraction();
+  await expect(dialog.locator("#name")).toHaveValue("字数上限校验模板");
+  expect(createPayloads.length).toBe(0);
+
+  await dialog.getByRole("button", { name: /高级编辑/ }).click();
+  await expect(dialog.locator("#template-advanced-fields")).toHaveCount(0);
+  await dialog.getByRole("combobox", { name: "试用资料" }).click();
+  await page.getByTitle(existing.title, { exact: true }).click();
+  await dialog
+    .getByRole("button", { name: "使用真实资料试生成", exact: true })
+    .click();
+  await expect(dialog.locator("#template-advanced-fields")).toBeVisible();
+  await expect(maxLength).toBeFocused();
+  await expectInvalidFraction();
+  expect(previewPayloads.length).toBe(0);
+
+  await maxLength.fill("57");
+  await maxLength.press("Tab");
+  await expect(maxLength).toHaveValue("57");
+  await expect(maxLength).not.toHaveAttribute("aria-invalid", "true");
+  await expect(error).toHaveCount(0);
+  await dialog
+    .getByRole("button", { name: "使用真实资料试生成", exact: true })
+    .click();
+  await expect.poll(() => previewPayloads.length).toBe(1);
+  expect(previewPayloads[0]).toMatchObject({
+    name: "字数上限校验模板",
+    content_id: existing.id,
+  });
+  expect(previewPayloads[0].fields).toEqual([
+    {
+      name: "summary",
+      label: "内容摘要",
+      required: true,
+      max_length: 57,
+    },
+    {
+      name: "points",
+      label: "核心知识点",
+      required: true,
+      max_length: 800,
+    },
+  ]);
+  await expect(dialog.locator(".template-preview")).toContainText(
+    "生成-内容摘要",
+  );
+  await dialog
+    .getByRole("button", { name: "保存模板", exact: true })
+    .click();
+  await expect.poll(() => createPayloads.length).toBe(1);
+  expect(createPayloads[0].fields).toEqual(previewPayloads[0].fields);
+  await expect(dialog).toHaveCount(0);
+});
+
+test("template max length accepts integer bounds and blank", async ({
+  page,
+}) => {
+  const templates: Array<Record<string, unknown>> = [];
+  const createPayloads: Array<Record<string, unknown>> = [];
+  const updatePayloads: Array<Record<string, unknown>> = [];
+  const maxLengthError = "字数上限必须为 20 至 5000 的整数，或留空";
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [] },
+    knowledgePointsByKb: { [kb.id]: 0 },
+    jobsByKb: { [kb.id]: [] },
+    intercept: async ({ path, method, payload, respond }) => {
+      if (path === "/templates" && method === "GET") {
+        await respond(templates);
+        return "handled";
+      }
+      if (path === "/templates" && method === "POST") {
+        const body = structuredClone(payload as Record<string, unknown>);
+        createPayloads.push(body);
+        const saved = {
+          id: "tpl-bounds",
+          user_id: "user-one",
+          ...body,
+          created_at: stamp,
+          updated_at: stamp,
+        };
+        templates.unshift(saved);
+        await respond(saved);
+        return "handled";
+      }
+      const templateId = path.match(/^\/templates\/([^/]+)$/)?.[1];
+      if (templateId && method === "PATCH") {
+        const body = structuredClone(payload as Record<string, unknown>);
+        updatePayloads.push(body);
+        const index = templates.findIndex((item) => item.id === templateId);
+        templates[index] = {
+          ...templates[index],
+          ...body,
+          updated_at: stamp,
+        };
+        await respond(templates[index]);
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+
+  const sidebar = page.getByRole("complementary", { name: "工作区导航" });
+  await sidebar.getByRole("button", { name: "总结模板", exact: true }).click();
+  await page.getByRole("button", { name: "新建模板", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.locator("#name").fill("字数边界模板");
+  await dialog.getByRole("button", { name: /高级编辑/ }).click();
+  const maxLength = dialog.getByRole("spinbutton", {
+    name: "字数上限 1",
+    exact: true,
+  });
+  const error = dialog.locator("#fields_0_max_length_help");
+
+  await maxLength.fill("19");
+  await maxLength.press("Tab");
+  await expect(maxLength).toHaveValue("19");
+  await expect(maxLength).toHaveAttribute("aria-invalid", "true");
+  await expect(error).toContainText(maxLengthError);
+  await dialog
+    .getByRole("button", { name: "保存模板", exact: true })
+    .click();
+  await expect(error).toBeVisible();
+  expect(createPayloads.length).toBe(0);
+
+  await maxLength.fill("5001");
+  await maxLength.press("Tab");
+  await expect(maxLength).toHaveValue("5001");
+  await expect(maxLength).toHaveAttribute("aria-invalid", "true");
+  await expect(error).toContainText(maxLengthError);
+  await dialog
+    .getByRole("button", { name: "保存模板", exact: true })
+    .click();
+  await expect(error).toBeVisible();
+  expect(createPayloads.length).toBe(0);
+
+  await maxLength.fill("20");
+  await maxLength.press("Tab");
+  await expect(maxLength).toHaveValue("20");
+  await expect(maxLength).not.toHaveAttribute("aria-invalid", "true");
+  await dialog
+    .getByRole("button", { name: "保存模板", exact: true })
+    .click();
+  await expect.poll(() => createPayloads.length).toBe(1);
+  expect(
+    (createPayloads[0].fields as Array<{ max_length: number | null }>)[0]
+      .max_length,
+  ).toBe(20);
+  await expect(dialog).toHaveCount(0);
+
+  const card = page
+    .locator(".template-card")
+    .filter({ hasText: "字数边界模板" });
+  await card
+    .getByRole("button", { name: "编辑模板：字数边界模板", exact: true })
+    .click();
+  const reopened = page.getByRole("dialog");
+  await reopened.getByRole("button", { name: /高级编辑/ }).click();
+  const reopenedMaxLength = reopened.getByRole("spinbutton", {
+    name: "字数上限 1",
+    exact: true,
+  });
+  await expect(reopenedMaxLength).toHaveValue("20");
+  await reopenedMaxLength.fill("5000");
+  await reopenedMaxLength.press("Tab");
+  await expect(reopenedMaxLength).toHaveValue("5000");
+  await expect(reopened.locator("#fields_0_max_length_help")).toHaveCount(0);
+  await reopened
+    .getByRole("button", { name: "保存模板", exact: true })
+    .click();
+  await expect.poll(() => updatePayloads.length).toBe(1);
+  expect(
+    (updatePayloads[0].fields as Array<{ max_length: number | null }>)[0]
+      .max_length,
+  ).toBe(5000);
+  await expect(reopened).toHaveCount(0);
+
+  await card
+    .getByRole("button", { name: "编辑模板：字数边界模板", exact: true })
+    .click();
+  const reopenedBlank = page.getByRole("dialog");
+  await reopenedBlank.getByRole("button", { name: /高级编辑/ }).click();
+  const blankMaxLength = reopenedBlank.getByRole("spinbutton", {
+    name: "字数上限 1",
+    exact: true,
+  });
+  await expect(blankMaxLength).toHaveValue("5000");
+  await blankMaxLength.fill("");
+  await blankMaxLength.press("Tab");
+  await expect(blankMaxLength).toHaveValue("");
+  await expect(
+    reopenedBlank.locator("#fields_0_max_length_help"),
+  ).toHaveCount(0);
+  await reopenedBlank
+    .getByRole("button", { name: "保存模板", exact: true })
+    .click();
+  await expect.poll(() => updatePayloads.length).toBe(2);
+  expect(
+    (updatePayloads[1].fields as Array<{ max_length: number | null }>)[0]
+      .max_length,
+  ).toBeNull();
+  await expect(reopenedBlank).toHaveCount(0);
+});
+
+test("template save keeps a stable accessible name while saving and after quick reopen", async ({
+  page,
+}) => {
+  const templates: Array<Record<string, unknown>> = [];
+  const createPayloads: Array<Record<string, unknown>> = [];
+  const updatePayloads: Array<Record<string, unknown>> = [];
+  let releaseCreate = () => {};
+  const createGate = new Promise<void>((resolve) => {
+    releaseCreate = resolve;
+  });
+  let createStarted = false;
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [] },
+    knowledgePointsByKb: { [kb.id]: 0 },
+    jobsByKb: { [kb.id]: [] },
+    intercept: async ({ path, method, payload, respond }) => {
+      if (path === "/templates" && method === "GET") {
+        await respond(templates);
+        return "handled";
+      }
+      if (path === "/templates" && method === "POST") {
+        const body = structuredClone(payload as Record<string, unknown>);
+        createPayloads.push(body);
+        createStarted = true;
+        await createGate;
+        const saved = {
+          id: "tpl-stable-name",
+          user_id: "user-one",
+          ...body,
+          created_at: stamp,
+          updated_at: stamp,
+        };
+        templates.unshift(saved);
+        await respond(saved);
+        return "handled";
+      }
+      const templateId = path.match(/^\/templates\/([^/]+)$/)?.[1];
+      if (templateId && method === "PATCH") {
+        const body = structuredClone(payload as Record<string, unknown>);
+        updatePayloads.push(body);
+        const index = templates.findIndex((item) => item.id === templateId);
+        templates[index] = {
+          ...templates[index],
+          ...body,
+          updated_at: stamp,
+        };
+        await respond(templates[index]);
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+
+  const sidebar = page.getByRole("complementary", { name: "工作区导航" });
+  await sidebar.getByRole("button", { name: "总结模板", exact: true }).click();
+  await page.getByRole("button", { name: "新建模板", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.locator("#name").fill("稳定名称模板");
+  await dialog
+    .getByRole("button", { name: "保存模板", exact: true })
+    .click();
+  try {
+    await expect.poll(() => createStarted).toBe(true);
+    const busySave = dialog.getByRole("button", {
+      name: "保存模板",
+      exact: true,
+    });
+    await expect(busySave).toBeVisible();
+    await expect(busySave).toHaveAttribute("aria-busy", "true");
+    await expect(busySave).toHaveAccessibleName("保存模板");
+    expect(createPayloads.length).toBe(1);
+  } finally {
+    releaseCreate();
+  }
+  await expect.poll(() => createPayloads.length).toBe(1);
+  await expect(dialog).toHaveCount(0);
+
+  const card = page
+    .locator(".template-card")
+    .filter({ hasText: "稳定名称模板" });
+  await card
+    .getByRole("button", { name: "编辑模板：稳定名称模板", exact: true })
+    .click();
+  const reopened = page.getByRole("dialog");
+  const reopenedSave = reopened.getByRole("button", {
+    name: "保存模板",
+    exact: true,
+  });
+  await expect(reopenedSave).toBeVisible();
+  await expect(reopenedSave).not.toHaveAttribute("aria-busy", "true");
+  await reopened.locator("#name").fill("稳定名称模板（改）");
+  await reopenedSave.focus();
+  await page.keyboard.press("Enter");
+  await expect.poll(() => updatePayloads.length).toBe(1);
+  expect(updatePayloads[0].name).toBe("稳定名称模板（改）");
+  await expect(reopened).toHaveCount(0);
+
+  const editAgain = card.getByRole("button", {
+    name: "编辑模板：稳定名称模板（改）",
+    exact: true,
+  });
+  await expect(editAgain).toBeVisible();
+  await editAgain.focus();
+  await page.keyboard.press("Enter");
+  const reopenedAgain = page.getByRole("dialog");
+  await expect(
+    reopenedAgain.getByRole("button", { name: "保存模板", exact: true }),
+  ).toBeVisible();
+  await reopenedAgain
+    .getByRole("button", { name: /取\s*消/, exact: true })
+    .click();
+  await expect(reopenedAgain).toHaveCount(0);
+});
