@@ -374,10 +374,19 @@ export function MaterialsView({
           </Typography.Paragraph>
         </div>
         <div className="materials-heading-actions">
-          <Button icon={<ReloadOutlined />} onClick={onRefresh}>
+          <Button
+            aria-label="刷新"
+            icon={<ReloadOutlined />}
+            onClick={onRefresh}
+          >
             刷新
           </Button>
-          <Button type="primary" icon={<PlusOutlined />} onClick={onImport}>
+          <Button
+            className="materials-add-button"
+            type="primary"
+            icon={<PlusOutlined />}
+            onClick={onImport}
+          >
             添加资料
           </Button>
         </div>

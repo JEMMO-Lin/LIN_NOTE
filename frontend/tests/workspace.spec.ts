@@ -12170,3 +12170,939 @@ test("template save keeps a stable accessible name while saving and after quick 
     .click();
   await expect(reopenedAgain).toHaveCount(0);
 });
+
+test("mobile bottom nav navigates, unifies quick actions and keeps library context without model calls", async ({
+  page,
+}) => {
+  const longName = "认知科学与学习方法长期研究知识库";
+  const nonGetRequests: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() !== "GET") {
+      nonGetRequests.push(`${request.method()} ${request.url()}`);
+    }
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await mockP0Workspace(page, {
+    kbs: [{ ...kb, name: longName }, kbTwo],
+    contentsByKb: {
+      [kb.id]: [
+        makeMockContent(
+          kb.id,
+          0,
+          "一份标题很长的关于认知科学与主动回忆训练方法的论文资料",
+        ),
+        makeMockContent(kb.id, 1, "学习方法读书笔记"),
+      ],
+      [kbTwo.id]: [makeMockContent(kbTwo.id, 0, "B库资料")],
+    },
+    knowledgePointsByKb: { [kb.id]: 2, [kbTwo.id]: 1 },
+    nodesByKb: {
+      [kb.id]: [makeTopicNode(kb.id, "topic-mobile", "主动回忆与间隔重复")],
+      [kbTwo.id]: [],
+    },
+    jobsByKb: { [kb.id]: [], [kbTwo.id]: [] },
+  });
+  const nav = page.locator(".mobile-bottom-nav");
+  const sidebar = page.getByRole("complementary", { name: "工作区导航" });
+  await expect(page.locator(".mobile-header")).toBeVisible();
+  await expect(page.locator(".mobile-context small")).toHaveText(longName);
+  await expect(page.locator(".mobile-context strong")).toHaveText("概览");
+  await expect(nav).toBeVisible();
+  for (const label of ["概览", "资料", "添加", "问答", "更多"]) {
+    await expect(
+      nav.getByRole("button", { name: label, exact: true }),
+    ).toBeVisible();
+  }
+  await expect(
+    nav.getByRole("button", { name: "概览", exact: true }),
+  ).toHaveAttribute("aria-current", "page");
+  await expect(page.locator(".mobile-header-add")).toBeHidden();
+  await expect(page.locator(".overview-hero-actions")).toBeHidden();
+  await expect(page.locator(".overview-quick-panel")).toBeHidden();
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth + 1,
+    ),
+  ).toBe(true);
+
+  await nav.getByRole("button", { name: "资料", exact: true }).click();
+  await expect(page.locator(".mobile-context small")).toHaveText(longName);
+  await expect(page.locator(".mobile-context strong")).toHaveText("我的资料");
+  await expect(
+    page.getByRole("heading", { name: "我的资料", exact: true }),
+  ).toBeVisible();
+  await expect(
+    nav.getByRole("button", { name: "资料", exact: true }),
+  ).toHaveAttribute("aria-current", "page");
+  await expect(page.locator(".materials-add-button")).toBeHidden();
+  await expect(
+    page
+      .locator(".materials-heading-actions")
+      .getByRole("button", { name: "刷新", exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByText(
+      "一份标题很长的关于认知科学与主动回忆训练方法的论文资料",
+      { exact: true },
+    ),
+  ).toBeVisible();
+
+  await page.getByRole("button", { name: "打开侧栏" }).click();
+  await sidebar.locator(".kb-switcher-trigger").click();
+  const panel = sidebar.locator("#kb-switcher-panel");
+  await panel.getByRole("button", { name: kbTwo.name, exact: true }).click();
+  await expect(sidebar).toBeHidden();
+  await expect(page.locator(".mobile-context small")).toHaveText(kbTwo.name);
+  await expect(page.locator(".mobile-context strong")).toHaveText("我的资料");
+  await expect(
+    nav.getByRole("button", { name: "资料", exact: true }),
+  ).toHaveAttribute("aria-current", "page");
+  await expect(page.getByText("B库资料", { exact: true })).toBeVisible();
+
+  await nav.getByRole("button", { name: "添加", exact: true }).click();
+  const drawer = page.locator(".ant-drawer-open .ant-drawer-content");
+  await expect(drawer).toBeVisible();
+  await expect(
+    drawer.getByRole("button", { name: "保存并整理", exact: true }),
+  ).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".ant-drawer-open")).toHaveCount(0);
+  await expect(nav).toBeVisible();
+
+  await nav.getByRole("button", { name: "问答", exact: true }).click();
+  await expect(page.locator(".mobile-context strong")).toHaveText("AI 问答");
+  await expect(
+    page.getByRole("heading", { name: "AI 问答", exact: true }),
+  ).toBeVisible();
+  await expect(
+    nav.getByRole("button", { name: "问答", exact: true }),
+  ).toHaveAttribute("aria-current", "page");
+
+  const more = nav.getByRole("button", { name: "更多", exact: true });
+  await more.click();
+  await expect(sidebar).toBeVisible();
+  await expect(nav).toBeHidden();
+  await page.keyboard.press("Escape");
+  await expect(sidebar).toBeHidden();
+  await expect(more).toBeFocused();
+  await expect(nav).toBeVisible();
+
+  await more.click();
+  await sidebar.getByRole("button", { name: "知识脉络", exact: true }).click();
+  await expect(sidebar).toBeHidden();
+  await expect(page.locator(".mobile-context strong")).toHaveText("知识脉络");
+  await expect(
+    nav.getByRole("button", { name: "更多", exact: true }),
+  ).toHaveAttribute("aria-current", "true");
+  await expect(nav).toBeVisible();
+
+  await more.click();
+  await sidebar.getByRole("button", { name: "总结模板", exact: true }).click();
+  await expect(sidebar).toBeHidden();
+  await expect(page.locator(".mobile-context small")).toHaveText(kbTwo.name);
+  await expect(page.locator(".mobile-context strong")).toHaveText("总结模板");
+  await expect(
+    nav.getByRole("button", { name: "更多", exact: true }),
+  ).toHaveAttribute("aria-current", "true");
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth + 1,
+    ),
+  ).toBe(true);
+  expect(nonGetRequests).toEqual([]);
+});
+
+test("mobile bottom nav stays clear of content and yields for short or keyboard-shrunk viewports", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: {
+      [kb.id]: Array.from({ length: 12 }, (_, index) =>
+        makeMockContent(kb.id, index, `移动资料 ${index}`),
+      ),
+    },
+    knowledgePointsByKb: { [kb.id]: 12 },
+    nodesByKb: {
+      [kb.id]: [makeTopicNode(kb.id, "topic-one", "学习方法")],
+    },
+    jobsByKb: { [kb.id]: [] },
+  });
+  const nav = page.locator(".mobile-bottom-nav");
+  await expect(nav).toBeVisible();
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth + 1,
+    ),
+  ).toBe(true);
+
+  await page.evaluate(() =>
+    window.scrollTo(0, document.documentElement.scrollHeight),
+  );
+  const clearance = await page.evaluate(() => {
+    const panels = document.querySelectorAll(
+      ".overview-lower-grid .overview-panel",
+    );
+    const last = panels[panels.length - 1] as HTMLElement;
+    const bottomNav = document.querySelector(
+      ".mobile-bottom-nav",
+    ) as HTMLElement;
+    const lastRect = last.getBoundingClientRect();
+    const navRect = bottomNav.getBoundingClientRect();
+    return {
+      lastBottom: lastRect.bottom,
+      navTop: navRect.top,
+      scrollY: window.scrollY,
+    };
+  });
+  expect(clearance.scrollY).toBeGreaterThan(0);
+  expect(clearance.lastBottom).toBeLessThanOrEqual(clearance.navTop + 1);
+
+  await nav.getByRole("button", { name: "资料", exact: true }).click();
+  await expect(
+    page.getByRole("heading", { name: "我的资料", exact: true }),
+  ).toBeVisible();
+  const search = page.getByRole("textbox", { name: "在当前知识库中筛选" });
+  await search.focus();
+  await search.fill("移动资料 11");
+  await expect(page.getByText("移动资料 11", { exact: true })).toBeVisible();
+
+  await page.setViewportSize({ width: 390, height: 390 });
+  await expect(nav).toBeHidden();
+  await expect(search).toBeFocused();
+  const shrunkBox = await search.boundingBox();
+  expect(shrunkBox).toBeTruthy();
+  expect(shrunkBox!.y).toBeGreaterThanOrEqual(0);
+  expect(shrunkBox!.y + shrunkBox!.height).toBeLessThanOrEqual(390);
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth + 1,
+    ),
+  ).toBe(true);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(nav).toBeVisible();
+  await page.setViewportSize({ width: 320, height: 568 });
+  await expect(nav).toBeVisible();
+  const metrics = await nav.evaluate((element) => ({
+    clientWidth: element.clientWidth,
+    scrollWidth: element.scrollWidth,
+  }));
+  expect(metrics.scrollWidth).toBeLessThanOrEqual(metrics.clientWidth + 1);
+  const navButtons = nav.locator(".mobile-bottom-nav-item");
+  await expect(navButtons).toHaveCount(5);
+  for (let index = 0; index < 5; index += 1) {
+    const box = await navButtons.nth(index).boundingBox();
+    expect(box).toBeTruthy();
+    expect(box!.x).toBeGreaterThanOrEqual(0);
+    expect(box!.x + box!.width).toBeLessThanOrEqual(321);
+    expect(box!.height).toBeGreaterThanOrEqual(48);
+  }
+  await page.evaluate(() =>
+    window.scrollTo(0, document.documentElement.scrollHeight),
+  );
+  const rowClearance = await page.evaluate(() => {
+    const rows = document.querySelectorAll(".material-row");
+    const last = rows[rows.length - 1] as HTMLElement;
+    const bottomNav = document.querySelector(
+      ".mobile-bottom-nav",
+    ) as HTMLElement;
+    return {
+      rowBottom: last.getBoundingClientRect().bottom,
+      navTop: bottomNav.getBoundingClientRect().top,
+    };
+  });
+  expect(rowClearance.rowBottom).toBeLessThanOrEqual(rowClearance.navTop + 1);
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth + 1,
+    ),
+  ).toBe(true);
+
+  await page.setViewportSize({ width: 320, height: 480 });
+  await expect(nav).toBeHidden();
+  await expect(page.locator(".mobile-header-add")).toBeVisible();
+  await page.setViewportSize({ width: 320, height: 568 });
+  await expect(nav).toBeVisible();
+});
+
+test("mobile bottom nav add handles empty library without overflow", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  await mockP0Workspace(page, { kbs: [] });
+  const nav = page.locator(".mobile-bottom-nav");
+  await expect(nav).toBeVisible();
+  await expect(page.locator(".mobile-context small")).toHaveText(
+    "未选择知识库",
+  );
+  await expect(page.locator(".mobile-context strong")).toHaveText("概览");
+  const addButton = nav.getByRole("button", { name: "添加", exact: true });
+  await expect(addButton).toBeEnabled();
+  await addButton.click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText("新建知识库");
+  await expect(
+    dialog.getByRole("button", { name: /取\s*消/, exact: true }),
+  ).toBeVisible();
+  await dialog
+    .getByRole("button", { name: /取\s*消/, exact: true })
+    .click();
+  await expect(dialog).toHaveCount(0);
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth + 1,
+    ),
+  ).toBe(true);
+});
+
+test.describe("mobile bottom nav touch interactions", () => {
+  test.use({ hasTouch: true, viewport: { width: 390, height: 600 } });
+
+  test("bottom nav tap navigation, add drawer and more focus return", async ({
+    page,
+  }) => {
+    await mockP0Workspace(page, {
+      kbs: [kb, kbTwo],
+      contentsByKb: {
+        [kb.id]: [makeMockContent(kb.id, 0, "触屏资料")],
+        [kbTwo.id]: [],
+      },
+      knowledgePointsByKb: { [kb.id]: 1, [kbTwo.id]: 0 },
+    });
+    const nav = page.locator(".mobile-bottom-nav");
+    await expect(nav).toBeVisible();
+    await nav.getByRole("button", { name: "资料", exact: true }).tap();
+    await expect(page.locator(".mobile-context strong")).toHaveText("我的资料");
+    await expect(
+      nav.getByRole("button", { name: "资料", exact: true }),
+    ).toHaveAttribute("aria-current", "page");
+    await nav.getByRole("button", { name: "添加", exact: true }).tap();
+    const drawer = page.locator(".ant-drawer-open .ant-drawer-content");
+    await expect(drawer).toBeVisible();
+    await expect(
+      drawer.getByRole("button", { name: "保存并整理", exact: true }),
+    ).toBeVisible();
+    await drawer.locator(".ant-drawer-close").tap();
+    await expect(page.locator(".ant-drawer-open")).toHaveCount(0);
+    const more = nav.getByRole("button", { name: "更多", exact: true });
+    await more.tap();
+    const sidebar = page.getByRole("complementary", { name: "工作区导航" });
+    await expect(sidebar).toBeVisible();
+    await sidebar
+      .getByRole("button", { name: "关闭侧栏", exact: true })
+      .tap();
+    await expect(sidebar).toBeHidden();
+    await expect(more).toBeFocused();
+    await expect(nav).toBeVisible();
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= window.innerWidth + 1,
+      ),
+    ).toBe(true);
+  });
+});
+
+test.describe("mobile visual-viewport keyboard handling", () => {
+  test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
+
+  test("visual-only keyboard reveals ask input, keeps submit reachable and restores", async ({
+    page,
+  }) => {
+    const writes: string[] = [];
+    page.on("request", (request) => {
+      if (
+        request.method() !== "GET" &&
+        request.url().includes("/api/v1/")
+      ) {
+        writes.push(`${request.method()} ${request.url()}`);
+      }
+    });
+    await mockP0Workspace(page, {
+      kbs: [kb],
+      contentsByKb: {
+        [kb.id]: [makeMockContent(kb.id, 0, "键盘几何测试资料")],
+      },
+      knowledgePointsByKb: { [kb.id]: 1 },
+      jobsByKb: { [kb.id]: [] },
+    });
+    const nav = page.locator(".mobile-bottom-nav");
+    const add = page.locator(".mobile-header-add");
+    await expect(nav).toBeVisible();
+    await nav.getByRole("button", { name: "问答", exact: true }).tap();
+    const ask = page.getByRole("textbox", {
+      name: "向知识库提问的问题",
+      exact: true,
+    });
+    await expect(ask).toBeVisible();
+    await ask.tap();
+    await expect(ask).toBeFocused();
+    const baseline = await page.evaluate(() => ({
+      scrollHeight: document.documentElement.scrollHeight,
+      paddingBottom: getComputedStyle(
+        document.querySelector(".workspace-scroll") as HTMLElement,
+      ).paddingBottom,
+    }));
+    const setVisual = (
+      height: number,
+      offsetTop = 0,
+    ) =>
+      page.evaluate(
+        ({ height, offsetTop }) => {
+          Object.defineProperty(window.visualViewport!, "height", {
+            configurable: true,
+            value: height,
+          });
+          Object.defineProperty(window.visualViewport!, "offsetTop", {
+            configurable: true,
+            value: offsetTop,
+          });
+          window.visualViewport!.dispatchEvent(new Event("resize"));
+        },
+        { height, offsetTop },
+      );
+    const nextFrame = () =>
+      page.evaluate(
+        () =>
+          new Promise<void>((resolve) =>
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+          ),
+      );
+    const measureAsk = () =>
+      ask.evaluate((element) => {
+        const rect = element.getBoundingClientRect();
+        const viewport = window.visualViewport!;
+        return {
+          top: rect.top,
+          bottom: rect.bottom,
+          offsetTop: viewport.offsetTop,
+          height: viewport.height,
+          focused: document.activeElement === element,
+        };
+      });
+    const paddingBottom = () =>
+      page
+        .locator(".workspace-scroll")
+        .evaluate((element) => getComputedStyle(element).paddingBottom);
+
+    await setVisual(380, 0);
+    await expect(nav).toBeHidden();
+    await expect(add).toBeVisible();
+    await expect(ask).toBeFocused();
+    await expect
+      .poll(async () => {
+        const box = await measureAsk();
+        return box.top >= 0 && box.bottom <= 380;
+      })
+      .toBe(true);
+    const visibleAtZero = await measureAsk();
+    const paddingAtZero = await paddingBottom();
+    expect(visibleAtZero.focused).toBe(true);
+
+    await setVisual(380, 0);
+    await nextFrame();
+    const visibleAfterDuplicate = await measureAsk();
+    expect(Math.abs(visibleAfterDuplicate.top - visibleAtZero.top)).toBeLessThan(1);
+    expect(
+      Math.abs(visibleAfterDuplicate.bottom - visibleAtZero.bottom),
+    ).toBeLessThan(1);
+    expect(await paddingBottom()).toBe(paddingAtZero);
+
+    await ask.fill("键盘打开后保留输入");
+    await expect(ask).toHaveValue("键盘打开后保留输入");
+    const submit = page.getByRole("button", {
+      name: "向知识库提问",
+      exact: true,
+    });
+    await page.evaluate(() =>
+      window.scrollTo(0, document.documentElement.scrollHeight),
+    );
+    await expect
+      .poll(async () => {
+        const box = await submit.boundingBox();
+        return Boolean(box && box.y >= 0 && box.y + box.height <= 380);
+      })
+      .toBe(true);
+    await expect(ask).toBeFocused();
+
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await setVisual(380, 120);
+    await expect(nav).toBeHidden();
+    await expect(add).toBeVisible();
+    await expect(ask).toBeFocused();
+    await expect
+      .poll(async () => {
+        const box = await measureAsk();
+        return box.top >= 120 && box.bottom <= 500;
+      })
+      .toBe(true);
+    await page.evaluate(() =>
+      window.scrollTo(0, document.documentElement.scrollHeight),
+    );
+    await expect
+      .poll(async () => {
+        const box = await submit.boundingBox();
+        return Boolean(box && box.y >= 120 && box.y + box.height <= 500);
+      })
+      .toBe(true);
+    await expect(ask).toBeFocused();
+    await expect(ask).toHaveValue("键盘打开后保留输入");
+
+    await page.evaluate(() => {
+      for (const key of ["height", "offsetTop"] as const) {
+        const descriptor = Object.getOwnPropertyDescriptor(
+          VisualViewport.prototype,
+          key,
+        );
+        if (descriptor) {
+          Object.defineProperty(window.visualViewport!, key, descriptor);
+        } else {
+          Reflect.deleteProperty(window.visualViewport!, key);
+        }
+      }
+      window.visualViewport!.dispatchEvent(new Event("resize"));
+    });
+    await expect(nav).toBeVisible();
+    await expect(add).toBeHidden();
+    await expect(page.locator("main.workspace")).not.toHaveClass(
+      /mobile-keyboard-open/,
+    );
+    await expect(ask).toBeFocused();
+    await expect(ask).toHaveValue("键盘打开后保留输入");
+    await expect
+      .poll(() => page.evaluate(() => document.documentElement.scrollHeight))
+      .toBe(baseline.scrollHeight);
+    await expect.poll(paddingBottom).toBe(baseline.paddingBottom);
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          getComputedStyle(document.querySelector("main.workspace")!)
+            .getPropertyValue("--mobile-keyboard-inset")
+            .trim(),
+        ),
+      )
+      .toBe("");
+    expect(writes).toEqual([]);
+  });
+});
+
+test("mobile top add fallback covers global pages at short heights without duplicates", async ({
+  page,
+}) => {
+  const writes: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() !== "GET" && request.url().includes("/api/v1/")) {
+      writes.push(`${request.method()} ${request.url()}`);
+    }
+  });
+  await page.setViewportSize({ width: 390, height: 520 });
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: {
+      [kb.id]: [makeMockContent(kb.id, 0, "全局页添加测试资料")],
+    },
+    knowledgePointsByKb: { [kb.id]: 1 },
+    jobsByKb: { [kb.id]: [] },
+  });
+  const nav = page.locator(".mobile-bottom-nav");
+  const add = page.locator(".mobile-header-add");
+  await expect(nav).toBeHidden();
+  await page
+    .locator(".mobile-header")
+    .getByRole("button", { name: "打开侧栏" })
+    .click();
+  await page
+    .getByRole("complementary", { name: "工作区导航" })
+    .getByRole("button", { name: "总结模板", exact: true })
+    .click();
+  await expect(page.locator(".mobile-context strong")).toHaveText("总结模板");
+  await expect(nav).toBeHidden();
+  await expect(add).toBeVisible();
+  await expect(add).toHaveAccessibleName("添加资料");
+  await expect(
+    page.getByRole("button", { name: "添加资料", exact: true }),
+  ).toHaveCount(1);
+  await add.click();
+  const drawer = page.locator(".ant-drawer-open .ant-drawer-content");
+  await expect(drawer).toBeVisible();
+  await expect(
+    drawer.getByRole("button", { name: "保存并整理", exact: true }),
+  ).toBeVisible();
+  await drawer.locator(".ant-drawer-close").click();
+  await expect(page.locator(".ant-drawer-open")).toHaveCount(0);
+
+  await page.setViewportSize({ width: 390, height: 521 });
+  await expect(nav).toBeVisible();
+  await expect(add).toBeHidden();
+  await expect(
+    page.getByRole("button", { name: "添加资料", exact: true }),
+  ).toHaveCount(0);
+
+  await page.setViewportSize({ width: 320, height: 520 });
+  await expect(nav).toBeHidden();
+  await expect(add).toBeVisible();
+  await add.click();
+  await expect(
+    page.locator(".ant-drawer-open .ant-drawer-content"),
+  ).toBeVisible();
+  await page.locator(".ant-drawer-open .ant-drawer-close").click();
+  await expect(page.locator(".ant-drawer-open")).toHaveCount(0);
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth + 1,
+    ),
+  ).toBe(true);
+  expect(writes).toEqual([]);
+});
+
+test("mobile top add fallback creates first library on empty workspace", async ({
+  page,
+}) => {
+  const writes: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() !== "GET" && request.url().includes("/api/v1/")) {
+      writes.push(`${request.method()} ${request.url()}`);
+    }
+  });
+  await page.setViewportSize({ width: 320, height: 520 });
+  await mockP0Workspace(page, { kbs: [] });
+  const add = page.locator(".mobile-header-add");
+  await expect(page.locator(".mobile-bottom-nav")).toBeHidden();
+  await expect(add).toBeVisible();
+  await expect(add).toHaveAccessibleName("创建知识库");
+  await expect(add).toBeEnabled();
+  await add.click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText("新建知识库");
+  await dialog
+    .getByRole("button", { name: /取\s*消/, exact: true })
+    .click();
+  await expect(dialog).toHaveCount(0);
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth + 1,
+    ),
+  ).toBe(true);
+  expect(writes).toEqual([]);
+});
+
+test("mobile top add fallback retries failed library read instead of creating", async ({
+  page,
+}) => {
+  const writes: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() !== "GET" && request.url().includes("/api/v1/")) {
+      writes.push(`${request.method()} ${request.url()}`);
+    }
+  });
+  let failed = true;
+  let kbAttempts = 0;
+  await page.setViewportSize({ width: 320, height: 520 });
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    intercept: async ({ path, route }) => {
+      if (path === "/kb") {
+        kbAttempts += 1;
+        if (failed) {
+          failed = false;
+          await route.fulfill({
+            status: 500,
+            json: { message: "audit unavailable" },
+          });
+          return "handled";
+        }
+      }
+      return "continue";
+    },
+  });
+  const add = page.locator(".mobile-header-add");
+  await expect(page.locator(".mobile-context small")).toHaveText(
+    "知识库读取失败",
+  );
+  await expect(add).toBeVisible();
+  await expect(add).toHaveAccessibleName("重试读取知识库");
+  await expect(add).toBeEnabled();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await add.click();
+  await expect.poll(() => kbAttempts).toBe(2);
+  await expect(page.locator(".mobile-context small")).toHaveText(kb.name);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect(writes).toEqual([]);
+});
+
+test.describe("mobile visual-viewport touch submit", () => {
+  test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
+
+  const setVisualViewport = (
+    page: Page,
+    height: number,
+    offsetTop: number,
+    eventName: "resize" | "scroll" = "resize",
+  ) =>
+    page.evaluate(
+      ({ height, offsetTop, eventName }) => {
+        Object.defineProperty(window.visualViewport!, "height", {
+          configurable: true,
+          value: height,
+        });
+        Object.defineProperty(window.visualViewport!, "offsetTop", {
+          configurable: true,
+          value: offsetTop,
+        });
+        window.visualViewport!.dispatchEvent(new Event(eventName));
+      },
+      { height, offsetTop, eventName },
+    );
+
+  const restoreVisualViewport = (page: Page) =>
+    page.evaluate(() => {
+      for (const key of ["height", "offsetTop"] as const) {
+        const descriptor = Object.getOwnPropertyDescriptor(
+          VisualViewport.prototype,
+          key,
+        );
+        if (descriptor) {
+          Object.defineProperty(window.visualViewport!, key, descriptor);
+        } else {
+          Reflect.deleteProperty(window.visualViewport!, key);
+        }
+      }
+      window.visualViewport!.dispatchEvent(new Event("resize"));
+    });
+
+  const getLayoutState = (page: Page) =>
+    page.evaluate(() => ({
+      padding: getComputedStyle(
+        document.querySelector(".workspace-scroll") as HTMLElement,
+      ).paddingBottom,
+      scrollHeight: document.documentElement.scrollHeight,
+      inset: document.documentElement.style
+        .getPropertyValue("--mobile-keyboard-inset")
+        .trim(),
+      mainClass: document.querySelector("main.workspace")?.className ?? "",
+    }));
+
+  const openAskForTouch = async (
+    page: Page,
+    askCalls: Array<Record<string, unknown>>,
+    question: string,
+  ) => {
+    await mockP0Workspace(page, {
+      kbs: [kb],
+      contentsByKb: {
+        [kb.id]: [makeMockContent(kb.id, 0, "触摸问答资料")],
+      },
+      knowledgePointsByKb: { [kb.id]: 1 },
+      jobsByKb: { [kb.id]: [] },
+      askHandler: async (payload, route) => {
+        askCalls.push(payload as Record<string, unknown>);
+        await route.fulfill({
+          json: {
+            code: "OK",
+            message: "",
+            data: {
+              answer: "触摸提交回答",
+              sources: [],
+              answer_hit: false,
+              wiki_hit: false,
+              wiki_created: false,
+            },
+          },
+        });
+      },
+    });
+    const nav = page.locator(".mobile-bottom-nav");
+    await expect(nav).toBeVisible();
+    await nav.getByRole("button", { name: "问答", exact: true }).tap();
+    const ask = page.getByRole("textbox", {
+      name: "向知识库提问的问题",
+      exact: true,
+    });
+    await expect(ask).toBeVisible();
+    await ask.tap();
+    await ask.fill(question);
+    await expect(ask).toHaveValue(question);
+    const submit = page.getByRole("button", {
+      name: "向知识库提问",
+      exact: true,
+    });
+    return { nav, ask, submit };
+  };
+
+  for (const offset of [0, 120]) {
+    test(`first touch on visible ask submit sends one request at offsetTop ${offset}`, async ({
+      page,
+    }) => {
+      const askCalls: Array<Record<string, unknown>> = [];
+      const writes: string[] = [];
+      page.on("request", (request) => {
+        if (
+          request.method() !== "GET" &&
+          request.url().includes("/api/v1/")
+        ) {
+          writes.push(`${request.method()} ${request.url()}`);
+        }
+      });
+      const question = `触摸提交问题 ${offset}`;
+      const { nav, ask, submit } = await openAskForTouch(
+        page,
+        askCalls,
+        question,
+      );
+      const baseline = await getLayoutState(page);
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await setVisualViewport(page, 380, offset, offset === 120 ? "scroll" : "resize");
+      await expect(nav).toBeHidden();
+      await expect(page.locator(".mobile-header-add")).toBeVisible();
+      await expect(ask).toBeFocused();
+      await expect
+        .poll(async () => {
+          const askBox = await ask.boundingBox();
+          const submitBox = await submit.boundingBox();
+          if (!askBox || !submitBox) return false;
+          const hit = await submit.evaluate((element) => {
+            const rect = element.getBoundingClientRect();
+            const target = document.elementFromPoint(
+              rect.left + rect.width / 2,
+              rect.top + rect.height / 2,
+            );
+            return Boolean(target && element.contains(target));
+          });
+          return (
+            askBox.y >= offset &&
+            askBox.y + askBox.height <= offset + 380 &&
+            submitBox.y >= offset &&
+            submitBox.y + submitBox.height <= offset + 380 &&
+            hit
+          );
+        })
+        .toBe(true);
+      const center = await submit.evaluate((element) => {
+        const rect = element.getBoundingClientRect();
+        return {
+          x: rect.left + rect.width / 2,
+          y: rect.top + rect.height / 2,
+        };
+      });
+      await page.touchscreen.tap(center.x, center.y);
+      await expect.poll(() => askCalls.length).toBe(1);
+      expect(askCalls).toEqual([
+        { question, kb_id: kb.id, top_k: 8 },
+      ]);
+      expect(writes).toHaveLength(1);
+      expect(writes[0]).toContain("/points/ask");
+      await expect(
+        page.getByText("触摸提交回答", { exact: true }),
+      ).toBeVisible();
+      await expect(ask).toHaveValue(question);
+      await expect(submit).toBeEnabled();
+      await restoreVisualViewport(page);
+      await expect(nav).toBeVisible();
+      await expect(page.locator(".mobile-header-add")).toBeHidden();
+      await expect
+        .poll(async () => {
+          const state = await getLayoutState(page);
+          return {
+            padding: state.padding,
+            inset: state.inset,
+            keyboardClass: state.mainClass.includes("mobile-keyboard-open"),
+          };
+        })
+        .toEqual({
+          padding: baseline.padding,
+          inset: "",
+          keyboardClass: false,
+        });
+    });
+  }
+
+  test("cancelled gesture and blank tap send no request and keyboard close restores focus and input", async ({
+    page,
+  }) => {
+    const askCalls: Array<Record<string, unknown>> = [];
+    const writes: string[] = [];
+    page.on("request", (request) => {
+      if (
+        request.method() !== "GET" &&
+        request.url().includes("/api/v1/")
+      ) {
+        writes.push(`${request.method()} ${request.url()}`);
+      }
+    });
+    const question = "取消触摸不应提交";
+    const { nav, ask, submit } = await openAskForTouch(
+      page,
+      askCalls,
+      question,
+    );
+    const baseline = await getLayoutState(page);
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await setVisualViewport(page, 380, 0);
+    await expect(nav).toBeHidden();
+    await expect(ask).toBeFocused();
+    await expect
+      .poll(async () => {
+        const box = await submit.boundingBox();
+        return Boolean(box && box.y >= 0 && box.y + box.height <= 380);
+      })
+      .toBe(true);
+    const center = await submit.evaluate((element) => {
+      const rect = element.getBoundingClientRect();
+      return {
+        x: rect.left + rect.width / 2,
+        y: rect.top + rect.height / 2,
+      };
+    });
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchStart",
+      touchPoints: [{ x: center.x, y: center.y, id: 1, force: 1 }],
+    });
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchCancel",
+      touchPoints: [],
+    });
+    await cdp.detach();
+    await expect.poll(() => askCalls.length).toBe(0);
+    expect(writes).toEqual([]);
+    await expect(ask).toBeFocused();
+    await expect(ask).toHaveValue(question);
+    const blankPoint = await page.evaluate(() => {
+      const points = [
+        [10, 120],
+        [380, 120],
+        [10, 360],
+        [380, 360],
+        [195, 120],
+      ];
+      for (const [x, y] of points) {
+        const element = document.elementFromPoint(x, y);
+        if (
+          element &&
+          !element.closest(
+            "button, a, input, textarea, select, label, [role='button'], [role='link']",
+          )
+        ) {
+          return { x, y };
+        }
+      }
+      return null;
+    });
+    expect(blankPoint).toBeTruthy();
+    await page.touchscreen.tap(blankPoint!.x, blankPoint!.y);
+    await expect.poll(() => askCalls.length).toBe(0);
+    expect(writes).toEqual([]);
+    await expect(ask).toHaveValue(question);
+    await ask.focus();
+    await expect(ask).toBeFocused();
+    await restoreVisualViewport(page);
+    await expect(nav).toBeVisible();
+    await expect(page.locator(".mobile-header-add")).toBeHidden();
+    await expect(ask).toBeFocused();
+    await expect(ask).toHaveValue(question);
+    await expect.poll(() => getLayoutState(page)).toEqual(baseline);
+  });
+});

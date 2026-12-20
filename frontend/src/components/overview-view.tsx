@@ -1058,7 +1058,7 @@ export function OverviewView({
       </section>
 
       <section className="overview-lower-grid">
-        <article className="overview-panel">
+        <article className="overview-panel overview-quick-panel">
           <Typography.Title level={3}>快捷入口</Typography.Title>
           <div className="quick-actions">
             <button

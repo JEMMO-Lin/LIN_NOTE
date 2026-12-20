@@ -3,8 +3,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
-  BulbOutlined,
+  AppstoreOutlined,
   BranchesOutlined,
+  BulbOutlined,
+  EllipsisOutlined,
+  FileTextOutlined,
+  MessageOutlined,
   MenuOutlined,
   PlusOutlined,
   SearchOutlined,
@@ -64,6 +68,63 @@ const LIBRARY_VIEWS: WorkspaceView[] = [
   "wiki",
 ];
 
+function isEditableControl(target: Element | null): target is HTMLElement {
+  return (
+    target instanceof HTMLElement &&
+    (target.isContentEditable ||
+      target.matches(
+        "textarea, input:not([type='checkbox']):not([type='radio']):not([type='button']):not([type='submit'])",
+      ) ||
+      Boolean(target.closest(".ant-select-focused")))
+  );
+}
+
+function revealFocusedEditableControl() {
+  const target = document.activeElement;
+  if (!isEditableControl(target)) return;
+  const viewport = window.visualViewport;
+  const visibleTop = viewport?.offsetTop ?? 0;
+  const height = viewport?.height ?? window.innerHeight;
+  if (
+    !Number.isFinite(visibleTop) ||
+    !Number.isFinite(height) ||
+    height <= 0
+  ) {
+    return;
+  }
+  const visibleBottom = visibleTop + height;
+  let topBoundary = visibleTop;
+  const header = document.querySelector(".mobile-header");
+  if (header instanceof HTMLElement) {
+    const headerStyle = window.getComputedStyle(header);
+    const headerRect = header.getBoundingClientRect();
+    if (
+      headerStyle.display !== "none" &&
+      headerRect.height > 0 &&
+      headerRect.bottom > visibleTop &&
+      headerRect.top < visibleBottom
+    ) {
+      topBoundary = Math.max(topBoundary, headerRect.bottom);
+    }
+  }
+  const margin = 12;
+  const bottomLimit = visibleBottom - margin;
+  const topLimit = topBoundary + margin;
+  const composer = target.closest(".ask-composer");
+  const rect = (
+    composer instanceof HTMLElement ? composer : target
+  ).getBoundingClientRect();
+  let delta = 0;
+  if (rect.bottom > bottomLimit) {
+    delta = Math.ceil(rect.bottom - bottomLimit);
+  } else if (rect.top < topLimit) {
+    delta = Math.floor(rect.top - topLimit);
+  }
+  if (Math.abs(delta) >= 1) {
+    window.scrollBy({ top: delta, left: 0, behavior: "auto" });
+  }
+}
+
 export function Workspace() {
   const router = useRouter();
   const { message, modal } = App.useApp();
@@ -99,6 +160,10 @@ export function Workspace() {
   const mobileMenuButtonRef = useRef<HTMLButtonElement | HTMLAnchorElement>(
     null,
   );
+  const mobileMoreButtonRef = useRef<HTMLButtonElement>(null);
+  const mobileSidebarTriggerRef = useRef<
+    HTMLButtonElement | HTMLAnchorElement
+  >(null);
   const [materialsPreset, setMaterialsPreset] = useState<{
     status: MaterialsStatusPreset;
     nonce: number;
@@ -116,15 +181,197 @@ export function Workspace() {
     [],
   );
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const [mobileKeyboard, setMobileKeyboard] = useState({
+    open: false,
+    inset: 0,
+  });
+  const mobileKeyboardRef = useRef({ open: false, inset: 0 });
+  const mobileRevealFrameRef = useRef(0);
+  const scheduleRevealMobileControl = useCallback(() => {
+    window.cancelAnimationFrame(mobileRevealFrameRef.current);
+    mobileRevealFrameRef.current = window.requestAnimationFrame(() => {
+      revealFocusedEditableControl();
+    });
+  }, []);
+  const openMobileSidebar = useCallback(
+    (trigger: HTMLButtonElement | HTMLAnchorElement | null) => {
+      mobileSidebarTriggerRef.current = trigger;
+      setMobileSidebarOpen(true);
+    },
+    [],
+  );
   const closeMobileSidebar = useCallback(() => {
     setMobileSidebarOpen(false);
     if (
       typeof window !== "undefined" &&
       window.matchMedia("(max-width: 820px)").matches
     ) {
-      window.requestAnimationFrame(() => mobileMenuButtonRef.current?.focus());
+      const trigger =
+        mobileSidebarTriggerRef.current || mobileMenuButtonRef.current;
+      window.requestAnimationFrame(() => trigger?.focus());
     }
   }, []);
+
+  useEffect(() => {
+    const viewport = window.visualViewport;
+    if (!viewport) return;
+    let lastHeight = viewport.height;
+    let lastOffsetTop = viewport.offsetTop || 0;
+    const pressGesture = { active: false, startX: 0, startY: 0 };
+    let clickReleaseFrame = 0;
+    const updateMobileKeyboard = (forceReveal = false) => {
+      const height = viewport.height;
+      const offsetTop = viewport.offsetTop || 0;
+      const editing = isEditableControl(document.activeElement);
+      const shrunk = window.innerHeight - height > 120;
+      const open = Boolean(editing && shrunk);
+      const covered = Math.max(0, window.innerHeight - (offsetTop + height));
+      const inset = open ? Math.ceil(covered) : 0;
+      const current = mobileKeyboardRef.current;
+      const changed = current.open !== open || current.inset !== inset;
+      if (changed) {
+        const next = { open, inset };
+        mobileKeyboardRef.current = next;
+        setMobileKeyboard(next);
+      }
+      if (open && (forceReveal || changed)) {
+        scheduleRevealMobileControl();
+      }
+    };
+    const beginPressGesture = (x: number, y: number) => {
+      pressGesture.active = true;
+      pressGesture.startX = x;
+      pressGesture.startY = y;
+    };
+    const cancelPressGesture = () => {
+      if (!pressGesture.active) return;
+      pressGesture.active = false;
+      updateMobileKeyboard(false);
+    };
+    const movePressGesture = (x: number, y: number) => {
+      if (!pressGesture.active) return;
+      if (Math.hypot(x - pressGesture.startX, y - pressGesture.startY) > 10) {
+        cancelPressGesture();
+      }
+    };
+    const releasePressGestureAfterClick = () => {
+      if (!pressGesture.active) return;
+      pressGesture.active = false;
+      window.cancelAnimationFrame(clickReleaseFrame);
+      clickReleaseFrame = window.requestAnimationFrame(() => {
+        if (!pressGesture.active) updateMobileKeyboard(false);
+      });
+    };
+    const handleViewportResize = () => {
+      lastHeight = viewport.height;
+      lastOffsetTop = viewport.offsetTop || 0;
+      updateMobileKeyboard(true);
+    };
+    const handleViewportScroll = () => {
+      const height = viewport.height;
+      const offsetTop = viewport.offsetTop || 0;
+      if (height === lastHeight && offsetTop === lastOffsetTop) return;
+      lastHeight = height;
+      lastOffsetTop = offsetTop;
+      updateMobileKeyboard(true);
+    };
+    const handleFocusIn = () => {
+      lastHeight = viewport.height;
+      lastOffsetTop = viewport.offsetTop || 0;
+      if (pressGesture.active && !isEditableControl(document.activeElement)) {
+        return;
+      }
+      updateMobileKeyboard(true);
+    };
+    const handleFocusOut = () => {
+      if (pressGesture.active) return;
+      updateMobileKeyboard(false);
+    };
+    const handleWindowResize = () => {
+      lastHeight = viewport.height;
+      lastOffsetTop = viewport.offsetTop || 0;
+      updateMobileKeyboard(false);
+    };
+    const handlePointerDown = (event: PointerEvent) => {
+      if (event.pointerType === "mouse" && event.button !== 0) return;
+      beginPressGesture(event.clientX, event.clientY);
+    };
+    const handlePointerMove = (event: PointerEvent) => {
+      movePressGesture(event.clientX, event.clientY);
+    };
+    const handleTouchStart = (event: TouchEvent) => {
+      const touch = event.touches[0];
+      if (!pressGesture.active && touch) {
+        beginPressGesture(touch.clientX, touch.clientY);
+      }
+    };
+    const handleTouchMove = (event: TouchEvent) => {
+      const touch = event.touches[0];
+      if (touch) movePressGesture(touch.clientX, touch.clientY);
+    };
+    const handleMouseDown = (event: MouseEvent) => {
+      if (event.button !== 0 || pressGesture.active) return;
+      beginPressGesture(event.clientX, event.clientY);
+    };
+    const handleClickCapture = () => {
+      releasePressGestureAfterClick();
+    };
+    const handleWindowBlur = () => {
+      cancelPressGesture();
+    };
+    viewport.addEventListener("resize", handleViewportResize);
+    viewport.addEventListener("scroll", handleViewportScroll);
+    window.addEventListener("focusin", handleFocusIn);
+    window.addEventListener("focusout", handleFocusOut);
+    window.addEventListener("resize", handleWindowResize);
+    window.addEventListener("pointerdown", handlePointerDown);
+    window.addEventListener("pointermove", handlePointerMove);
+    window.addEventListener("pointercancel", cancelPressGesture);
+    window.addEventListener("touchstart", handleTouchStart, { passive: true });
+    window.addEventListener("touchmove", handleTouchMove, { passive: true });
+    window.addEventListener("touchcancel", cancelPressGesture);
+    window.addEventListener("mousedown", handleMouseDown);
+    window.addEventListener("click", handleClickCapture, true);
+    window.addEventListener("blur", handleWindowBlur);
+    return () => {
+      viewport.removeEventListener("resize", handleViewportResize);
+      viewport.removeEventListener("scroll", handleViewportScroll);
+      window.removeEventListener("focusin", handleFocusIn);
+      window.removeEventListener("focusout", handleFocusOut);
+      window.removeEventListener("resize", handleWindowResize);
+      window.removeEventListener("pointerdown", handlePointerDown);
+      window.removeEventListener("pointermove", handlePointerMove);
+      window.removeEventListener("pointercancel", cancelPressGesture);
+      window.removeEventListener("touchstart", handleTouchStart);
+      window.removeEventListener("touchmove", handleTouchMove);
+      window.removeEventListener("touchcancel", cancelPressGesture);
+      window.removeEventListener("mousedown", handleMouseDown);
+      window.removeEventListener("click", handleClickCapture, true);
+      window.removeEventListener("blur", handleWindowBlur);
+      window.cancelAnimationFrame(clickReleaseFrame);
+      window.cancelAnimationFrame(mobileRevealFrameRef.current);
+    };
+  }, [scheduleRevealMobileControl]);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    if (!mobileKeyboard.open) {
+      root.style.removeProperty("--mobile-keyboard-inset");
+      return;
+    }
+    root.style.setProperty(
+      "--mobile-keyboard-inset",
+      `${mobileKeyboard.inset}px`,
+    );
+    return () => {
+      root.style.removeProperty("--mobile-keyboard-inset");
+    };
+  }, [mobileKeyboard.inset, mobileKeyboard.open]);
+
+  useEffect(() => {
+    if (!mobileKeyboard.open) return;
+    scheduleRevealMobileControl();
+  }, [mobileKeyboard.inset, mobileKeyboard.open, scheduleRevealMobileControl]);
   const [kbModalOpen, setKbModalOpen] = useState(false);
   const [editingKb, setEditingKb] = useState<KnowledgeBase | null>(null);
   const [importOpen, setImportOpen] = useState(false);
@@ -422,6 +669,20 @@ export function Workspace() {
     );
   };
 
+  const handleMobileAdd = () => {
+    if (activeKnowledgeBase) {
+      setImportOpen(true);
+      return;
+    }
+    if (libraryStatus === "success") {
+      openCreateKb();
+      return;
+    }
+    if (libraryStatus === "error") {
+      void loadKnowledgeBases();
+    }
+  };
+
   const openAskWithSources = (sources: QuerySourceLabel[]) => {
     if (!sources.length) return;
     setSelectedContentId(null);
@@ -533,9 +794,23 @@ export function Workspace() {
 
   const activePageLabel = VIEW_LABELS[view];
   const isLibraryView = LIBRARY_VIEWS.includes(view);
-  const topbarLibraryLabel = isLibraryView
-    ? activeKnowledgeBase?.name || "未选择知识库"
-    : "KnowFlow";
+  const topbarLibraryLabel =
+    activeKnowledgeBase?.name ||
+    (libraryStatus === "error"
+      ? "知识库读取失败"
+      : libraryStatus === "loading"
+        ? "正在读取知识库…"
+        : "未选择知识库");
+  const bottomNavMoreActive = !["overview", "materials", "ask"].includes(view);
+  const mobileAddLabel = activeKnowledgeBase
+    ? "添加资料"
+    : libraryStatus === "error"
+      ? "重试读取知识库"
+      : libraryStatus === "loading"
+        ? "正在读取知识库"
+        : "创建知识库";
+  const mobileAddDisabled =
+    !activeKnowledgeBase && libraryStatus === "loading";
   const statsForActive =
     activeKnowledgeBaseId && statsState?.kbId === activeKnowledgeBaseId
       ? statsState
@@ -567,7 +842,14 @@ export function Workspace() {
 
   return (
     <main
-      className={`workspace ${sidebarCollapsed ? "sidebar-collapsed" : ""}`}
+      className={[
+        "workspace",
+        sidebarCollapsed ? "sidebar-collapsed" : "",
+        mobileSidebarOpen ? "mobile-sidebar-open" : "",
+        mobileKeyboard.open ? "mobile-keyboard-open" : "",
+      ]
+        .filter(Boolean)
+        .join(" ")}
     >
       <Sidebar
         user={user}
@@ -603,23 +885,24 @@ export function Workspace() {
             aria-expanded={mobileSidebarOpen}
             aria-controls="workspace-sidebar"
             icon={<MenuOutlined />}
-            onClick={() => setMobileSidebarOpen(true)}
+            onClick={() => openMobileSidebar(mobileMenuButtonRef.current)}
           />
           <div className="mobile-context">
-            <small>{topbarLibraryLabel}</small>
-            <strong>{activePageLabel}</strong>
+            <small title={topbarLibraryLabel}>{topbarLibraryLabel}</small>
+            <strong title={activePageLabel}>{activePageLabel}</strong>
           </div>
           <div className="mobile-header-actions">
-            {activeKnowledgeBase && isLibraryView ? (
-              <Button
-                type="primary"
-                shape="circle"
-                size="small"
-                aria-label="添加资料"
-                icon={<PlusOutlined />}
-                onClick={() => setImportOpen(true)}
-              />
-            ) : null}
+            <Button
+              className="mobile-header-add"
+              type="primary"
+              shape="circle"
+              size="small"
+              aria-label={mobileAddLabel}
+              title={mobileAddLabel}
+              disabled={mobileAddDisabled}
+              icon={<PlusOutlined />}
+              onClick={handleMobileAdd}
+            />
             <Button
               type="text"
               shape="circle"
@@ -794,6 +1077,69 @@ export function Workspace() {
           )}
         </div>
       </div>
+
+      <nav
+        className="mobile-bottom-nav"
+        aria-label="移动端快捷导航"
+        aria-hidden={mobileSidebarOpen || undefined}
+      >
+        <button
+          type="button"
+          className={`mobile-bottom-nav-item ${view === "overview" ? "active" : ""}`}
+          aria-label="概览"
+          aria-current={view === "overview" ? "page" : undefined}
+          onClick={() => changeView("overview")}
+        >
+          <AppstoreOutlined aria-hidden="true" />
+          <span>概览</span>
+        </button>
+        <button
+          type="button"
+          className={`mobile-bottom-nav-item ${view === "materials" ? "active" : ""}`}
+          aria-label="资料"
+          aria-current={view === "materials" ? "page" : undefined}
+          onClick={() => changeView("materials")}
+        >
+          <FileTextOutlined aria-hidden="true" />
+          <span>资料</span>
+        </button>
+        <button
+          type="button"
+          className="mobile-bottom-nav-item mobile-bottom-nav-add"
+          aria-label="添加"
+          title={mobileAddLabel}
+          disabled={mobileAddDisabled}
+          onClick={handleMobileAdd}
+        >
+          <span className="mobile-bottom-nav-add-icon" aria-hidden="true">
+            <PlusOutlined />
+          </span>
+          <span>添加</span>
+        </button>
+        <button
+          type="button"
+          className={`mobile-bottom-nav-item ${view === "ask" ? "active" : ""}`}
+          aria-label="问答"
+          aria-current={view === "ask" ? "page" : undefined}
+          onClick={() => changeView("ask")}
+        >
+          <MessageOutlined aria-hidden="true" />
+          <span>问答</span>
+        </button>
+        <button
+          ref={mobileMoreButtonRef}
+          type="button"
+          className={`mobile-bottom-nav-item ${bottomNavMoreActive ? "active" : ""}`}
+          aria-label="更多"
+          aria-controls="workspace-sidebar"
+          aria-expanded={mobileSidebarOpen}
+          aria-current={bottomNavMoreActive ? "true" : undefined}
+          onClick={() => openMobileSidebar(mobileMoreButtonRef.current)}
+        >
+          <EllipsisOutlined aria-hidden="true" />
+          <span>更多</span>
+        </button>
+      </nav>
 
       <KnowledgeBaseModal
         open={kbModalOpen}

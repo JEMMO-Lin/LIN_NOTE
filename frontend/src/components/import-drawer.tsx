@@ -137,7 +137,10 @@ export function ImportDrawer({
         if (!explicitStyleRef.current) {
           form.setFieldValue("summary_style", defaultTemplate.default_style);
         }
-      } else if (!explicitStyleRef.current) {
+      } else if (
+        !explicitStyleRef.current &&
+        form.getFieldValue("summary_style") !== undefined
+      ) {
         form.setFieldValue("summary_style", undefined);
       }
     } catch {
