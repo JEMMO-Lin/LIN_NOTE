@@ -509,7 +509,11 @@ test("export selects owned libraries and downloads only on request", async ({
   const downloadButton = page.getByRole("button", { name: "下载所选知识库" });
   await expect(downloadButton).toBeDisabled();
   await page.getByRole("combobox", { name: "选择导出知识库" }).click();
-  await page.getByTitle(kb.name, { exact: true }).click();
+  await page
+    .locator(".ant-select-dropdown:visible")
+    .getByTitle(kb.name, { exact: true })
+    .and(page.locator(".ant-select-item-option:visible"))
+    .click();
   await page.keyboard.press("Escape");
   const download = page.waitForEvent("download");
   await downloadButton.click();
