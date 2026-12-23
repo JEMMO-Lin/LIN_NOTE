@@ -825,7 +825,11 @@ const kbTwo = {
   description: "绘画学习与练习",
 };
 
-type MockKb = typeof kb & { folder_id?: string | null };
+type MockKb = Omit<typeof kb, "tags"> & {
+  folder_id?: string | null;
+  tags: string[];
+  version?: number;
+};
 
 type MockJob = {
   id: string;
@@ -13109,4 +13113,910 @@ test.describe("mobile visual-viewport touch submit", () => {
     await expect(ask).toHaveValue(question);
     await expect.poll(() => getLayoutState(page)).toEqual(baseline);
   });
+});
+
+test("my space shows distinct collapsible folder sections with counts and saved cross-library state", async ({
+  page,
+}) => {
+  const folderEmpty = {
+    id: "folder-empty",
+    name: "空白专题",
+    position: 1,
+    auto_classify: false,
+    version: 0,
+  };
+  const folderResearch = {
+    id: "folder-research",
+    name: "论文研究",
+    position: 2,
+    auto_classify: true,
+    version: 1,
+  };
+  let savedFolderPayload: Record<string, unknown> | null = null;
+  await mockP0Workspace(page, {
+    kbs: [
+      { ...kb, folder_id: folderResearch.id, version: 2 },
+      { ...kbTwo, folder_id: null, version: 1 },
+    ],
+    folders: [folderResearch, folderEmpty],
+    contentsByKb: { [kb.id]: [], [kbTwo.id]: [] },
+    knowledgePointsByKb: { [kb.id]: 0, [kbTwo.id]: 0 },
+    intercept: async ({ path, method, payload, respond }) => {
+      if (method === "PATCH" && path === `/folders/${folderResearch.id}`) {
+        const body = payload as {
+          name: string;
+          position: number;
+          auto_classify: boolean;
+        };
+        savedFolderPayload = body;
+        await respond({
+          id: folderResearch.id,
+          name: body.name,
+          position: body.position,
+          auto_classify: body.auto_classify,
+          version: 2,
+        });
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  const sidebar = page.getByRole("complementary", { name: "工作区导航" });
+  await sidebar.getByRole("button", { name: "我的空间", exact: true }).click();
+  const space = page.locator(".templates-view");
+  await expect(
+    space.locator(".space-folder-title h3"),
+  ).toHaveText(["空白专题", "论文研究", "未分组"]);
+
+  const emptySection = space.locator(
+    "section[aria-label='文件夹 空白专题']",
+  );
+  const researchSection = space.locator(
+    "section[aria-label='文件夹 论文研究']",
+  );
+  const ungroupedSection = space.locator("section[aria-label='未分组']");
+  await expect(emptySection.locator(".space-count-tag")).toHaveText(
+    "0 个知识库",
+  );
+  await expect(emptySection.locator(".space-auto-classify-tag")).toHaveText(
+    "自动跨库归类关闭",
+  );
+  await expect(emptySection.locator(".space-folder-empty")).toContainText(
+    "还没有知识库",
+  );
+  await expect(
+    emptySection.getByRole("button", {
+      name: "在文件夹「空白专题」新建知识库",
+      exact: true,
+    }),
+  ).toBeEnabled();
+  await expect(researchSection.locator(".space-count-tag")).toHaveText(
+    "1 个知识库",
+  );
+  await expect(researchSection.locator(".space-auto-classify-tag")).toHaveText(
+    "允许自动跨库归类",
+  );
+  await expect(
+    researchSection.getByRole("heading", { name: kb.name, exact: true }),
+  ).toBeVisible();
+  await expect(ungroupedSection).toHaveClass(/is-ungrouped/);
+  await expect(ungroupedSection.locator(".space-count-tag")).toHaveText(
+    "1 个知识库",
+  );
+  await expect(
+    ungroupedSection.getByRole("heading", { name: kbTwo.name, exact: true }),
+  ).toBeVisible();
+
+  const collapseButton = researchSection.getByRole("button", {
+    name: "折叠文件夹 论文研究",
+    exact: true,
+  });
+  await expect(collapseButton).toHaveAttribute("aria-expanded", "true");
+  await collapseButton.focus();
+  await page.keyboard.press("Enter");
+  const expandButton = researchSection.getByRole("button", {
+    name: "展开文件夹 论文研究",
+    exact: true,
+  });
+  await expect(expandButton).toHaveAttribute("aria-expanded", "false");
+  await expect(
+    researchSection.getByRole("heading", { name: kb.name, exact: true }),
+  ).toBeHidden();
+  await expect(researchSection.locator(".space-count-tag")).toBeVisible();
+  await expandButton.focus();
+  await page.keyboard.press("Space");
+  await expect(collapseButton).toHaveAttribute("aria-expanded", "true");
+  await expect(
+    researchSection.getByRole("heading", { name: kb.name, exact: true }),
+  ).toBeVisible();
+
+  await researchSection
+    .getByRole("button", { name: "编辑文件夹", exact: true })
+    .click();
+  const editDialog = page
+    .locator(".ant-modal")
+    .filter({ hasText: "编辑文件夹" });
+  const autoClassify = editDialog.getByRole("checkbox", {
+    name: "允许自动跨库归类（默认关闭）",
+  });
+  await expect(autoClassify).toBeChecked();
+  await editDialog
+    .getByRole("button", { name: "保存文件夹", exact: true })
+    .click();
+  await expect(editDialog).toBeHidden();
+  expect(savedFolderPayload).toMatchObject({
+    name: "论文研究",
+    position: 2,
+    auto_classify: true,
+  });
+  await expect(researchSection.locator(".space-auto-classify-tag")).toHaveText(
+    "允许自动跨库归类",
+  );
+});
+
+test("empty folder create defaults target and resets after cancel, syncing space and switcher", async ({
+  page,
+}) => {
+  const folderResearch = {
+    id: "folder-research",
+    name: "论文研究",
+    position: 1,
+    auto_classify: true,
+    version: 1,
+  };
+  const folderEmpty = {
+    id: "folder-empty",
+    name: "空白专题",
+    position: 2,
+    auto_classify: false,
+    version: 0,
+  };
+  const createPayloads: Array<Record<string, unknown>> = [];
+  const serverKbs: MockKb[] = [
+    { ...kb, folder_id: folderResearch.id, version: 1 },
+    { ...kbTwo, folder_id: null, version: 0 },
+  ];
+  await mockP0Workspace(page, {
+    kbs: serverKbs,
+    folders: [folderResearch, folderEmpty],
+    contentsByKb: { [kb.id]: [], [kbTwo.id]: [] },
+    knowledgePointsByKb: { [kb.id]: 0, [kbTwo.id]: 0 },
+    intercept: async ({ path, method, payload, respond }) => {
+      if (path === "/kb" && method === "GET") {
+        await respond(serverKbs);
+        return "handled";
+      }
+      if (path === "/kb" && method === "POST") {
+        const body = payload as Record<string, unknown>;
+        createPayloads.push(body);
+        const created = {
+          ...kb,
+          id: "kb-created-empty",
+          name: body.name as string,
+          description: (body.description as string) || "",
+          tags: (body.tags as string[]) || [],
+          folder_id: (body.folder_id as string | null) ?? null,
+          version: 0,
+        };
+        serverKbs.push(created);
+        await respond(created);
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  const sidebar = page.getByRole("complementary", { name: "工作区导航" });
+  await sidebar.getByRole("button", { name: "我的空间", exact: true }).click();
+  const space = page.locator(".templates-view");
+  const emptySection = space.locator(
+    "section[aria-label='文件夹 空白专题']",
+  );
+  const folderField = () =>
+    page
+      .getByRole("dialog")
+      .locator(".ant-form-item")
+      .filter({ hasText: "保存到文件夹" });
+
+  await emptySection
+    .getByRole("button", {
+      name: "在文件夹「空白专题」新建知识库",
+      exact: true,
+    })
+    .click();
+  let dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  await expect(folderField().locator(".ant-select-selection-item")).toHaveText(
+    "空白专题",
+  );
+  await dialog
+    .getByRole("textbox", { name: "知识库名称" })
+    .fill("空白专题首个库");
+  await dialog.getByRole("button", { name: /取\s*消/, exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+
+  await space
+    .getByRole("button", { name: "新建知识库", exact: true })
+    .click();
+  dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  await expect(folderField().locator(".ant-select-selection-item")).toHaveText(
+    "未分组",
+  );
+  await dialog.getByRole("button", { name: /取\s*消/, exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+
+  await emptySection
+    .getByRole("button", {
+      name: "在文件夹「空白专题」新建知识库",
+      exact: true,
+    })
+    .click();
+  dialog = page.getByRole("dialog");
+  await expect(folderField().locator(".ant-select-selection-item")).toHaveText(
+    "空白专题",
+  );
+  await dialog
+    .getByRole("textbox", { name: "知识库名称" })
+    .fill("空白专题首个库");
+  await dialog
+    .getByRole("button", { name: "创建知识库", exact: true })
+    .click();
+  await expect(dialog).toHaveCount(0);
+  expect(createPayloads).toHaveLength(1);
+  expect(createPayloads[0]).toMatchObject({
+    name: "空白专题首个库",
+    folder_id: folderEmpty.id,
+  });
+  await expect(page.locator(".overview-hero h1")).toContainText(
+    "空白专题首个库",
+  );
+
+  const sidebarWithPanel = await openLibrarySwitcher(page);
+  const panel = sidebarWithPanel.locator("#kb-switcher-panel");
+  await expect(
+    panel.locator("section[aria-label='文件夹 空白专题']"),
+  ).toContainText("空白专题首个库");
+  await expect(
+    panel.locator("section[aria-label='文件夹 论文研究']"),
+  ).toContainText(kb.name);
+  await expect(panel.locator("section[aria-label='未分组']")).toContainText(
+    kbTwo.name,
+  );
+  await page.keyboard.press("Escape");
+  await expect(panel).toHaveCount(0);
+
+  await sidebarWithPanel
+    .getByRole("button", { name: "我的空间", exact: true })
+    .click();
+  const createdSection = page.locator(
+    "section[aria-label='文件夹 空白专题']",
+  );
+  await expect(createdSection.locator(".space-count-tag")).toHaveText(
+    "1 个知识库",
+  );
+  await expect(
+    createdSection.getByRole("heading", {
+      name: "空白专题首个库",
+      exact: true,
+    }),
+  ).toBeVisible();
+  await expect(createdSection.locator(".space-folder-empty")).toHaveCount(0);
+});
+
+test("global create can explicitly choose a folder", async ({ page }) => {
+  const folderResearch = {
+    id: "folder-research",
+    name: "论文研究",
+    position: 1,
+    auto_classify: false,
+    version: 0,
+  };
+  const createPayloads: Array<Record<string, unknown>> = [];
+  const serverKbs: MockKb[] = [{ ...kb, folder_id: null, version: 0 }];
+  await mockP0Workspace(page, {
+    kbs: serverKbs,
+    folders: [folderResearch],
+    contentsByKb: { [kb.id]: [] },
+    knowledgePointsByKb: { [kb.id]: 0 },
+    intercept: async ({ path, method, payload, respond }) => {
+      if (path === "/kb" && method === "POST") {
+        const body = payload as Record<string, unknown>;
+        createPayloads.push(body);
+        const created = {
+          ...kb,
+          id: "kb-global-folder",
+          name: body.name as string,
+          folder_id: (body.folder_id as string | null) ?? null,
+          version: 0,
+        };
+        serverKbs.push(created);
+        await respond(created);
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  const sidebar = page.getByRole("complementary", { name: "工作区导航" });
+  await sidebar.getByRole("button", { name: "我的空间", exact: true }).click();
+  const space = page.locator(".templates-view");
+  await space
+    .getByRole("button", { name: "新建知识库", exact: true })
+    .click();
+  const dialog = page.getByRole("dialog");
+  const folderSelect = dialog
+    .locator(".ant-form-item")
+    .filter({ hasText: "保存到文件夹" })
+    .locator(".ant-select");
+  await expect(folderSelect.locator(".ant-select-selection-item")).toHaveText(
+    "未分组",
+  );
+  await folderSelect.click();
+  await page
+    .locator(".ant-select-dropdown:not(.ant-select-dropdown-hidden)")
+    .locator(".ant-select-item-option")
+    .filter({ hasText: "论文研究" })
+    .click();
+  await expect(folderSelect.locator(".ant-select-selection-item")).toHaveText(
+    "论文研究",
+  );
+  await dialog
+    .getByRole("textbox", { name: "知识库名称" })
+    .fill("全局指定文件夹库");
+  await dialog
+    .getByRole("button", { name: "创建知识库", exact: true })
+    .click();
+  await expect(dialog).toHaveCount(0);
+  expect(createPayloads).toHaveLength(1);
+  expect(createPayloads[0].folder_id).toBe(folderResearch.id);
+  await expect(page.locator(".overview-hero h1")).toContainText(
+    "全局指定文件夹库",
+  );
+  const sidebarWithPanel = await openLibrarySwitcher(page);
+  await expect(
+    sidebarWithPanel
+      .locator("#kb-switcher-panel")
+      .locator("section[aria-label='文件夹 论文研究']"),
+  ).toContainText("全局指定文件夹库");
+});
+
+test("create target failure fails closed and requires explicit ungrouped retry", async ({
+  page,
+}) => {
+  const folderGone = {
+    id: "folder-gone",
+    name: "会消失的文件夹",
+    position: 1,
+    auto_classify: false,
+    version: 0,
+  };
+  let folderList = [folderGone];
+  let failFolderRead = false;
+  let folderGetCalls = 0;
+  const createPayloads: Array<Record<string, unknown>> = [];
+  const serverKbs: MockKb[] = [
+    { ...kb, folder_id: null, version: 0 },
+  ];
+  await mockP0Workspace(page, {
+    kbs: serverKbs,
+    folders: [folderGone],
+    intercept: async ({ path, method, payload, route, respond }) => {
+      if (path === "/folders" && method === "GET") {
+        folderGetCalls += 1;
+        if (failFolderRead) {
+          await route.fulfill({
+            status: 500,
+            json: { code: "ERROR", message: "分组暂时不可用" },
+          });
+          return "handled";
+        }
+        await respond(folderList);
+        return "handled";
+      }
+      if (path === "/kb" && method === "GET") {
+        await respond(serverKbs);
+        return "handled";
+      }
+      if (path === "/kb" && method === "POST") {
+        const body = payload as Record<string, unknown>;
+        createPayloads.push(body);
+        if (body.folder_id === folderGone.id) {
+          folderList = [];
+          failFolderRead = true;
+          await route.fulfill({
+            status: 404,
+            json: { code: "NOT_FOUND", message: "文件夹不存在", data: null },
+          });
+          return "handled";
+        }
+        if (body.folder_id === null) {
+          const created = {
+            ...kb,
+            id: "kb-recovered",
+            name: body.name as string,
+            folder_id: null,
+            version: 0,
+          };
+          serverKbs.push(created);
+          await respond(created);
+          return "handled";
+        }
+        await route.fulfill({
+          status: 500,
+          json: { code: "ERROR", message: "unexpected folder payload" },
+        });
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  const sidebar = page.getByRole("complementary", { name: "工作区导航" });
+  await sidebar.getByRole("button", { name: "我的空间", exact: true }).click();
+  const space = page.locator(".templates-view");
+  await space
+    .getByRole("button", {
+      name: "在文件夹「会消失的文件夹」新建知识库",
+      exact: true,
+    })
+    .click();
+  const dialog = page.getByRole("dialog");
+  const folderSelect = dialog
+    .locator(".ant-form-item")
+    .filter({ hasText: "保存到文件夹" })
+    .locator(".ant-select");
+  await expect(folderSelect.locator(".ant-select-selection-item")).toHaveText(
+    "会消失的文件夹",
+  );
+  await dialog
+    .getByRole("textbox", { name: "知识库名称" })
+    .fill("放错位置测试库");
+  await dialog
+    .getByRole("button", { name: "创建知识库", exact: true })
+    .click();
+  await expect.poll(() => createPayloads.length).toBe(1);
+  await expect(dialog.locator(".kb-modal-error")).toContainText(
+    "文件夹不存在",
+  );
+  await expect(dialog.locator(".kb-modal-folder-alert")).toContainText(
+    "文件夹分组加载失败",
+  );
+  await expect(dialog.locator(".kb-modal-folder-alert")).toContainText(
+    "不会自动改存到未分组或其他文件夹",
+  );
+  await expect(folderSelect.locator(".ant-select-selection-item")).toHaveText(
+    "会消失的文件夹",
+  );
+
+  await dialog
+    .getByRole("button", { name: "创建知识库", exact: true })
+    .click();
+  await expect(dialog).toContainText(
+    "文件夹分组尚未完整加载，请重试读取后再选择文件夹",
+  );
+  expect(createPayloads).toHaveLength(1);
+
+  failFolderRead = false;
+  await dialog
+    .getByRole("button", { name: "重试读取", exact: true })
+    .click();
+  await expect.poll(() => folderGetCalls).toBe(3);
+  await expect(dialog.locator(".kb-modal-folder-alert")).toContainText(
+    "目标文件夹已不存在",
+  );
+  await expect(dialog.locator(".kb-modal-folder-alert")).toContainText(
+    "不会自动改存到未分组或其他文件夹",
+  );
+  await expect(folderSelect).not.toContainText("会消失的文件夹");
+  await expect(folderSelect.locator(".ant-select-selection-placeholder")).toHaveText(
+    "选择保存位置",
+  );
+
+  await dialog
+    .getByRole("button", { name: "创建知识库", exact: true })
+    .click();
+  await expect(dialog).toContainText("目标文件夹已不存在，请重新选择保存位置");
+  expect(createPayloads).toHaveLength(1);
+
+  await folderSelect.click();
+  await page
+    .locator(".ant-select-dropdown:not(.ant-select-dropdown-hidden)")
+    .locator(".ant-select-item-option")
+    .filter({ hasText: "未分组" })
+    .click();
+  await expect(folderSelect.locator(".ant-select-selection-item")).toHaveText(
+    "未分组",
+  );
+  await dialog
+    .getByRole("button", { name: "创建知识库", exact: true })
+    .click();
+  await expect(dialog).toHaveCount(0);
+  expect(createPayloads).toHaveLength(2);
+  expect(createPayloads[0].folder_id).toBe(folderGone.id);
+  expect(createPayloads[1].folder_id).toBeNull();
+  await expect(page.locator(".overview-hero h1")).toContainText(
+    "放错位置测试库",
+  );
+});
+
+test("folder create ignores duplicate submits while the first request is pending", async ({
+  page,
+}) => {
+  const folderTarget = {
+    id: "folder-target",
+    name: "目标文件夹",
+    position: 1,
+    auto_classify: false,
+    version: 0,
+  };
+  let createCalls = 0;
+  let releaseCreate: () => void = () => {};
+  const createGate = new Promise<void>((resolve) => {
+    releaseCreate = resolve;
+  });
+  await mockP0Workspace(page, {
+    kbs: [{ ...kb, folder_id: null, version: 0 }],
+    folders: [folderTarget],
+    intercept: async ({ path, method, payload, respond }) => {
+      if (path === "/kb" && method === "POST") {
+        createCalls += 1;
+        const body = payload as Record<string, unknown>;
+        await createGate;
+        await respond({
+          ...kb,
+          id: "kb-once",
+          name: body.name as string,
+          folder_id: (body.folder_id as string | null) ?? null,
+          version: 0,
+        });
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  const sidebar = page.getByRole("complementary", { name: "工作区导航" });
+  await sidebar.getByRole("button", { name: "我的空间", exact: true }).click();
+  const space = page.locator(".templates-view");
+  await space
+    .getByRole("button", {
+      name: "在文件夹「目标文件夹」新建知识库",
+      exact: true,
+    })
+    .click();
+  const dialog = page.getByRole("dialog");
+  await dialog
+    .getByRole("textbox", { name: "知识库名称" })
+    .fill("只创建一次");
+  const submit = dialog.getByRole("button", {
+    name: /创建知识库/,
+  });
+  await submit.evaluate((element) => {
+    const button = element as HTMLButtonElement;
+    button.click();
+    button.click();
+  });
+  await expect.poll(() => createCalls).toBe(1);
+  await page.waitForTimeout(120);
+  expect(createCalls).toBe(1);
+  await expect(submit).toHaveClass(/ant-btn-loading/);
+  releaseCreate();
+  await expect(dialog).toHaveCount(0);
+  expect(createCalls).toBe(1);
+  await expect(page.locator(".overview-hero h1")).toContainText("只创建一次");
+});
+
+test("moving a library updates space and switcher immediately and survives reload", async ({
+  page,
+}) => {
+  const folderResearch = {
+    id: "folder-research",
+    name: "论文研究",
+    position: 1,
+    auto_classify: false,
+    version: 0,
+  };
+  const folderEmpty = {
+    id: "folder-empty",
+    name: "待整理",
+    position: 2,
+    auto_classify: false,
+    version: 0,
+  };
+  let serverKbs: MockKb[] = [
+    { ...kb, folder_id: folderResearch.id, version: 2 },
+    { ...kbTwo, folder_id: null, version: 1 },
+  ];
+  let holdNextKbList = false;
+  let kbListStarted = 0;
+  let kbListCompleted = 0;
+  let releaseList: () => void = () => {};
+  const listGate = new Promise<void>((resolve) => {
+    releaseList = resolve;
+  });
+  let patchCalls = 0;
+  await mockP0Workspace(page, {
+    kbs: serverKbs,
+    folders: [folderResearch, folderEmpty],
+    contentsByKb: { [kb.id]: [], [kbTwo.id]: [] },
+    knowledgePointsByKb: { [kb.id]: 0, [kbTwo.id]: 0 },
+    intercept: async ({ path, method, payload, respond }) => {
+      if (path === "/kb" && method === "GET") {
+        if (holdNextKbList) {
+          holdNextKbList = false;
+          kbListStarted += 1;
+          await listGate;
+        }
+        await respond(serverKbs);
+        if (kbListStarted > 0 && !holdNextKbList) kbListCompleted += 1;
+        return "handled";
+      }
+      if (path === `/kb/${kbTwo.id}` && method === "PATCH") {
+        patchCalls += 1;
+        const body = payload as { folder_id?: string | null };
+        serverKbs = serverKbs.map((item) =>
+          item.id === kbTwo.id
+            ? {
+                ...item,
+                folder_id: body.folder_id ?? null,
+                version: (item.version ?? 0) + 1,
+              }
+            : item,
+        );
+        const updated = serverKbs.find((item) => item.id === kbTwo.id);
+        holdNextKbList = true;
+        await respond(updated);
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  await expect(page.locator(".overview-hero h1")).toContainText(kb.name);
+  const sidebar = page.getByRole("complementary", { name: "工作区导航" });
+  await sidebar.getByRole("button", { name: "我的空间", exact: true }).click();
+  const ungrouped = page.locator("section[aria-label='未分组']");
+  const moveSelect = ungrouped.getByRole("combobox", {
+    name: `移动知识库 ${kbTwo.name}`,
+  });
+  await moveSelect.click();
+  await page
+    .locator(".ant-select-dropdown:not(.ant-select-dropdown-hidden)")
+    .locator(".ant-select-item-option")
+    .filter({ hasText: "论文研究" })
+    .click();
+  await expect.poll(() => patchCalls).toBe(1);
+  await expect.poll(() => kbListStarted).toBe(1);
+  const researchSection = page.locator(
+    "section[aria-label='文件夹 论文研究']",
+  );
+  await expect(
+    researchSection.getByRole("heading", { name: kbTwo.name, exact: true }),
+  ).toBeVisible();
+  await expect(researchSection.locator(".space-count-tag")).toHaveText(
+    "2 个知识库",
+  );
+  await expect(
+    page.locator("section[aria-label='未分组'] .space-count-tag"),
+  ).toHaveText("0 个知识库");
+
+  const sidebarWithPanel = await openLibrarySwitcher(page);
+  const panel = sidebarWithPanel.locator("#kb-switcher-panel");
+  await expect(
+    panel.locator("section[aria-label='文件夹 论文研究']"),
+  ).toContainText(kbTwo.name);
+  await expect(panel.locator("section[aria-label='未分组']")).toHaveCount(0);
+
+  releaseList();
+  await expect.poll(() => kbListCompleted).toBeGreaterThan(0);
+  await page.reload();
+  await expect(page.locator(".workspace-topbar")).toContainText(kb.name);
+  const sidebarAfterReload = await openLibrarySwitcher(page);
+  const panelAfterReload = sidebarAfterReload.locator("#kb-switcher-panel");
+  await expect(
+    panelAfterReload.locator("section[aria-label='文件夹 论文研究']"),
+  ).toContainText(kbTwo.name);
+  await expect(
+    panelAfterReload.locator("section[aria-label='未分组']"),
+  ).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(panelAfterReload).toHaveCount(0);
+  await sidebarAfterReload
+    .getByRole("button", { name: "我的空间", exact: true })
+    .click();
+  const researchAfterReload = page.locator(
+    "section[aria-label='文件夹 论文研究']",
+  );
+  await expect(researchAfterReload.locator(".space-count-tag")).toHaveText(
+    "2 个知识库",
+  );
+  await expect(
+    researchAfterReload.getByRole("heading", {
+      name: kbTwo.name,
+      exact: true,
+    }),
+  ).toBeVisible();
+});
+
+test("global create stays explicit when folder list fails to load", async ({
+  page,
+}) => {
+  const createPayloads: Array<Record<string, unknown>> = [];
+  const serverKbs: MockKb[] = [{ ...kb, folder_id: null, version: 0 }];
+  let folderGetCalls = 0;
+  await mockP0Workspace(page, {
+    kbs: serverKbs,
+    intercept: async ({ path, method, payload, route, respond }) => {
+      if (path === "/folders" && method === "GET") {
+        folderGetCalls += 1;
+        await route.fulfill({
+          status: 500,
+          json: { code: "ERROR", message: "分组服务不可用" },
+        });
+        return "handled";
+      }
+      if (path === "/kb" && method === "POST") {
+        const body = payload as Record<string, unknown>;
+        createPayloads.push(body);
+        const created = {
+          ...kb,
+          id: "kb-ungrouped-on-error",
+          name: body.name as string,
+          folder_id: (body.folder_id as string | null) ?? null,
+          version: 0,
+        };
+        serverKbs.push(created);
+        await respond(created);
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  const sidebar = page.getByRole("complementary", { name: "工作区导航" });
+  await sidebar.getByRole("button", { name: "我的空间", exact: true }).click();
+  const space = page.locator(".templates-view");
+  await expect(space.locator(".space-folder-alert")).toContainText(
+    "文件夹分组加载失败",
+  );
+  await expect(
+    space.locator("section[aria-label='文件夹 论文研究']"),
+  ).toHaveCount(0);
+  expect(folderGetCalls).toBe(1);
+  await space
+    .getByRole("button", { name: "新建知识库", exact: true })
+    .click();
+  const dialog = page.getByRole("dialog");
+  const folderSelect = dialog
+    .locator(".ant-form-item")
+    .filter({ hasText: "保存到文件夹" })
+    .locator(".ant-select");
+  await expect(dialog.locator(".kb-modal-folder-alert")).toContainText(
+    "文件夹分组加载失败",
+  );
+  await expect(dialog.locator(".kb-modal-folder-alert")).toContainText(
+    "分组服务不可用",
+  );
+  await expect(folderSelect.locator(".ant-select-selection-item")).toHaveText(
+    "未分组",
+  );
+  await folderSelect.click();
+  const options = page
+    .locator(".ant-select-dropdown:not(.ant-select-dropdown-hidden)")
+    .locator(".ant-select-item-option");
+  await expect(options).toHaveText(["未分组"]);
+  await page.keyboard.press("Escape");
+  await dialog
+    .getByRole("textbox", { name: "知识库名称" })
+    .fill("分组失败时仍可建库");
+  await dialog
+    .getByRole("button", { name: "创建知识库", exact: true })
+    .click();
+  await expect(dialog).toHaveCount(0);
+  expect(createPayloads).toHaveLength(1);
+  expect(createPayloads[0].folder_id).toBeNull();
+  await expect(page.locator(".overview-hero h1")).toContainText(
+    "分组失败时仍可建库",
+  );
+});
+
+test("my space folders remain keyboard operable without overflow at 320px", async ({
+  page,
+}, testInfo) => {
+  const folders = [
+    {
+      id: "folder-long",
+      name: "阅读摘录与长期专题收藏夹（超长名称）",
+      position: 0,
+      auto_classify: false,
+      version: 0,
+    },
+    {
+      id: "folder-empty",
+      name: "待整理专题",
+      position: 1,
+      auto_classify: false,
+      version: 0,
+    },
+  ];
+  await mockP0Workspace(page, {
+    kbs: [
+      {
+        ...kb,
+        name: "绘画知识与构图练习的长期整理空间",
+        folder_id: "folder-long",
+        version: 1,
+      },
+    ],
+    folders,
+    contentsByKb: { [kb.id]: [] },
+    knowledgePointsByKb: { [kb.id]: 0 },
+  });
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.getByRole("button", { name: "打开侧栏", exact: true }).click();
+  const sidebar = page.getByRole("complementary", { name: "工作区导航" });
+  await sidebar.getByRole("button", { name: "我的空间", exact: true }).click();
+  await expect(sidebar).toBeHidden();
+  const space = page.locator(".templates-view");
+  const noHorizontalOverflow = async () =>
+    page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth + 1,
+    );
+  await expect.poll(noHorizontalOverflow).toBe(true);
+
+  const longSection = space.locator(
+    "section[aria-label='文件夹 阅读摘录与长期专题收藏夹（超长名称）']",
+  );
+  const sectionBox = await longSection.boundingBox();
+  expect(sectionBox).not.toBeNull();
+  expect(sectionBox!.x).toBeGreaterThanOrEqual(0);
+  expect(sectionBox!.x + sectionBox!.width).toBeLessThanOrEqual(321);
+
+  const collapse = longSection.getByRole("button", {
+    name: "折叠文件夹 阅读摘录与长期专题收藏夹（超长名称）",
+    exact: true,
+  });
+  await collapse.focus();
+  await page.keyboard.press("Enter");
+  const expand = longSection.getByRole("button", {
+    name: "展开文件夹 阅读摘录与长期专题收藏夹（超长名称）",
+    exact: true,
+  });
+  await expect(expand).toHaveAttribute("aria-expanded", "false");
+  await expect(longSection.locator(".space-count-tag")).toBeVisible();
+  await expect(
+    longSection.getByRole("heading", {
+      name: "绘画知识与构图练习的长期整理空间",
+      exact: true,
+    }),
+  ).toBeHidden();
+
+  const emptySection = space.locator("section[aria-label='文件夹 待整理专题']");
+  const mobileCreate = emptySection.getByRole("button", {
+    name: "在文件夹「待整理专题」新建知识库",
+    exact: true,
+  });
+  await mobileCreate.focus();
+  await page.keyboard.press("Enter");
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  await expect(
+    dialog
+      .locator(".ant-form-item")
+      .filter({ hasText: "保存到文件夹" })
+      .locator(".ant-select-selection-item"),
+  ).toHaveText("待整理专题");
+  const dialogBox = await dialog.boundingBox();
+  expect(dialogBox).not.toBeNull();
+  expect(dialogBox!.x).toBeGreaterThanOrEqual(0);
+  expect(dialogBox!.x + dialogBox!.width).toBeLessThanOrEqual(321);
+  await expect.poll(noHorizontalOverflow).toBe(true);
+  await dialog
+    .getByRole("button", { name: "创建知识库", exact: true })
+    .scrollIntoViewIfNeeded();
+  await expect(
+    dialog.getByRole("button", { name: "创建知识库", exact: true }),
+  ).toBeVisible();
+  await page.screenshot({
+    path: testInfo.outputPath("my-space-mobile-320.png"),
+    animations: "disabled",
+  });
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(mobileCreate).toBeFocused();
 });

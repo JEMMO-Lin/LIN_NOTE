@@ -374,6 +374,7 @@ export function Workspace() {
   }, [mobileKeyboard.inset, mobileKeyboard.open, scheduleRevealMobileControl]);
   const [kbModalOpen, setKbModalOpen] = useState(false);
   const [editingKb, setEditingKb] = useState<KnowledgeBase | null>(null);
+  const [kbModalFolderId, setKbModalFolderId] = useState<string | null>(null);
   const [importOpen, setImportOpen] = useState(false);
   const [selectedContentId, setSelectedContentId] = useState<string | null>(
     null,
@@ -601,15 +602,28 @@ export function Workspace() {
     return () => window.clearTimeout(task);
   }, [hydrated, token]);
 
-  const openCreateKb = () => {
+  const openCreateKb = (folderId?: string | null) => {
     setEditingKb(null);
+    setKbModalFolderId(typeof folderId === "string" ? folderId : null);
     setKbModalOpen(true);
   };
 
   const openEditKb = (item: KnowledgeBase) => {
     setEditingKb(item);
+    setKbModalFolderId(null);
     setKbModalOpen(true);
   };
+
+  const mergeKnowledgeBase = useCallback(
+    (updated: KnowledgeBase) => {
+      setKnowledgeBases(
+        knowledgeBases.map((kb) =>
+          kb.id === updated.id ? { ...kb, ...updated } : kb,
+        ),
+      );
+    },
+    [knowledgeBases, setKnowledgeBases],
+  );
 
   const savedKnowledgeBase = (item: KnowledgeBase) => {
     const exists = knowledgeBases.some((kb) => kb.id === item.id);
@@ -986,6 +1000,7 @@ export function Workspace() {
                   onFolderCreated={addFolderFromCreate}
                   onRetryFolders={() => void loadFolders()}
                   onRefresh={() => void loadKnowledgeBases()}
+                  onKnowledgeBaseUpdated={mergeKnowledgeBase}
                   onCreate={openCreateKb}
                   onEnter={(id) => {
                     setActiveKnowledgeBaseId(id);
@@ -1144,8 +1159,16 @@ export function Workspace() {
       <KnowledgeBaseModal
         open={kbModalOpen}
         editing={editingKb}
-        onClose={() => setKbModalOpen(false)}
+        folders={folders}
+        foldersStatus={foldersStatus}
+        foldersError={foldersError}
+        defaultFolderId={kbModalFolderId}
+        onClose={() => {
+          setKbModalOpen(false);
+          setKbModalFolderId(null);
+        }}
         onSaved={savedKnowledgeBase}
+        onRetryFolders={() => void loadFolders()}
       />
       <ImportDrawer
         open={importOpen}

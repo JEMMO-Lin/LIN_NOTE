@@ -182,6 +182,70 @@ def test_folder_lifecycle_and_membership_queries_are_authorized(client):
     assert client.get(f"/api/v1/kb/{first['id']}", headers=headers).status_code == 200
 
 
+def test_create_library_in_folder_is_atomic_and_ownership_checked(client):
+    headers = register_and_login(client, "create-folder-kb")
+    other = register_and_login(client, "create-folder-kb-other")
+    folder = create_folder(client, headers, "写作计划")
+    created = client.post(
+        "/api/v1/kb",
+        headers=headers,
+        json={"name": "写作积累", "folder_id": folder["id"]},
+    )
+    assert created.status_code == 200, created.text
+    kb = created.json()["data"]
+    assert kb["folder_id"] == folder["id"]
+    persisted = client.get(f"/api/v1/kb/{kb['id']}", headers=headers).json()["data"]
+    assert persisted["folder_id"] == folder["id"]
+    listed = client.get("/api/v1/kb", headers=headers).json()["data"]
+    assert [item["id"] for item in listed] == [kb["id"]]
+    assert listed[0]["folder_id"] == folder["id"]
+
+    foreign = client.post(
+        "/api/v1/kb",
+        headers=other,
+        json={"name": "越权写入", "folder_id": folder["id"]},
+    )
+    assert foreign.status_code == 404, foreign.text
+    assert client.get("/api/v1/kb", headers=other).json()["data"] == []
+
+    missing_id = "00000000-0000-0000-0000-000000000000"
+    missing = client.post(
+        "/api/v1/kb",
+        headers=headers,
+        json={"name": "不存在文件夹", "folder_id": missing_id},
+    )
+    assert missing.status_code == 404, missing.text
+    assert [
+        item["id"]
+        for item in client.get("/api/v1/kb", headers=headers).json()["data"]
+    ] == [kb["id"]]
+
+    ungrouped = client.post(
+        "/api/v1/kb", headers=headers, json={"name": "暂不分组"}
+    )
+    assert ungrouped.status_code == 200, ungrouped.text
+    assert ungrouped.json()["data"]["folder_id"] is None
+
+    deleted = create_folder(client, headers, "将删除")
+    assert (
+        client.delete(
+            f"/api/v1/folders/{deleted['id']}?expected_version=0", headers=headers
+        ).status_code
+        == 200
+    )
+    stale = client.post(
+        "/api/v1/kb",
+        headers=headers,
+        json={"name": "已删文件夹", "folder_id": deleted["id"]},
+    )
+    assert stale.status_code == 404, stale.text
+    names = [
+        item["name"]
+        for item in client.get("/api/v1/kb", headers=headers).json()["data"]
+    ]
+    assert "不存在文件夹" not in names and "已删文件夹" not in names
+
+
 def test_manual_cross_link_retains_source_and_disappears_after_source_deletion(client):
     headers = register_and_login(client, "manual-cross")
     source, target = create_kb(client, headers), create_kb(client, headers, "Target")

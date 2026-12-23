@@ -1,6 +1,15 @@
 # KnowFlow 实现状态
 
-更新日期：2026-12-20
+更新日期：2026-12-23
+
+## P2 第四批：我的空间分区与文件夹内建库（2026-12-23）
+- 状态：在分支 `codex/knowflow-space-folders`（基线 `a1c096be92f4e204c05f842df539bd7c2f439973`）实施完成，待 LN_GPT统筹 独立验收；按约定不暂存、不提交、不推送、不部署，不操作真实数据与用户服务。仅改前端 `frontend/src/components/library-space.tsx`、`knowledge-base-modal.tsx`、`workspace.tsx`、`frontend/src/app/globals.css`、`frontend/tests/workspace.spec.ts`，补充后端 `backend/tests/test_cross_library.py` 回归用例及 `README.md`/本文件；`.env.example`、`frontend/next-env.d.ts`、`lin_note内容修改补充.md` 的既有本地改动保持未动。无后端业务代码改动、无新增接口/数据契约变更、无迁移。
+- 走查与方案：先在隔离临时前端副本（独立端口 3277/3278，单 worker，Edge）从正常入口进入“我的空间”并保存桌面 1280×800 与 320×568 改前截图，确认原页面是扁平标题加三列卡片、创建弹窗没有保存位置字段。随后保留既有测试依赖的 `.templates-view`、`新建文件夹`、`编辑文件夹`、`删除文件夹`、`保存文件夹`、`文件夹名称`、`移动知识库 ${kb.name}` 等入口，重构分区与弹窗。
+- 我的空间：按 `position` 排序渲染独立可折叠文件夹分区，标题区显示文件夹名、`N 个知识库`与跨库归类开关状态；未分组作为单独虚线分区；折叠只隐藏内容区，计数仍可见并设置 `aria-expanded`/`aria-controls`，支持键盘 Enter/Space。空文件夹与非空文件夹标题区均提供对应文件夹的“新建知识库”入口；`/folders` 尚未完整加载时禁用文件夹定向创建并保留降级提示。保留移动下拉、进入知识库、编辑/排序、删除文件夹保留库、跨库开关默认关闭与既有值；移动成功后用返回对象立即更新侧栏与“我的空间”，同时按真实列表刷新；删除文件夹后成员立即按未分组展示并由刷新恢复真实 `folder_id=null`。
+- 创建弹窗：新增“保存到文件夹”下拉，全局创建默认“未分组”，从文件夹入口创建默认目标文件夹；弹窗打开时重置目标，取消/关闭后重新打开不残留上次文件夹。提交前校验：未选择、列表未完整加载、目标已不存在或属于错误文件夹时阻止提交；文件夹列表读取失败显示警告与“重试读取”，目标已消失显示行内错误并要求重新选择，不会自动改存到未分组或其他文件夹；用户显式选择“未分组”才提交 `folder_id: null`。保存期间以 ref + loading 状态忽略重复提交，成功后调用统一 `onSaved` 同步侧栏与知识库状态并回到概览；失败保留弹窗与输入，404 时刷新文件夹列表。
+- 后端契约：复用现有原子 `POST /api/v1/kb`（`KnowledgeBaseCreate.folder_id`）与 `KnowledgeBaseService.create_kb` 中的 `FolderService.owned` 所有权检查，一次请求完成知识库创建与文件夹归属写入，无需业务代码变更或迁移。新增 `test_create_library_in_folder_is_atomic_and_ownership_checked`：本人文件夹创建返回并持久化 `folder_id`、列表/详情一致；他人文件夹返回 404 且不产生知识库；不存在 UUID 与已删除文件夹返回 404 且无残留；不传 `folder_id` 显式未分组为 `null`。
+- 验证：前端在隔离临时副本（复制 `node_modules`，Next dev 端口 3277，API 指向未启动的 3278，Edge 单 worker，模型 API 分支不调用模型）串行执行。新增 8 项 Playwright 回归：分区/折叠/计数/开关保留、空文件夹定向创建及取消重开重置与侧栏/空间同步、全局创建显式选文件夹、目标消失且读取失败时失败关闭并显式重试未分组、重复提交仅 1 次、移动后未刷新列表前两处即时同步且刷新后保持、文件夹列表失败时全局创建仍显式未分组、320×568 键盘操作/无横向溢出/弹窗目标与归焦。定向 23 项（新增 8 + 既有文件夹/侧栏/切库/空库/移动端 15）单 worker 通过（`23 passed (1.1m)`）；`npm.cmd run typecheck`、`npm.cmd run lint` 通过；同一隔离副本移除 `.next` 后 `next build`（Next.js 16.3.1，Turbopack，1 worker）通过（`BUILD_EXIT=0`）。后端在隔离临时副本与临时 SQLite 下运行 `pytest tests/test_cross_library.py -q`，6 项全部通过（`6 passed, 1 warning in 16.00s`），含新增创建归属/持久化/越权/失效目标回归。改前/改后桌面与 320px 截图、测试日志保存于 `C:/Users/yh/AppData/Local/Temp/opencode/knowflow-space-evidence/`（`before-space-desktop.png`、`before-kb-modal-desktop.png`、`before-space-mobile-320.png`、`before-kb-modal-mobile-320.png`、`after-space-desktop.png`、`after-kb-modal-desktop.png`、`after-space-mobile-320.png`、`after-kb-modal-mobile-320.png`、`final-targeted-23.log`、`next-build.log`、`backend-cross-library.log`）；临时副本 `knowflow-space-work` 已删除，3000/8000 用户服务未触碰。
+- 未验/限制：前端浏览器回归使用模拟 API 与真实 DOM，后端为真实 FastAPI 应用 + 隔离临时 SQLite 的 API 测试，未单独执行真实浏览器→真实 API 的联合端到端，也未连接真实用户数据库或实体手机/其他浏览器；本批无模型调用，未验收模型效果/费用；仅运行相关定向 23 项而非无关全量。弹窗在 320×568 下由内容区纵向滚动保证底部按钮可达（已断言滚动后按钮可见与无横向溢出）；未做生产部署或真实迁移。
 
 ## P2 第三批：移动端导航与操作体验优化（2026-12-20）
 
