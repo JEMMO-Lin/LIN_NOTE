@@ -7283,3 +7283,227 @@ a {
     margin-bottom: 10px;
   }
 }
+
+/* Knowledge note export */
+
+.export-heading {
+  display: flex;
+  margin-bottom: 26px;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 24px;
+}
+
+.export-heading > div {
+  min-width: 0;
+}
+
+.export-heading h1.ant-typography {
+  margin: 0 0 10px;
+  font-size: clamp(34px, 4vw, 46px);
+  letter-spacing: -0.05em;
+}
+
+.export-heading p {
+  max-width: 720px;
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.75;
+}
+
+.export-policy-alert {
+  margin-bottom: 18px;
+  border-radius: 16px;
+}
+
+.export-panel {
+  max-width: 840px;
+  padding: 22px;
+  border: 1px solid var(--line);
+  border-radius: 22px;
+  background: rgba(255, 255, 255, 0.78);
+  box-shadow: 0 10px 30px rgba(50, 70, 57, 0.05);
+}
+
+.export-view .export-options {
+  max-width: none;
+  margin-top: 0;
+  gap: 16px;
+}
+
+.export-field {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.export-field .ant-select,
+.export-scope-select.ant-select {
+  width: 100%;
+}
+
+.export-label {
+  color: #4e6055;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.export-mode-info.ant-alert {
+  border-radius: 14px;
+}
+
+.export-option-group {
+  display: flex;
+  padding: 14px 16px;
+  align-items: flex-start;
+  flex-direction: column;
+  gap: 10px;
+  border: 1px solid #e4ebe5;
+  border-radius: 14px;
+  background: #f7faf7;
+}
+
+.export-option-group .ant-checkbox-wrapper {
+  margin-inline-start: 0;
+}
+
+.export-privacy-note {
+  margin: 2px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.65;
+}
+
+.export-scope {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 4px;
+}
+
+.export-scope-heading h3 {
+  margin: 0 0 4px;
+  color: var(--ink);
+  font-size: 16px;
+}
+
+.export-scope-heading p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.export-scope-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.export-scope-card {
+  display: flex;
+  min-width: 0;
+  padding: 14px 16px;
+  flex-direction: column;
+  gap: 10px;
+  border: 1px solid #e1eae3;
+  border-radius: 16px;
+  background: rgba(247, 250, 247, 0.8);
+}
+
+.export-scope-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.export-scope-card-head strong {
+  min-width: 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.export-scope-card-head span {
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.export-scope-loading {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.export-scope-kind.ant-radio-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+
+.export-scope-selected-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+
+.export-scope-error.ant-alert,
+.export-error.ant-alert {
+  border-radius: 12px;
+}
+
+.export-scope-error.ant-alert {
+  padding: 10px 12px;
+}
+
+.export-actions {
+  display: flex;
+  padding-top: 2px;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.export-actions .ant-btn {
+  min-height: 40px;
+  border-radius: 10px;
+}
+
+.export-download-hint {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+@media (max-width: 600px) {
+  .export-heading {
+    margin-bottom: 20px;
+  }
+
+  .export-heading h1.ant-typography {
+    font-size: 34px;
+  }
+
+  .export-panel {
+    padding: 16px;
+    border-radius: 18px;
+  }
+
+  .export-option-group,
+  .export-scope-card {
+    padding: 12px;
+  }
+
+  .export-actions {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .export-actions .ant-btn {
+    width: 100%;
+  }
+}

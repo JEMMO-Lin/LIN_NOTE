@@ -14020,3 +14020,561 @@ test("my space folders remain keyboard operable without overflow at 320px", asyn
   await expect(dialog).toHaveCount(0);
   await expect(mobileCreate).toBeFocused();
 });
+
+test("export modes describe content and preserve legacy default payload", async ({
+  page,
+}) => {
+  const exportPayloads: Array<Record<string, unknown>> = [];
+  const treePaths: string[] = [];
+  const forbiddenModelRequests: string[] = [];
+  page.on("request", (request) => {
+    const url = request.url();
+    if (
+      request.method() === "POST" &&
+      /\/api\/v1\/(?:points\/ask|organization\/kb\/.*\/jobs|templates\/preview|llm\/test)/.test(
+        url,
+      )
+    ) {
+      forbiddenModelRequests.push(url);
+    }
+  });
+  await mockP0Workspace(page, {
+    kbs: [
+      { ...kb, folder_id: null, version: 0 },
+      { ...kbTwo, folder_id: null, version: 0 },
+    ],
+    contentsByKb: { [kb.id]: [], [kbTwo.id]: [] },
+    knowledgePointsByKb: { [kb.id]: 0, [kbTwo.id]: 0 },
+    intercept: async ({ path, method, payload, route }) => {
+      if (
+        method === "GET" &&
+        /^\/organization\/kb\/[^/]+\/tree$/.test(path)
+      ) {
+        treePaths.push(path);
+        await route.fulfill({
+          json: {
+            code: "OK",
+            message: "",
+            data: {
+              version: 1,
+              nodes: [makeTopicNode(kb.id, "topic-root", "根章节")],
+              placements: [],
+            },
+          },
+        });
+        return "handled";
+      }
+      if (path === "/exports" && method === "POST") {
+        exportPayloads.push(payload as Record<string, unknown>);
+        await route.fulfill({
+          contentType: "application/zip",
+          headers: {
+            "Content-Disposition": 'attachment; filename="knowflow-export.zip"',
+          },
+          body: Buffer.from("PK-test-export"),
+        });
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  await page.getByRole("button", { name: "数据导出", exact: true }).click();
+  const librarySelect = page.getByRole("combobox", {
+    name: "选择导出知识库",
+  });
+  await librarySelect.click();
+  await page
+    .locator(".ant-select-dropdown:visible")
+    .getByTitle(kb.name, { exact: true })
+    .and(page.locator(".ant-select-item-option:visible"))
+    .click();
+  await page.keyboard.press("Escape");
+
+  const modeInfo = page.locator(".export-mode-info");
+  const downloadButton = page.getByRole("button", { name: "下载所选知识库" });
+  await expect(modeInfo).toContainText("结构化 JSON");
+  await expect(modeInfo).toContainText("兼容旧版导出");
+  await expect(
+    page.getByRole("checkbox", { name: "包含原文", exact: true }),
+  ).not.toBeChecked();
+  await expect(
+    page.getByRole("checkbox", {
+      name: "包含归档知识、合并记录及综述历史",
+      exact: true,
+    }),
+  ).not.toBeChecked();
+  const treeCallsBeforeNoteModes = treePaths.length;
+
+  let download = page.waitForEvent("download");
+  await downloadButton.click();
+  expect((await download).suggestedFilename()).toBe("knowflow-export.zip");
+  expect(exportPayloads[0]).toEqual({
+    kb_ids: [kb.id],
+    format: "json",
+    include_original: false,
+    include_history: false,
+  });
+
+  const modeSelect = page.locator(".export-mode-select");
+  await modeSelect.click();
+  await page
+    .locator(".ant-select-dropdown:visible")
+    .getByTitle("纯净 Markdown 笔记", { exact: true })
+    .click();
+  await expect(modeInfo).toContainText("纯净 Markdown 笔记");
+  await expect(modeInfo).toContainText("不包含系统 ID、技术字段、标签、摘要、来源、原文");
+  await expect(page.locator(".export-scope")).toBeVisible();
+  await expect.poll(() => treePaths.length).toBe(treeCallsBeforeNoteModes + 1);
+  await expect(page.locator(".export-scope-heading")).toContainText(
+    "选中父章节会自动包含其全部子章节",
+  );
+  await expect(page.locator(".export-scope-heading")).toContainText(
+    "未选章节和未归类知识点不会导出",
+  );
+  await expect(page.locator(".export-scope-heading")).toContainText(
+    "空选择不会回退为整库",
+  );
+  expect(
+    await page.getByRole("checkbox").count(),
+  ).toBe(0);
+  await expect(downloadButton).toBeEnabled();
+  download = page.waitForEvent("download");
+  await downloadButton.click();
+  await download;
+  expect(exportPayloads[1]).toEqual({
+    kb_ids: [kb.id],
+    format: "clean_markdown",
+    include_original: false,
+    include_history: false,
+  });
+
+  await modeSelect.click();
+  await page
+    .locator(".ant-select-dropdown:visible")
+    .getByTitle("完整学习笔记", { exact: true })
+    .click();
+  await expect(modeInfo).toContainText("完整学习笔记");
+  await expect(modeInfo).toContainText("默认不导出");
+  await expect(modeInfo).toContainText("无法按章节可靠拆分");
+  await expect(modeInfo).toContainText("整篇省略其原文");
+  const summaryCheckbox = page.getByRole("checkbox", {
+    name: "包含已有摘要与引用",
+  });
+  const wikiCheckbox = page.getByRole("checkbox", {
+    name: "包含精选问答（仅已发布）",
+  });
+  const sourcesCheckbox = page.getByRole("checkbox", {
+    name: "包含来源资料（标题、链接与资料摘要）",
+  });
+  const tagsCheckbox = page.getByRole("checkbox", { name: "包含标签" });
+  const originalCheckbox = page.getByRole("checkbox", {
+    name: "包含原文",
+    exact: true,
+  });
+  await expect(summaryCheckbox).toBeChecked();
+  await expect(wikiCheckbox).not.toBeChecked();
+  await expect(sourcesCheckbox).not.toBeChecked();
+  await expect(tagsCheckbox).not.toBeChecked();
+  await expect(originalCheckbox).not.toBeChecked();
+  await expect(page.locator(".export-privacy-note")).toContainText(
+    "不会默认导出",
+  );
+  await expect(page.locator(".export-privacy-note")).toContainText(
+    "无法按章节可靠拆分",
+  );
+  await expect(page.locator(".export-privacy-note")).toContainText(
+    "省略整篇原文及共享的来源链接/资料摘要",
+  );
+  await expect(downloadButton).toBeEnabled();
+  download = page.waitForEvent("download");
+  await downloadButton.click();
+  await download;
+  expect(exportPayloads[2]).toEqual({
+    kb_ids: [kb.id],
+    format: "full_notes",
+    include_original: false,
+    include_history: false,
+    include_summaries: true,
+    include_wiki: false,
+    include_sources: false,
+    include_tags: false,
+  });
+
+  await wikiCheckbox.check();
+  await sourcesCheckbox.check();
+  await tagsCheckbox.check();
+  await originalCheckbox.check();
+  await summaryCheckbox.uncheck();
+  download = page.waitForEvent("download");
+  await downloadButton.click();
+  await download;
+  expect(exportPayloads[3]).toEqual({
+    kb_ids: [kb.id],
+    format: "full_notes",
+    include_original: true,
+    include_history: false,
+    include_summaries: false,
+    include_wiki: true,
+    include_sources: true,
+    include_tags: true,
+  });
+
+  await modeSelect.click();
+  await page
+    .locator(".ant-select-dropdown:visible")
+    .getByTitle("结构化 JSON（兼容）", { exact: true })
+    .click();
+  await expect(
+    page.getByRole("checkbox", { name: "包含原文", exact: true }),
+  ).not.toBeChecked();
+  await expect(
+    page.getByRole("checkbox", {
+      name: "包含归档知识、合并记录及综述历史",
+      exact: true,
+    }),
+  ).not.toBeChecked();
+  expect(forbiddenModelRequests).toEqual([]);
+  expect(treePaths.length).toBe(treeCallsBeforeNoteModes + 1);
+  expect(treePaths.at(-1)).toBe(`/organization/kb/${kb.id}/tree`);
+});
+
+test("export note chapter scope explains descendants and blocks empty fallback", async ({
+  page,
+}) => {
+  const exportPayloads: Array<Record<string, unknown>> = [];
+  const firstKb = { ...kb, name: "章节笔记库", folder_id: null, version: 0 };
+  const secondKb = { ...kbTwo, name: "无章节库", folder_id: null, version: 0 };
+  const root = {
+    ...makeTopicNode(firstKb.id, "topic-root", "根章节"),
+    position: 0,
+  };
+  const child = {
+    ...makeTopicNode(firstKb.id, "topic-child", "子章节", "topic-root"),
+    position: 0,
+  };
+  const sibling = {
+    ...makeTopicNode(firstKb.id, "topic-sibling", "另一章节"),
+    position: 1,
+  };
+  await mockP0Workspace(page, {
+    kbs: [firstKb, secondKb],
+    folders: [],
+    contentsByKb: { [firstKb.id]: [], [secondKb.id]: [] },
+    knowledgePointsByKb: { [firstKb.id]: 0, [secondKb.id]: 0 },
+    intercept: async ({ path, method, payload, route }) => {
+      if (
+        method === "GET" &&
+        path === `/organization/kb/${firstKb.id}/tree`
+      ) {
+        await route.fulfill({
+          json: {
+            code: "OK",
+            message: "",
+            data: { version: 3, nodes: [root, child, sibling], placements: [] },
+          },
+        });
+        return "handled";
+      }
+      if (
+        method === "GET" &&
+        path === `/organization/kb/${secondKb.id}/tree`
+      ) {
+        await route.fulfill({
+          json: {
+            code: "OK",
+            message: "",
+            data: { version: 0, nodes: [], placements: [] },
+          },
+        });
+        return "handled";
+      }
+      if (path === "/exports" && method === "POST") {
+        exportPayloads.push(payload as Record<string, unknown>);
+        await route.fulfill({
+          contentType: "application/zip",
+          headers: {
+            "Content-Disposition": 'attachment; filename="knowflow-export.zip"',
+          },
+          body: Buffer.from("PK-test-export"),
+        });
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  await page.getByRole("button", { name: "数据导出", exact: true }).click();
+  const librarySelect = page.getByRole("combobox", {
+    name: "选择导出知识库",
+  });
+  await librarySelect.click();
+  const dropdown = page.locator(".ant-select-dropdown:visible");
+  await dropdown
+    .getByTitle(firstKb.name, { exact: true })
+    .and(page.locator(".ant-select-item-option:visible"))
+    .click();
+  await dropdown
+    .getByTitle(secondKb.name, { exact: true })
+    .and(page.locator(".ant-select-item-option:visible"))
+    .click();
+  await page.keyboard.press("Escape");
+  await page.locator(".export-mode-select").click();
+  await page
+    .locator(".ant-select-dropdown:visible")
+    .getByTitle("纯净 Markdown 笔记", { exact: true })
+    .click();
+  const firstScope = page.locator(
+    "section[aria-label='章节范围 章节笔记库']",
+  );
+  const secondScope = page.locator("section[aria-label='章节范围 无章节库']");
+  await expect(firstScope).toContainText("3 个章节");
+  await expect(secondScope).toContainText("暂无章节");
+  await expect(
+    secondScope.getByRole("radio", { name: "指定章节" }),
+  ).toBeDisabled();
+  await expect(secondScope).toContainText(
+    "整库导出会把全部知识点放在末尾“未归类”",
+  );
+  const wholeRadio = firstScope.getByRole("radio", { name: "整库（全部章节）" });
+  await expect(wholeRadio).toBeChecked();
+
+  const downloadButton = page.getByRole("button", { name: "下载所选知识库" });
+  await firstScope.getByRole("radio", { name: "指定章节" }).check();
+  await expect(firstScope.locator(".export-scope-error")).toContainText(
+    "请至少选择一个章节；空选择不会回退为整库导出。",
+  );
+  await expect(downloadButton).toBeDisabled();
+  expect(exportPayloads).toEqual([]);
+
+  const chapterSelect = firstScope.getByRole("combobox", {
+    name: "选择章节 章节笔记库",
+  });
+  await chapterSelect.click();
+  await page
+    .locator(".ant-select-dropdown:visible")
+    .getByTitle("根章节", { exact: true })
+    .and(page.locator(".ant-select-item-option:visible"))
+    .click();
+  await expect(
+    page.locator(".ant-select-dropdown:visible").getByTitle("根章节 / 子章节", { exact: true }),
+  ).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(firstScope).toContainText("已选章节：根章节。父章节包含全部子章节");
+  await expect(downloadButton).toBeEnabled();
+  const download = page.waitForEvent("download");
+  await downloadButton.click();
+  await download;
+  expect(exportPayloads).toEqual([
+    {
+      kb_ids: [firstKb.id, secondKb.id],
+      format: "clean_markdown",
+      include_original: false,
+      include_history: false,
+      topic_ids: { [firstKb.id]: ["topic-root"] },
+    },
+  ]);
+
+  await firstScope
+    .locator(".export-scope-select .ant-select-selection-item-remove")
+    .first()
+    .click();
+  await expect(firstScope.locator(".export-scope-error")).toContainText(
+    "请至少选择一个章节；空选择不会回退为整库导出。",
+  );
+  await expect(downloadButton).toBeDisabled();
+  expect(exportPayloads).toHaveLength(1);
+});
+
+test("export retries chapter loading and download failures manually", async ({
+  page,
+}) => {
+  let treeCalls = 0;
+  let failNextExportTree = false;
+  let exportCalls = 0;
+  const exportPayloads: Array<Record<string, unknown>> = [];
+  const scopedKb = { ...kb, folder_id: null, version: 0 };
+  await mockP0Workspace(page, {
+    kbs: [scopedKb],
+    folders: [],
+    contentsByKb: { [scopedKb.id]: [] },
+    knowledgePointsByKb: { [scopedKb.id]: 0 },
+    intercept: async ({ path, method, payload, route }) => {
+      if (method === "GET" && path === `/organization/kb/${scopedKb.id}/tree`) {
+        treeCalls += 1;
+        if (failNextExportTree) {
+          failNextExportTree = false;
+          await route.fulfill({
+            status: 500,
+            json: { code: "ERROR", message: "章节服务异常" },
+          });
+          return "handled";
+        }
+        await route.fulfill({
+          json: {
+            code: "OK",
+            message: "",
+            data: {
+              version: 1,
+              nodes: [makeTopicNode(scopedKb.id, "topic-root", "根章节")],
+              placements: [],
+            },
+          },
+        });
+        return "handled";
+      }
+      if (path === "/exports" && method === "POST") {
+        exportCalls += 1;
+        exportPayloads.push(payload as Record<string, unknown>);
+        if (exportCalls === 1) {
+          await route.fulfill({
+            status: 500,
+            json: { code: "ERROR", message: "导出服务异常" },
+          });
+          return "handled";
+        }
+        await route.fulfill({
+          contentType: "application/zip",
+          headers: {
+            "Content-Disposition": 'attachment; filename="knowflow-export.zip"',
+          },
+          body: Buffer.from("PK-test-export"),
+        });
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  await page.getByRole("button", { name: "数据导出", exact: true }).click();
+  await page.getByRole("combobox", { name: "选择导出知识库" }).click();
+  await page
+    .locator(".ant-select-dropdown:visible")
+    .getByTitle(scopedKb.name, { exact: true })
+    .and(page.locator(".ant-select-item-option:visible"))
+    .click();
+  await page.keyboard.press("Escape");
+  failNextExportTree = true;
+  await page.locator(".export-mode-select").click();
+  await page
+    .locator(".ant-select-dropdown:visible")
+    .getByTitle("纯净 Markdown 笔记", { exact: true })
+    .click();
+  const scopeCard = page.locator("section[aria-label='章节范围 测试知识库']");
+  const downloadButton = page.getByRole("button", { name: "下载所选知识库" });
+  await expect(scopeCard.locator(".ant-alert-error")).toContainText(
+    "章节读取失败",
+  );
+  await expect(scopeCard.locator(".ant-alert-error")).toContainText(
+    "章节服务异常",
+  );
+  await expect(downloadButton).toBeDisabled();
+  const callsBeforeRetry = treeCalls;
+  await scopeCard.getByRole("button", { name: "重试读取章节" }).click();
+  await expect.poll(() => treeCalls).toBe(callsBeforeRetry + 1);
+  await expect(scopeCard.getByRole("radio", { name: "整库（全部章节）" })).toBeVisible();
+  await expect(downloadButton).toBeEnabled();
+
+  await downloadButton.click();
+  await expect(page.locator(".export-error")).toContainText("导出失败");
+  await expect(page.locator(".export-error")).toContainText("导出服务异常");
+  expect(exportCalls).toBe(1);
+  expect(exportPayloads).toHaveLength(1);
+  const retryDownload = page.waitForEvent("download");
+  await page.getByRole("button", { name: "重试下载" }).click();
+  expect((await retryDownload).suggestedFilename()).toBe("knowflow-export.zip");
+  expect(exportCalls).toBe(2);
+  expect(exportPayloads[1]).toEqual(exportPayloads[0]);
+  await expect(page.locator(".export-error")).toHaveCount(0);
+});
+
+test("export note view stays keyboard operable without overflow at 320px", async ({
+  page,
+}, testInfo) => {
+  const mobileKb = { ...kb, name: "移动端笔记知识库", folder_id: null, version: 0 };
+  const node = makeTopicNode(mobileKb.id, "topic-root", "色彩基础章节");
+  await mockP0Workspace(page, {
+    kbs: [mobileKb],
+    folders: [],
+    contentsByKb: { [mobileKb.id]: [] },
+    knowledgePointsByKb: { [mobileKb.id]: 0 },
+    intercept: async ({ path, method, route }) => {
+      if (method === "GET" && path === `/organization/kb/${mobileKb.id}/tree`) {
+        await route.fulfill({
+          json: {
+            code: "OK",
+            message: "",
+            data: { version: 1, nodes: [node], placements: [] },
+          },
+        });
+        return "handled";
+      }
+      if (path === "/exports" && method === "POST") {
+        await route.fulfill({
+          contentType: "application/zip",
+          headers: {
+            "Content-Disposition": 'attachment; filename="knowflow-export.zip"',
+          },
+          body: Buffer.from("PK-test-export"),
+        });
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.getByRole("button", { name: "打开侧栏", exact: true }).click();
+  const sidebar = page.getByRole("complementary", { name: "工作区导航" });
+  await sidebar.getByRole("button", { name: "数据导出", exact: true }).click();
+  await expect(sidebar).toBeHidden();
+  const noHorizontalOverflow = async () =>
+    page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth + 1,
+    );
+  await expect.poll(noHorizontalOverflow).toBe(true);
+
+  await page.getByRole("combobox", { name: "选择导出知识库" }).click();
+  await page
+    .locator(".ant-select-dropdown:visible")
+    .getByTitle(mobileKb.name, { exact: true })
+    .and(page.locator(".ant-select-item-option:visible"))
+    .click();
+  await page.keyboard.press("Escape");
+  await page.locator(".export-mode-select").click();
+  await page
+    .locator(".ant-select-dropdown:visible")
+    .getByTitle("完整学习笔记", { exact: true })
+    .click();
+  const scopeCard = page.locator("section[aria-label='章节范围 移动端笔记知识库']");
+  await expect(scopeCard.getByRole("radio", { name: "整库（全部章节）" })).toBeVisible();
+  await scopeCard.getByRole("radio", { name: "指定章节" }).focus();
+  await page.keyboard.press("Space");
+  await expect(scopeCard.getByRole("radio", { name: "指定章节" })).toBeChecked();
+  await expect(scopeCard.locator(".export-scope-error")).toContainText(
+    "请至少选择一个章节",
+  );
+  const chapterSelect = scopeCard.getByRole("combobox", {
+    name: "选择章节 移动端笔记知识库",
+  });
+  await chapterSelect.click();
+  await page
+    .locator(".ant-select-dropdown:visible")
+    .getByTitle("色彩基础章节", { exact: true })
+    .and(page.locator(".ant-select-item-option:visible"))
+    .click();
+  await page.keyboard.press("Escape");
+  const tagsCheckbox = page.getByRole("checkbox", { name: "包含标签" });
+  await tagsCheckbox.focus();
+  await page.keyboard.press("Space");
+  await expect(tagsCheckbox).toBeChecked();
+  await expect.poll(noHorizontalOverflow).toBe(true);
+  const panelBox = await page.locator(".export-panel").boundingBox();
+  expect(panelBox).not.toBeNull();
+  expect(panelBox!.x).toBeGreaterThanOrEqual(0);
+  expect(panelBox!.x + panelBox!.width).toBeLessThanOrEqual(321);
+  const downloadButton = page.getByRole("button", { name: "下载所选知识库" });
+  await downloadButton.scrollIntoViewIfNeeded();
+  await expect(downloadButton).toBeVisible();
+  await expect(downloadButton).toBeEnabled();
+  await page.screenshot({
+    path: testInfo.outputPath("note-export-mobile-320.png"),
+    animations: "disabled",
+  });
+});

@@ -709,13 +709,26 @@ export async function downloadAuthenticatedFile(
   URL.revokeObjectURL(objectUrl);
 }
 
+export type ExportFormat =
+  | "json"
+  | "markdown"
+  | "clean_markdown"
+  | "full_notes";
+
+export type ExportPayload = {
+  kb_ids: string[];
+  format: ExportFormat;
+  include_original: boolean;
+  include_history: boolean;
+  include_summaries?: boolean;
+  include_wiki?: boolean;
+  include_sources?: boolean;
+  include_tags?: boolean;
+  topic_ids?: Record<string, string[]>;
+};
+
 export const exportApi = {
-  download: async (payload: {
-    kb_ids: string[];
-    format: string;
-    include_original: boolean;
-    include_history: boolean;
-  }) => {
+  download: async (payload: ExportPayload) => {
     const response = await fetch(`${API_BASE}/exports`, {
       method: "POST",
       headers: {
