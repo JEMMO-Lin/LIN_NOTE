@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 import hashlib
 import json
 import re
+from types import SimpleNamespace
 import unicodedata
 
 from sqlalchemy import select
@@ -17,6 +18,13 @@ from app.services.interfaces.search_service import SearchHit
 
 
 GLOBAL_SCOPE = "__all__"
+SCOPE_KEYS = {
+    "kb_ids",
+    "topic_id",
+    "folder_id",
+    "content_ids",
+    "include_descendants",
+}
 
 
 def normalize_question(question: str) -> str:
@@ -49,8 +57,12 @@ class WikiService:
         from app.models.knowledge_point import KnowledgePoint
         from app.models.content_item import ContentItem
         from app.models.knowledge_base import KnowledgeBase
+        from app.models.folder import Folder
         from app.models.organization import TopicNode, TopicPointLink
-        sources = list(entry.sources or [])
+        raw_sources = entry.sources
+        if raw_sources is not None and not isinstance(raw_sources, list):
+            return False
+        sources = list(raw_sources or [])
         if not sources:
             return not require_sources
         ids_list = []
@@ -60,7 +72,10 @@ class WikiService:
             point_id = item.get("point_id")
             if not isinstance(point_id, str) or not point_id:
                 return False
-            if item.get("title") is None or not item.get("content_id"):
+            content_id = item.get("content_id")
+            if not isinstance(content_id, str) or not content_id:
+                return False
+            if item.get("title") is None:
                 return False
             ids_list.append(point_id)
         ids = set(ids_list)
@@ -96,7 +111,7 @@ class WikiService:
                 return False
         if not query_scope:
             return True
-        if "content_ids" in query_scope:
+        if query_scope.get("content_ids") is not None:
             allowed_contents = {str(value) for value in query_scope.get("content_ids") or []}
             if not allowed_contents:
                 return False
@@ -104,6 +119,31 @@ class WikiService:
         kb_ids = {str(value) for value in query_scope.get("kb_ids") or []}
         if not kb_ids:
             return False
+        owned = {str(value) for value in await self.db.scalars(
+            select(KnowledgeBase.id).where(
+                KnowledgeBase.user_id == entry.user_id,
+                KnowledgeBase.id.in_(kb_ids),
+            )
+        )}
+        if owned != kb_ids:
+            return False
+        folder_id = query_scope.get("folder_id")
+        if folder_id:
+            folder = await self.db.get(Folder, folder_id)
+            if folder is None or str(folder.user_id) != str(entry.user_id):
+                return False
+            members = {
+                str(value)
+                for value in await self.db.scalars(
+                    select(KnowledgeBase.id).where(
+                        KnowledgeBase.user_id == entry.user_id,
+                        KnowledgeBase.folder_id == folder_id,
+                    )
+                )
+            }
+            # A stored folder answer is only reusable while its membership snapshot matches.
+            if members != kb_ids:
+                return False
         topic_id = query_scope.get("topic_id")
         if topic_id:
             nodes = list(
@@ -111,6 +151,8 @@ class WikiService:
                     select(TopicNode).where(TopicNode.kb_id.in_(kb_ids))
                 )
             )
+            if str(topic_id) not in {str(node.id) for node in nodes}:
+                return False
             selected_topics = {str(topic_id)}
             while True:
                 expanded = selected_topics | {
@@ -146,6 +188,182 @@ class WikiService:
         }
         allowed = {point_id for point_id, (kb_id, _) in found.items() if kb_id in kb_ids}
         return ids <= (allowed | linked)
+
+    @staticmethod
+    def parse_scope(entry) -> dict | None:
+        """Validate a stored query_scope using the same selectors as the UI."""
+        raw = entry.query_scope
+        if not isinstance(raw, dict):
+            return None
+        if set(raw) - SCOPE_KEYS:
+            return None
+        has_content = raw.get("content_ids") is not None
+        has_folder = raw.get("folder_id") is not None
+        has_topic = raw.get("topic_id") is not None
+        has_kb = raw.get("kb_ids") is not None
+        if sum((has_content, has_folder, has_topic)) > 1:
+            return None
+
+        def valid_ids(value):
+            if not isinstance(value, list) or not value:
+                return None
+            if any(not isinstance(item, str) or not item.strip() for item in value):
+                return None
+            return list(dict.fromkeys(value))
+
+        kb_ids = valid_ids(raw.get("kb_ids")) if has_kb else []
+        if has_kb and kb_ids is None:
+            return None
+        include_descendants = raw.get("include_descendants")
+        if include_descendants is not None and not isinstance(include_descendants, bool):
+            return None
+        if include_descendants is True and not has_topic:
+            return None
+
+        if has_content:
+            content_ids = valid_ids(raw.get("content_ids"))
+            if content_ids is None:
+                return None
+            return {
+                "kind": "content",
+                "kb_ids": kb_ids or [],
+                "content_ids": content_ids,
+                "validation_scope": raw,
+            }
+        if has_folder:
+            folder_id = raw.get("folder_id")
+            if not isinstance(folder_id, str) or not folder_id.strip():
+                return None
+            return {
+                "kind": "folder",
+                "kb_ids": kb_ids or [],
+                "folder_id": folder_id,
+                "validation_scope": raw,
+            }
+        if has_topic:
+            topic_id = raw.get("topic_id")
+            if not isinstance(topic_id, str) or not topic_id.strip():
+                return None
+            return {
+                "kind": "topic",
+                "kb_ids": kb_ids or [],
+                "topic_id": topic_id,
+                "validation_scope": raw,
+            }
+        if has_kb:
+            if kb_ids is None:
+                return None
+            return {
+                "kind": "multiple",
+                "kb_ids": kb_ids,
+                "validation_scope": raw,
+            }
+        if any(key != "include_descendants" for key in raw):
+            return None
+        if include_descendants is True:
+            return None
+        kb_id = entry.kb_id
+        if kb_id is not None:
+            return {
+                "kind": "current",
+                "kb_ids": [str(kb_id)],
+                "validation_scope": {"kb_ids": [str(kb_id)]},
+            }
+        return {"kind": "global", "kb_ids": [], "validation_scope": None}
+
+    async def scope_still_exists(self, user_id: str, scope: dict) -> bool:
+        from app.models.knowledge_base import KnowledgeBase
+        from app.models.folder import Folder
+        from app.models.organization import TopicNode
+        from app.models.content_item import ContentItem
+        kind = scope["kind"]
+        if kind == "global":
+            return True
+        kb_ids = {str(value) for value in scope.get("kb_ids") or []}
+        owned_kbs = {
+            str(value)
+            for value in await self.db.scalars(
+                select(KnowledgeBase.id).where(
+                    KnowledgeBase.user_id == user_id,
+                    KnowledgeBase.id.in_(kb_ids),
+                )
+            )
+        } if kb_ids else set()
+        if kb_ids and owned_kbs != kb_ids:
+            return False
+        if kind == "current":
+            return bool(kb_ids)
+        if kind == "multiple":
+            return bool(kb_ids)
+        if kind == "folder":
+            if not kb_ids:
+                return False
+            folder = await self.db.get(Folder, scope["folder_id"])
+            return folder is not None and str(folder.user_id) == str(user_id)
+        if kind == "topic":
+            if not kb_ids:
+                return False
+            node = await self.db.get(TopicNode, scope["topic_id"])
+            return (
+                node is not None
+                and str(node.kb_id) in kb_ids
+            )
+        if kind == "content":
+            content_ids = {str(value) for value in scope.get("content_ids") or []}
+            rows = list(await self.db.execute(
+                select(ContentItem.id, ContentItem.kb_id)
+                .join(KnowledgeBase, ContentItem.kb_id == KnowledgeBase.id)
+                .where(
+                    ContentItem.id.in_(content_ids),
+                    ContentItem.merge_status == "active",
+                    KnowledgeBase.user_id == user_id,
+                )
+            ))
+            if {str(row.id) for row in rows} != content_ids:
+                return False
+            if kb_ids and any(str(row.kb_id) not in kb_ids for row in rows):
+                return False
+            return True
+        return False
+
+    async def is_entry_valid(self, entry, require_sources: bool = False) -> bool:
+        if not (entry.answer or "").strip():
+            return False
+        scope = self.parse_scope(entry)
+        if scope is None:
+            return False
+        if not await self.scope_still_exists(str(entry.user_id), scope):
+            return False
+        if not isinstance(entry.sources, list) or not entry.sources:
+            # Unverifiable answers (empty or malformed sources) are never reusable/exported.
+            return False
+        return await self.sources_accessible(
+            entry, scope.get("validation_scope"), require_sources=True
+        )
+
+    async def public_entry(self, entry):
+        """Single public/management validator: invalid entries render as safe shells."""
+        if await self.is_entry_valid(entry, require_sources=True):
+            return entry
+        return self.masked_entry(entry)
+
+    @staticmethod
+    def masked_entry(entry):
+        """Read-only view for an entry whose answer must not be shown as current."""
+        return SimpleNamespace(
+            id=entry.id,
+            kb_id=entry.kb_id,
+            scope_key=entry.scope_key,
+            query_scope=entry.query_scope,
+            question=entry.question,
+            answer=None,
+            sources=[],
+            ask_count=entry.ask_count,
+            is_published=False,
+            published_at=None,
+            created_at=entry.created_at,
+            updated_at=entry.updated_at,
+        )
 
     @staticmethod
     def _scope_key(query_scope: dict | None, kb_id: str | None) -> str:
@@ -193,7 +411,7 @@ class WikiService:
         is_hit = bool(
             entry.is_published
             and entry.answer
-            and await self.sources_accessible(entry, validation_scope)
+            and await self.is_entry_valid(entry, require_sources=True)
         )
         if is_hit:
             entry.ask_count += 1
@@ -292,7 +510,7 @@ class WikiService:
             is_hit=bool(
                 entry.is_published
                 and entry.answer
-                and await self.sources_accessible(entry, validation_scope)
+                and await self.is_entry_valid(entry, require_sources=True)
             ),
         )
 
@@ -347,16 +565,16 @@ class WikiService:
         stmt = select(WikiEntry).where(WikiEntry.user_id == user_id)
         if kb_id is not None:
             stmt = stmt.where(WikiEntry.kb_id == kb_id)
-        if published_only:
-            stmt = stmt.where(WikiEntry.is_published.is_(True))
         result = await self.db.execute(
             stmt.order_by(WikiEntry.ask_count.desc(), WikiEntry.updated_at.desc())
         )
-        return [
-            entry
-            for entry in result.scalars().all()
-            if await self.sources_accessible(entry, require_sources=False)
-        ]
+        entries = []
+        for entry in result.scalars().all():
+            view = await self.public_entry(entry)
+            if published_only and not view.is_published:
+                continue
+            entries.append(view)
+        return entries
 
     async def get_entry(self, user_id: str, entry_id: str) -> WikiEntry:
         entry = await self.db.get(WikiEntry, entry_id)
@@ -364,14 +582,18 @@ class WikiService:
             raise NotFoundError("Wiki 条目不存在")
         if str(entry.user_id) != user_id:
             raise PermissionError("无权访问该 Wiki 条目")
-        if not await self.sources_accessible(entry, require_sources=False):
-            raise NotFoundError("Wiki 来源已失效，请重新提问")
+        # Invalidated/unverifiable entries stay manageable (e.g. deletable) for the owner;
+        # reuse, export and direct republish are blocked by their own validation checks.
         return entry
 
     async def update_entry(
         self, user_id: str, entry_id: str, payload: WikiEntryUpdate
     ) -> WikiEntry:
         entry = await self.get_entry(user_id, entry_id)
+        # Unified pre-write guard: every PATCH on invalid/unverifiable entries is 422
+        # before any field mutation or database write.
+        if not await self.is_entry_valid(entry, require_sources=True):
+            raise ValidationError("旧答案已失效或无法验证，不能直接编辑、发布或修改问题；请重新提问生成")
         values = payload.model_dump(exclude_unset=True, exclude_none=True)
         if "question" in values:
             normalized = normalize_question(values["question"])
@@ -392,7 +614,7 @@ class WikiService:
                 raise ValidationError("答案不能为空")
             entry.answer = values["answer"].strip()
         if "is_published" in values:
-            if values["is_published"] and not entry.answer:
+            if values["is_published"] and not (entry.answer or "").strip():
                 raise ValidationError("没有答案的候选条目不能发布到 Wiki")
             entry.is_published = values["is_published"]
             entry.published_at = (

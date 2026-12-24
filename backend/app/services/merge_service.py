@@ -144,6 +144,12 @@ class MergeService:
 
         # The target's old slices described the pre-merge material. Rebuild
         # them from the filtered merged text so stale promotions cannot survive.
+        from app.services.wiki_invalidation_service import WikiInvalidationService
+        await WikiInvalidationService(self.db).sources_changed(
+            user_id,
+            str(target.kb_id),
+            content_ids={str(source.id) for source in sources},
+        )
         points = await self.ai.extract_knowledge_points(preview["merged_text"])
         await PointReconciliationService(self.db).reconcile(target, points)
 

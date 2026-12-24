@@ -10531,6 +10531,340 @@ test("legal wiki scope snapshots restore and submit exact original selectors", a
   });
 });
 
+test("invalidated wiki entries are counted, clearly marked and only re-ask after explicit submit", async ({
+  page,
+}, testInfo) => {
+  const askCalls: Array<Record<string, unknown>> = [];
+  const candidateSource = {
+    point_id: "p-cand",
+    title: "候选知识点",
+    content: "候选知识内容",
+    score: 0.8,
+    content_id: "kb-one-content-0",
+    kb_id: kb.id,
+    content_title: "失效资料",
+  };
+  await mockP0Workspace(page, {
+    kbs: [kb, kbTwo],
+    folders: [
+      {
+        id: "folder-existing",
+        name: "研究资料",
+        position: 0,
+        auto_classify: false,
+        version: 0,
+      },
+    ],
+    contentsByKb: { [kb.id]: [makeMockContent(kb.id, 0, "失效资料")] },
+    knowledgePointsByKb: { [kb.id]: 1 },
+    nodesByKb: {
+      [kb.id]: [makeTopicNode(kb.id, "topic-one", "配色章节")],
+    },
+    jobsByKb: {},
+    wikiByKb: {
+      [kb.id]: [
+        {
+          ...makeWikiEntry(kb.id, "wiki-invalid", "失效问题", "", false),
+          answer: null,
+          ask_count: 5,
+          query_scope: {
+            kb_ids: [kb.id],
+            topic_id: "topic-one",
+            include_descendants: true,
+          },
+          sources: [],
+        },
+        {
+          ...makeWikiEntry(kb.id, "wiki-cand", "候选问题", "候选答案", false),
+          ask_count: 2,
+          query_scope: {
+            kb_ids: [kb.id],
+            content_ids: ["kb-one-content-0"],
+            topic_id: null,
+            folder_id: null,
+            include_descendants: false,
+          },
+          sources: [candidateSource],
+        },
+        {
+          ...makeWikiEntry(kb.id, "wiki-pub", "已发布问题", "已发布答案", true),
+          ask_count: 6,
+          query_scope: {
+            kb_ids: [kb.id, kbTwo.id],
+            folder_id: "folder-existing",
+            topic_id: null,
+            include_descendants: false,
+          },
+          sources: [
+            {
+              ...candidateSource,
+              point_id: "p-pub",
+              title: "已发布知识点",
+              kb_id: kbTwo.id,
+              content_id: "kb-two-content-0",
+              content_title: "绘画资料",
+            },
+          ],
+        },
+      ],
+    },
+    askHandler: async (payload, route) => {
+      askCalls.push(structuredClone(payload as Record<string, unknown>));
+      if (payload.question === "失效问题") {
+        await route.fulfill({
+          json: {
+            code: "OK",
+            message: "",
+            data: {
+              answer: "重新生成的回答",
+              sources: [candidateSource],
+              answer_source: "rag",
+              wiki_hit: false,
+              wiki_created: true,
+              ask_count: 6,
+              wiki_entry_id: "wiki-invalid",
+              answer_degraded: false,
+            },
+          },
+        });
+        return;
+      }
+      await route.fulfill({
+        json: {
+          code: "OK",
+          message: "",
+          data: {
+            answer: "新的候选回答",
+            sources: [candidateSource],
+            answer_source: "rag",
+            wiki_hit: false,
+            wiki_created: false,
+            ask_count: 3,
+            wiki_entry_id: "wiki-cand",
+            answer_degraded: false,
+          },
+        },
+      });
+    },
+  });
+  const sidebar = page.getByRole("complementary", { name: "工作区导航" });
+  await sidebar.getByRole("button", { name: "精选问答", exact: true }).click();
+  const filterRow = page.locator(".wiki-filter-row");
+  await expect(filterRow).toContainText("共 3 条：候选 1 · 已发布 1 · 已失效 1");
+  const invalidCard = page.locator(".wiki-entry").filter({ hasText: "失效问题" });
+  const candidateCard = page.locator(".wiki-entry").filter({ hasText: "候选问题" });
+  const publishedCard = page.locator(".wiki-entry").filter({ hasText: "已发布问题" });
+  await expect(invalidCard.getByText("已失效", { exact: true })).toBeVisible();
+  await expect(invalidCard).toContainText("提问 5 次");
+  await expect(invalidCard).toContainText("当前章节及子章节");
+  await expect(invalidCard.locator(".wiki-invalidated-alert")).toContainText(
+    "旧答案已失效",
+  );
+  await expect(invalidCard.locator(".wiki-invalidated-alert")).toContainText(
+    "不再被复用或导出",
+  );
+  await expect(invalidCard).toContainText("旧答案已失效，需重新提问生成。");
+  await expect(
+    invalidCard.getByRole("button", {
+      name: "旧答案已失效，重新回答前不能发布",
+      exact: true,
+    }),
+  ).toBeDisabled();
+  await expect(
+    invalidCard.getByRole("button", { name: "编辑", exact: true }),
+  ).toBeDisabled();
+  await expect(
+    invalidCard.getByRole("button", { name: "再次提问", exact: true }),
+  ).toBeEnabled();
+  await expect(
+    candidateCard.getByRole("button", { name: "发布", exact: true }),
+  ).toBeEnabled();
+  await expect(
+    publishedCard.getByRole("button", { name: "取消发布", exact: true }),
+  ).toBeEnabled();
+  await page.screenshot({
+    path: testInfo.outputPath("wiki-invalidated-desktop.png"),
+    fullPage: true,
+    animations: "disabled",
+  });
+
+  const scopeSelect = page.getByRole("combobox", { name: "精选问答范围类型" });
+  await scopeSelect.press("ArrowDown");
+  await page.getByTitle("当前章节及子章节", { exact: true }).click();
+  await expect(filterRow).toContainText("共 1 条：候选 0 · 已发布 0 · 已失效 1");
+  await expect(invalidCard).toBeVisible();
+  await expect(candidateCard).toHaveCount(0);
+  await expect(publishedCard).toHaveCount(0);
+
+  await invalidCard
+    .getByRole("button", { name: "再次提问", exact: true })
+    .click();
+  await expect(page.locator(".topbar-page")).toHaveText("AI 问答");
+  const questionBox = page.getByRole("textbox", {
+    name: "向知识库提问的问题",
+  });
+  await expect(questionBox).toHaveValue("失效问题");
+  await expect(page.locator(".query-scope-picker")).toContainText(
+    "当前章节及子章节",
+  );
+  await expect(page.locator(".query-scope-picker")).toContainText("配色章节");
+  expect(askCalls).toHaveLength(0);
+  await page
+    .getByRole("button", { name: "向知识库提问", exact: true })
+    .click();
+  await expect.poll(() => askCalls.length).toBe(1);
+  expect(askCalls[0]).toEqual({
+    question: "失效问题",
+    kb_id: kb.id,
+    topic_id: "topic-one",
+    top_k: 8,
+  });
+  const answerCard = page.locator(".answer-card");
+  await expect(answerCard).toContainText("重新生成的回答");
+  await expect(answerCard.getByText("本次回答", { exact: true })).toBeVisible();
+  await expect(
+    answerCard.getByText("已发布到精选问答", { exact: true }),
+  ).toBeVisible();
+  await expect(answerCard).not.toContainText("已复用已发布答案");
+
+  await sidebar.getByRole("button", { name: "精选问答", exact: true }).click();
+  await expect(filterRow).toContainText("共 3 条：候选 1 · 已发布 1 · 已失效 1");
+  await candidateCard
+    .getByRole("button", { name: "再次提问", exact: true })
+    .click();
+  await expect(page.locator(".topbar-page")).toHaveText("AI 问答");
+  await expect(questionBox).toHaveValue("候选问题");
+  await expect(page.locator(".ask-source-scope")).toContainText("失效资料");
+  expect(askCalls).toHaveLength(1);
+  await page
+    .getByRole("button", { name: "向知识库提问", exact: true })
+    .click();
+  await expect.poll(() => askCalls.length).toBe(2);
+  expect(askCalls[1]).toEqual({
+    question: "候选问题",
+    content_ids: ["kb-one-content-0"],
+    top_k: 8,
+  });
+  await expect(answerCard).toContainText("新的候选回答");
+  await expect(answerCard.getByText("本次回答", { exact: true })).toBeVisible();
+  await expect(answerCard.getByText("已保存为候选", { exact: true })).toBeVisible();
+});
+
+test("re-asking invalidated wiki entries with missing targets never widens until explicit choice", async ({
+  page,
+}) => {
+  const askCalls: Array<Record<string, unknown>> = [];
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    folders: [],
+    contentsByKb: { [kb.id]: [makeMockContent(kb.id, 0, "现有一份资料")] },
+    knowledgePointsByKb: { [kb.id]: 1 },
+    nodesByKb: {
+      [kb.id]: [makeTopicNode(kb.id, "topic-existing", "现存章节")],
+    },
+    jobsByKb: {},
+    wikiByKb: {
+      [kb.id]: [
+        {
+          ...makeWikiEntry(kb.id, "wiki-missing-topic", "失效章节问题", "", false),
+          answer: null,
+          ask_count: 5,
+          query_scope: {
+            kb_ids: [kb.id],
+            topic_id: "topic-removed",
+            include_descendants: true,
+          },
+          sources: [],
+        },
+        {
+          ...makeWikiEntry(kb.id, "wiki-missing-folder", "失效文件夹问题", "", false),
+          answer: null,
+          ask_count: 4,
+          query_scope: {
+            kb_ids: [kb.id],
+            folder_id: "folder-removed",
+            topic_id: null,
+            include_descendants: false,
+          },
+          sources: [],
+        },
+      ],
+    },
+    askHandler: async (payload, route) => {
+      askCalls.push(structuredClone(payload as Record<string, unknown>));
+      await route.fulfill({
+        json: {
+          code: "OK",
+          message: "",
+          data: {
+            answer: "重新生成的回答",
+            sources: [],
+            answer_source: "rag",
+            wiki_hit: false,
+            wiki_created: true,
+            ask_count: 6,
+            answer_degraded: false,
+          },
+        },
+      });
+    },
+  });
+  const sidebar = page.getByRole("complementary", { name: "工作区导航" });
+  await sidebar.getByRole("button", { name: "精选问答", exact: true }).click();
+  const filterRow = page.locator(".wiki-filter-row");
+  await expect(filterRow).toContainText("共 2 条：候选 0 · 已发布 0 · 已失效 2");
+  const topicCard = page.locator(".wiki-entry").filter({ hasText: "失效章节问题" });
+  const folderCard = page.locator(".wiki-entry").filter({ hasText: "失效文件夹问题" });
+
+  await topicCard.getByRole("button", { name: "再次提问", exact: true }).click();
+  await expect(page.locator(".topbar-page")).toHaveText("AI 问答");
+  const questionBox = page.getByRole("textbox", {
+    name: "向知识库提问的问题",
+  });
+  await expect(questionBox).toHaveValue("失效章节问题");
+  const topicNotice = page.locator(".ask-topic-notice").filter({ hasText: "目标章节已失效" });
+  await expect(topicNotice).toBeVisible();
+  await expect(topicNotice).toContainText("不会自动扩大范围");
+  await page.getByRole("button", { name: "向知识库提问", exact: true }).click();
+  expect(askCalls).toHaveLength(0);
+  await expect(topicNotice).toBeVisible();
+  await expect(page.locator(".query-scope-picker")).toContainText("当前章节及子章节");
+  await topicNotice
+    .getByRole("button", { name: "改用当前知识库范围", exact: true })
+    .click();
+  await expect(page.locator(".query-scope-picker")).toContainText("当前知识库");
+  await page.getByRole("button", { name: "向知识库提问", exact: true }).click();
+  await expect.poll(() => askCalls.length).toBe(1);
+  expect(askCalls[0]).toEqual({
+    question: "失效章节问题",
+    kb_id: kb.id,
+    top_k: 8,
+  });
+
+  await sidebar.getByRole("button", { name: "精选问答", exact: true }).click();
+  await expect(filterRow).toContainText("共 2 条：候选 0 · 已发布 0 · 已失效 2");
+  await folderCard.getByRole("button", { name: "再次提问", exact: true }).click();
+  await expect(page.locator(".topbar-page")).toHaveText("AI 问答");
+  await expect(questionBox).toHaveValue("失效文件夹问题");
+  const folderNotice = page.locator(".ask-scope-notice").filter({ hasText: "目标文件夹已失效" });
+  await expect(folderNotice).toBeVisible();
+  await expect(folderNotice).toContainText("不会自动改用当前知识库或其他范围");
+  await page.getByRole("button", { name: "向知识库提问", exact: true }).click();
+  expect(askCalls).toHaveLength(1);
+  await expect(page.locator(".query-scope-picker")).toContainText("搜索整个文件夹");
+  await folderNotice
+    .getByRole("button", { name: "改用当前知识库范围", exact: true })
+    .click();
+  await expect(page.locator(".query-scope-picker")).toContainText("当前知识库");
+  await page.getByRole("button", { name: "向知识库提问", exact: true }).click();
+  await expect.poll(() => askCalls.length).toBe(2);
+  expect(askCalls[1]).toEqual({
+    question: "失效文件夹问题",
+    kb_id: kb.id,
+    top_k: 8,
+  });
+});
+
 test("overview and materials compact the first screen on short desktop without overflow", async ({
   page,
 }, testInfo) => {

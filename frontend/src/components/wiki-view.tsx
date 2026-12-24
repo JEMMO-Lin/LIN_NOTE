@@ -61,11 +61,17 @@ export function WikiView({
     if (scope.kind === "all") return "global";
     return scope.kind;
   };
+  const invalidated = (item: WikiEntry) => !item.answer?.trim();
   const visible = items.filter(
     (item) => scopeKind === "all" || kind(item) === scopeKind,
   );
-  const publishedCount = visible.filter((item) => item.is_published).length;
-  const candidateCount = visible.length - publishedCount;
+  const invalidatedCount = visible.filter(invalidated).length;
+  const publishedCount = visible.filter(
+    (item) => !invalidated(item) && item.is_published,
+  ).length;
+  const candidateCount = visible.filter(
+    (item) => !invalidated(item) && !item.is_published,
+  ).length;
   const kbNames = new Map(
     knowledgeBases.map((kb) => [kb.id, kb.name] as const),
   );
@@ -253,7 +259,7 @@ export function WikiView({
             {knowledgeBase
               ? `管理「${knowledgeBase.name}」中由 AI 问答沉淀的候选与已发布条目。`
               : "管理由 AI 问答沉淀的候选与已发布条目。"}
-            AI 问答会按问题和范围自动保存或更新候选并累计提问次数，保留最近一次回答；发布后的条目会在相同范围再次提出相同问题时优先复用。可在本页编辑、发布、取消发布、复用问题和删除；这里不保存逐轮对话历史。
+            AI 问答会按问题和范围自动保存或更新候选并累计提问次数，保留最近一次回答；发布后的条目会在相同范围再次提出相同问题时优先复用。可在本页编辑、发布、取消发布、复用问题和删除；失效条目仅保留问题与计次，需重新提问生成新答案后才能发布，不能直接编辑或重新发布；这里不保存逐轮对话历史。
           </Typography.Paragraph>
         </div>
         <Button
@@ -308,6 +314,7 @@ export function WikiView({
             <Typography.Text type="secondary">
               共 {visible.length} 条：候选 {candidateCount} · 已发布{" "}
               {publishedCount}
+              {invalidatedCount > 0 ? ` · 已失效 ${invalidatedCount}` : ""}
             </Typography.Text>
           )}
         </div>
@@ -329,18 +336,49 @@ export function WikiView({
             }
           />
         ) : visible.length ? (
-          visible.map((item) => (
-            <article className="settings-card wiki-entry" key={item.id}>
+          visible.map((item) => {
+            const isInvalidated = invalidated(item);
+            const reusable = canReuseEntry(item);
+            return (
+            <article
+              className={`settings-card wiki-entry ${
+                isInvalidated ? "wiki-entry-invalidated" : ""
+              }`}
+              key={item.id}
+            >
               <div className="wiki-entry-heading">
                 <Typography.Title level={4}>{item.question}</Typography.Title>
-                <Tag color={item.is_published ? "success" : "default"}>
-                  {item.is_published ? "已发布" : "候选"}
+                <Tag
+                  color={
+                    isInvalidated
+                      ? "warning"
+                      : item.is_published
+                        ? "success"
+                        : "default"
+                  }
+                >
+                  {isInvalidated
+                    ? "已失效"
+                    : item.is_published
+                      ? "已发布"
+                      : "候选"}
                 </Tag>
                 <Tag>提问 {item.ask_count} 次</Tag>
                 <Tag>{scopeDescription(item)}</Tag>
               </div>
+              {isInvalidated && (
+                <Alert
+                  className="wiki-invalidated-alert"
+                  type="warning"
+                  showIcon
+                  message="旧答案已失效"
+                  description="相关资料、来源、范围或归属已变化，旧答案与引用已清除，不再被复用或导出；问题原文和提问次数已保留，可点击“再次提问”重新生成。"
+                />
+              )}
               <Typography.Paragraph className="wiki-answer">
-                {item.answer || "尚未生成答案"}
+                {isInvalidated
+                  ? "旧答案已失效，需重新提问生成。"
+                  : item.answer}
               </Typography.Paragraph>
               <div className="wiki-sources">
                 <span>参考来源</span>
@@ -388,17 +426,34 @@ export function WikiView({
                 <Button
                   aria-label="编辑"
                   icon={<EditOutlined />}
-                  disabled={busyId === item.id}
+                  disabled={busyId === item.id || isInvalidated}
+                  title={
+                    isInvalidated
+                      ? "旧答案已失效，不能直接编辑或重新发布，请重新提问生成"
+                      : undefined
+                  }
                   onClick={() => openEdit(item)}
                 >
                   编辑
                 </Button>
                 <Button
-                  aria-label={item.is_published ? "取消发布" : "发布"}
+                  aria-label={
+                    isInvalidated
+                      ? "旧答案已失效，重新回答前不能发布"
+                      : item.is_published
+                        ? "取消发布"
+                        : "发布"
+                  }
                   loading={busyId === item.id}
                   disabled={
                     busyId === item.id ||
+                    isInvalidated ||
                     (!item.is_published && !item.answer?.trim())
+                  }
+                  title={
+                    isInvalidated
+                      ? "旧答案已失效，重新回答前不能发布"
+                      : undefined
                   }
                   onClick={() => void togglePublished(item)}
                 >
@@ -406,16 +461,24 @@ export function WikiView({
                 </Button>
                 {onReuse && (
                   <Button
-                    aria-label={item.is_published ? "复用提问" : "再次提问"}
-                    disabled={busyId === item.id || !canReuseEntry(item)}
+                    aria-label={
+                      !isInvalidated && item.is_published
+                        ? "复用提问"
+                        : "再次提问"
+                    }
+                    disabled={busyId === item.id || !reusable}
                     title={
-                      !canReuseEntry(item)
+                      !reusable
                         ? "范围信息不完整或已失效，无法安全复用"
-                        : undefined
+                        : isInvalidated
+                          ? "仅预填问题与范围，不会自动提交；请在 AI 问答中确认后手动提问"
+                          : undefined
                     }
                     onClick={() => onReuse(item)}
                   >
-                    {item.is_published ? "复用提问" : "再次提问"}
+                    {!isInvalidated && item.is_published
+                      ? "复用提问"
+                      : "再次提问"}
                   </Button>
                 )}
                 <Popconfirm
@@ -437,7 +500,8 @@ export function WikiView({
                 </Popconfirm>
               </div>
             </article>
-          ))
+            );
+          })
         ) : items.length ? (
           <Empty description="当前范围筛选下没有精选问答条目">
             <Button onClick={() => setScopeKind("all")}>查看全部范围类型</Button>

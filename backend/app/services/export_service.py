@@ -145,13 +145,22 @@ class ExportService:
                     }
                 )
             seen.add(summary.topic_id)
-        wiki = list(
+        from app.services.wiki_service import WikiService
+        raw_wiki = list(
             await self.db.scalars(
                 select(WikiEntry).where(
                     WikiEntry.user_id == user_id, WikiEntry.kb_id == kb_id
                 )
             )
         )
+        wiki_service = WikiService(self.db)
+        wiki = []
+        for entry in raw_wiki:
+            if await wiki_service.is_entry_valid(entry, require_sources=False):
+                wiki.append(entry)
+            else:
+                # Never export a stale answer; keep only the safe question/count shell.
+                wiki.append(wiki_service.masked_entry(entry))
         history = (
             list(
                 await self.db.scalars(

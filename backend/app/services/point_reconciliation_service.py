@@ -7,7 +7,6 @@ from sqlalchemy import delete, select, update
 from app.models.knowledge_base import KnowledgeBase
 from app.models.knowledge_point import KnowledgePoint
 from app.models.organization import KnowledgeTag, PointTag, TagAlias, TopicNode, TopicPointLink, TopicSummary
-from app.models.wiki_entry import WikiEntry
 
 
 def normalize_label(value: str) -> str:
@@ -55,10 +54,7 @@ class PointReconciliationService:
         await self.db.execute(update(TopicSummary).where(TopicSummary.topic_id.in_(
             select(TopicNode.id).where(TopicNode.kb_id.in_(affected)),
         )).values(dirty=True))
-        # Preserve question history but never serve answers from stale knowledge.
-        await self.db.execute(update(WikiEntry).where(
-            WikiEntry.user_id == kb.user_id,
-        ).values(is_published=False, published_at=None, answer=None, sources=[]))
+        # Wiki invalidation is targeted by the callers that know which point/content changed.
 
     async def tags(self, user_id, point_id, names):
         await self.db.execute(delete(PointTag).where(PointTag.point_id == point_id))
@@ -83,6 +79,7 @@ class PointReconciliationService:
     async def reconcile(self, item, values):
         validated = [ExtractedPoint.model_validate(value) for value in values]
         old = list(await self.db.scalars(select(KnowledgePoint).where(KnowledgePoint.content_id == item.id)))
+        old_ids = {str(point.id) for point in old}
         def key(title, content):
             return normalize_label(title), normalize_label(content)
         matches = {}
@@ -115,4 +112,11 @@ class PointReconciliationService:
                     TopicPointLink.point_id == point.id, TopicPointLink.origin == "manual",
                 ).values(status="review", is_primary=False))
         await self.touch(item.kb_id)
+        from app.services.wiki_invalidation_service import WikiInvalidationService
+        await WikiInvalidationService(self.db).sources_changed(
+            str(kb.user_id),
+            str(item.kb_id),
+            point_ids=old_ids,
+            content_ids={str(item.id)},
+        )
         await self.db.flush()

@@ -104,7 +104,7 @@ def seed_points(kb_id, user_id, specs):
                         source_type="text",
                         status="processed",
                         original_text=spec.get("original_text", ""),
-                        distilled_text=spec.get("distilled_text", ""),
+                        distilled_text=spec.get("distilled_text", spec["content"]),
                         summary=spec.get("summary"),
                         source_url=spec.get("source_url"),
                     )
@@ -563,7 +563,7 @@ def test_full_notes_privacy_defaults_and_optional_extras(client):
             "topic_id": root["id"],
             "include_descendants": True,
         },
-        sources=[second_source],
+        sources=[first_source],
         suffix="root",
     )
     other_wiki = seed_wiki(
@@ -576,6 +576,7 @@ def test_full_notes_privacy_defaults_and_optional_extras(client):
             "topic_id": other["id"],
             "include_descendants": True,
         },
+        sources=[second_source],
         suffix="other",
     )
     candidate_id = seed_wiki(
@@ -1056,6 +1057,20 @@ def test_scoped_shared_material_omits_cross_range_original_summary_and_outputs(c
                 "content_id": point_a["content_id"],
                 "kb_id": kb["id"],
             },
+        ],
+        suffix="selected-a",
+    )
+    seed_wiki(
+        uid,
+        kb["id"],
+        "A问答越界过期",
+        "WIKI_STALE_OUT_OF_SCOPE",
+        query_scope={
+            "kb_ids": [kb["id"]],
+            "topic_id": selected["id"],
+            "include_descendants": True,
+        },
+        sources=[
             {
                 "point_id": point_b["id"],
                 "title": "POINT_B_UNSELECTED_TITLE",
@@ -1067,7 +1082,7 @@ def test_scoped_shared_material_omits_cross_range_original_summary_and_outputs(c
                 "kb_id": kb["id"],
             },
         ],
-        suffix="selected-a",
+        suffix="selected-stale",
     )
     seed_wiki(
         uid,
@@ -1123,6 +1138,7 @@ def test_scoped_shared_material_omits_cross_range_original_summary_and_outputs(c
         "SUMMARY_B_BODY_UNSELECTED",
         "WIKI_B_UNSELECTED",
         "WIKI_WHOLE_B_UNSELECTED",
+        "WIKI_STALE_OUT_OF_SCOPE",
         "BARE_B_UNSELECTED_TITLE",
         "SHARED_B_URL_UNSELECTED",
         "OTHER_USER_SECRET_BODY",
@@ -1305,11 +1321,31 @@ def test_scoped_shared_material_rules_for_children_unclassified_full_selection_a
         },
         sources=[
             {
-                "title": "UNSCOPED_SOURCE_TITLE_SHOULD_NOT_INFER",
+                "point_id": point_child["id"],
+                "title": "POINT_CHILD_A_TITLE",
+                "content_id": point_child["content_id"],
                 "kb_id": kb["id"],
             }
         ],
         suffix="child",
+    )
+    seed_wiki(
+        uid,
+        kb["id"],
+        "CHILD_STALE_WIKI",
+        "ANSWER_CHILD_STALE_SHOULD_NOT_EXPORT",
+        query_scope={
+            "kb_ids": [kb["id"]],
+            "topic_id": child_a["id"],
+            "include_descendants": True,
+        },
+        sources=[
+            {
+                "title": "UNSCOPED_SOURCE_TITLE_SHOULD_NOT_INFER",
+                "kb_id": kb["id"],
+            }
+        ],
+        suffix="child-stale",
     )
 
     def export(payload):
@@ -1340,6 +1376,7 @@ def test_scoped_shared_material_rules_for_children_unclassified_full_selection_a
     assert "CHILD_SUMMARY_SELECTED" in parent_md
     assert "POINT_B_TITLE_UNSELECTED" not in parent_md
     assert "ANSWER_CHILD_SELECTED" in parent_md
+    assert "ANSWER_CHILD_STALE_SHOULD_NOT_EXPORT" not in parent_md
     assert "UNSCOPED_SOURCE_TITLE_SHOULD_NOT_INFER" not in parent_md
     assert "原文已省略" in parent_md
 

@@ -165,6 +165,7 @@ export function QueryScopePicker({
   topicsError = null,
   onRetryTopics,
   purpose = "查询",
+  onFoldersStateChange,
 }: {
   value: PickerScope;
   onChange: (scope: QueryScope) => void;
@@ -174,6 +175,11 @@ export function QueryScopePicker({
   topicsError?: string | null;
   onRetryTopics?: () => void;
   purpose?: "搜索" | "问答" | "查询";
+  onFoldersStateChange?: (state: {
+    folders: Folder[];
+    loading: boolean;
+    error: string | null;
+  }) => void;
 }) {
   const { message } = App.useApp();
   const [folders, setFolders] = useState<Folder[]>([]);
@@ -209,6 +215,14 @@ export function QueryScopePicker({
       window.clearTimeout(timer);
     };
   }, [foldersRevision, message]);
+
+  useEffect(() => {
+    onFoldersStateChange?.({
+      folders,
+      loading: foldersLoading,
+      error: foldersError,
+    });
+  }, [folders, foldersLoading, foldersError, onFoldersStateChange]);
 
   return (
     <Space wrap className="query-scope-picker">

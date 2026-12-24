@@ -33,8 +33,11 @@ async def get_wiki_entry(
     user_id: str = Depends(get_current_user_id),
     db: AsyncSession = Depends(get_db),
 ):
-    entry = await WikiService(db).get_entry(user_id, entry_id)
-    return DataResponse(data=WikiEntryOut.model_validate(entry))
+    service = WikiService(db)
+    entry = await service.get_entry(user_id, entry_id)
+    return DataResponse(
+        data=WikiEntryOut.model_validate(await service.public_entry(entry))
+    )
 
 
 @router.patch("/{entry_id}", response_model=DataResponse[WikiEntryOut])
@@ -44,8 +47,11 @@ async def update_wiki_entry(
     user_id: str = Depends(get_current_user_id),
     db: AsyncSession = Depends(get_db),
 ):
-    entry = await WikiService(db).update_entry(user_id, entry_id, payload)
-    return DataResponse(data=WikiEntryOut.model_validate(entry))
+    service = WikiService(db)
+    entry = await service.update_entry(user_id, entry_id, payload)
+    return DataResponse(
+        data=WikiEntryOut.model_validate(await service.public_entry(entry))
+    )
 
 
 @router.delete("/{entry_id}", response_model=DataResponse)

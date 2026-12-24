@@ -34,6 +34,11 @@ class KnowledgeBaseService:
         kb = KnowledgeBase(user_id=user_id, **payload.model_dump())
         self.db.add(kb)
         await self.db.flush()
+        if kb.folder_id:
+            from app.services.wiki_invalidation_service import WikiInvalidationService
+            await WikiInvalidationService(self.db).folder_changed(
+                user_id, {str(kb.folder_id)}
+            )
         return kb
 
     async def get_kb(self, user_id: str, kb_id: str) -> KnowledgeBase:
@@ -77,6 +82,7 @@ class KnowledgeBaseService:
             else:
                 next_settings["summary_template_id"] = template_id
             values["settings"] = next_settings
+        folder_change = None
         if "folder_id" in values:
             from app.services.folder_service import FolderService
             from app.core.exceptions import AppException
@@ -85,10 +91,18 @@ class KnowledgeBaseService:
             claimed = await self.db.execute(update(KnowledgeBase).where(KnowledgeBase.id == kb_id, KnowledgeBase.version == expected).values(version=KnowledgeBase.version + 1))
             if claimed.rowcount != 1:
                 raise AppException("VERSION_CONFLICT", "知识库已更新，移动前请刷新", 409)
-            await FolderService(self.db).invalidate(user_id)
+            old_folder = str(kb.folder_id) if kb.folder_id else None
+            new_folder = str(values["folder_id"]) if values["folder_id"] else None
+            if old_folder != new_folder:
+                folder_change = {value for value in (old_folder, new_folder) if value}
         for field, value in values.items():
             setattr(kb, field, value)
         await self.db.flush()
+        if folder_change:
+            from app.services.wiki_invalidation_service import WikiInvalidationService
+            await WikiInvalidationService(self.db).folder_changed(
+                user_id, folder_change
+            )
         await self.db.refresh(kb)
         return kb
 
@@ -96,6 +110,9 @@ class KnowledgeBaseService:
         """删除知识库（级联删除内容与知识点）"""
         kb = await self.get_kb(user_id, kb_id)
         from app.services.point_reconciliation_service import PointReconciliationService
+        from app.services.wiki_invalidation_service import WikiInvalidationService
+        wiki_invalidation = WikiInvalidationService(self.db)
+        references = await wiki_invalidation.capture_kb_references(kb_id)
         await PointReconciliationService(self.db).touch(kb_id)
         # Clear self-references before the ORM deletes all content in this KB.
         await self.db.execute(
@@ -106,6 +123,13 @@ class KnowledgeBaseService:
         await self.db.execute(delete(MergeHistory).where(MergeHistory.kb_id == kb_id))
         await self.db.delete(kb)
         await self.db.flush()
+        # Surviving entries are rechecked against the post-deletion state.
+        await wiki_invalidation.kb_deleted(
+            user_id,
+            kb_id,
+            point_ids=references["point_ids"],
+            content_ids=references["content_ids"],
+        )
 
     async def get_kb_stats(self, user_id: str, kb_id: str) -> KBStats:
         """获取知识库统计信息"""

@@ -322,6 +322,7 @@ class ContentService:
         item = await self.get_content(content_id, user_id)
         data = payload.model_dump(exclude_unset=True)
         expected_version = data.pop("expected_tree_version", None)
+        touched_fields = set(data)
         if "collection_topic_id" in data:
             from app.services.topic_service import TopicService
             if expected_version is None:
@@ -346,6 +347,12 @@ class ContentService:
                 KnowledgePoint.content_id == item.id,
             ).values(archived=True))
             await PointReconciliationService(self.db).touch(item.kb_id)
+        if touched_fields:
+            # Any material edit/move is a related source change; other entries stay intact.
+            from app.services.wiki_invalidation_service import WikiInvalidationService
+            await WikiInvalidationService(self.db).sources_changed(
+                user_id, str(item.kb_id), content_ids={str(item.id)}
+            )
         await self.db.flush()
         await self.db.refresh(item)
         return item
@@ -353,6 +360,10 @@ class ContentService:
     async def delete_content(self, content_id: str, user_id: str) -> None:
         item = await self.get_content(content_id, user_id)
         await PointReconciliationService(self.db).touch(item.kb_id)
+        from app.services.wiki_invalidation_service import WikiInvalidationService
+        await WikiInvalidationService(self.db).sources_changed(
+            user_id, str(item.kb_id), content_ids={str(item.id)}
+        )
         await self.db.execute(
             delete(MergeHistory).where(or_(
                 MergeHistory.target_id == item.id,

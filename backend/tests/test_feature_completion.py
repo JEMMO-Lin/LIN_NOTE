@@ -150,30 +150,45 @@ def test_wiki_management_and_knowledge_point_edit(client):
 
     async def seed():
         async with async_session_factory() as db:
-            item = ContentItem(kb_id=kb["id"], title="原文", original_text="知识正文", source_type="text", status="processed")
+            item = ContentItem(kb_id=kb["id"], title="原文", original_text="知识正文", distilled_text="蒸馏知识", source_type="text", status="processed")
             db.add(item)
             await db.flush()
             point = KnowledgePoint(kb_id=kb["id"], content_id=item.id, title="知识点", content="旧正文")
             db.add(point)
+            await db.flush()
+            source = {
+                "point_id": str(point.id),
+                "title": point.title,
+                "content": point.content,
+                "score": 0.9,
+                "content_id": str(item.id),
+                "kb_id": kb["id"],
+            }
             entries = [WikiEntry(
                 user_id=user_id, kb_id=kb["id"], scope_key=kb["id"], question=question,
                 normalized_question=normalize_question(question), question_hash=question_hash(normalize_question(question)),
-                answer="旧答案",
+                answer="旧答案", sources=[source], ask_count=5,
             ) for question in ["问题一", "问题二"]]
             db.add_all(entries)
             await db.commit()
-            return str(point.id), str(entries[0].id)
+            return str(point.id), str(entries[0].id), str(entries[1].id)
 
-    point_id, entry_id = asyncio.run(seed())
-    response = client.patch(f"/api/v1/points/{point_id}", headers=headers, json={"content": "更新知识点", "expected_version": 0})
-    assert response.status_code == 200, response.text
-    assert response.json()["data"]["content"] == "更新知识点"
+    point_id, entry_id, second_entry_id = asyncio.run(seed())
     response = client.patch(f"/api/v1/wiki/{entry_id}", headers=headers, json={"answer": "新答案", "is_published": True})
     assert response.status_code == 200, response.text
     assert response.json()["data"]["answer"] == "新答案"
     response = client.patch(f"/api/v1/wiki/{entry_id}", headers=headers, json={"question": "问题二"})
     assert response.status_code == 422
     assert client.patch(f"/api/v1/wiki/{entry_id}", headers=headers, json={"is_published": False}).status_code == 200
+    response = client.patch(f"/api/v1/points/{point_id}", headers=headers, json={"content": "更新知识点", "expected_version": 0})
+    assert response.status_code == 200, response.text
+    assert response.json()["data"]["content"] == "更新知识点"
+    # Invalidated entries cannot be republished directly without a fresh answer.
+    blocked = client.patch(
+        f"/api/v1/wiki/{second_entry_id}", headers=headers,
+        json={"answer": "手动答案", "is_published": True},
+    )
+    assert blocked.status_code == 422, blocked.text
     outsider = register_and_login(client, "manage-wiki-outsider")
     assert client.delete(f"/api/v1/wiki/{entry_id}", headers=outsider).status_code == 403
     assert client.delete(f"/api/v1/wiki/{entry_id}", headers=headers).status_code == 200

@@ -94,6 +94,10 @@ class KnowledgeService:
             setattr(point, key, value)
         point.manual_edited = True
         await PointReconciliationService(self.db).touch(point.kb_id)
+        from app.services.wiki_invalidation_service import WikiInvalidationService
+        await WikiInvalidationService(self.db).sources_changed(
+            user_id, str(point.kb_id), point_ids={str(point_id)}
+        )
         await self.db.flush()
         await self.db.refresh(point)
         await self.db.refresh(point, ["tag_records"])
@@ -102,6 +106,10 @@ class KnowledgeService:
     async def delete_point(self, user_id: str, point_id: str) -> None:
         point = await self.get_point(user_id, point_id)
         await PointReconciliationService(self.db).touch(point.kb_id)
+        from app.services.wiki_invalidation_service import WikiInvalidationService
+        await WikiInvalidationService(self.db).sources_changed(
+            user_id, str(point.kb_id), point_ids={str(point_id)}
+        )
         await self.db.delete(point)
         await self.db.flush()
 

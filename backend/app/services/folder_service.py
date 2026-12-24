@@ -2,7 +2,6 @@ from sqlalchemy import select, update
 from app.core.exceptions import AppException, NotFoundError, ValidationError
 from app.models.folder import Folder
 from app.models.knowledge_base import KnowledgeBase
-from app.models.wiki_entry import WikiEntry
 
 
 class FolderService:
@@ -33,12 +32,17 @@ class FolderService:
             "version": row.version,
         }
 
-    async def invalidate(self, user_id):
-        await self.db.execute(
-            update(WikiEntry)
-            .where(WikiEntry.user_id == user_id)
-            .values(answer=None, sources=[], is_published=False, published_at=None)
-        )
+    async def invalidate(self, user_id, folder_ids=None):
+        """Invalidate folder-scoped answers whose folder membership changed."""
+        from app.services.wiki_invalidation_service import WikiInvalidationService
+        if folder_ids is None:
+            rows = list(
+                await self.db.scalars(
+                    select(Folder.id).where(Folder.user_id == user_id)
+                )
+            )
+            folder_ids = {str(value) for value in rows}
+        await WikiInvalidationService(self.db).folder_changed(user_id, folder_ids)
 
     async def create(self, user_id, payload):
         row = Folder(user_id=user_id, **payload.model_dump())
@@ -61,7 +65,6 @@ class FolderService:
         row = await self.claim(user_id, folder_id, payload.expected_version)
         for field, value in payload.model_dump(exclude={"expected_version"}).items():
             setattr(row, field, value)
-        await self.invalidate(user_id)
         await self.db.flush()
         await self.db.refresh(row)
         return row
@@ -73,9 +76,10 @@ class FolderService:
             .where(KnowledgeBase.folder_id == folder_id)
             .values(folder_id=None, version=KnowledgeBase.version + 1)
         )
-        await self.invalidate(user_id)
         await self.db.delete(row)
         await self.db.flush()
+        # Recheck folder-scoped answers against the post-deletion state.
+        await self.invalidate(user_id, {str(folder_id)})
 
     async def resolve_scope(
         self,

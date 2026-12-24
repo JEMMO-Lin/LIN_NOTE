@@ -28,6 +28,7 @@ import {
   ApiError,
   knowledgeApi,
   topicApi,
+  type Folder,
   type TopicNode,
 } from "@/services/api";
 import type { AskResponse, KnowledgeBase } from "@/types";
@@ -79,6 +80,11 @@ export function KnowledgeView({
   const [topicsLoading, setTopicsLoading] = useState(false);
   const [topicsError, setTopicsError] = useState<string | null>(null);
   const [topicsRevision, setTopicsRevision] = useState(0);
+  const [folderScope, setFolderScope] = useState<{
+    folders: Folder[];
+    loading: boolean;
+    error: string | null;
+  }>({ folders: [], loading: true, error: null });
   const askSequence = useRef(0);
   const kbIdRef = useRef(knowledgeBase?.id);
   const mountedRef = useRef(true);
@@ -176,6 +182,33 @@ export function KnowledgeView({
         return;
       }
     }
+    if (scope.kind === "folder") {
+      const folderBlocked = folderScope.loading
+        ? "正在读取文件夹范围，请稍候再提交；不会自动扩大范围。"
+        : folderScope.error
+          ? "文件夹范围读取失败，请重试读取文件夹后再提交；不会自动改用当前知识库范围。"
+          : !scope.folderId
+            ? "请选择要搜索的文件夹；不会自动扩大范围。"
+            : !folderScope.folders.some((folder) => folder.id === scope.folderId)
+              ? "目标文件夹已失效或不可访问，请重新选择文件夹或手动改用当前知识库范围；不会自动扩大范围。"
+              : null;
+      if (folderBlocked) {
+        message.warning(folderBlocked);
+        return;
+      }
+    }
+    if (
+      scope.kind === "multiple" &&
+      knowledgeBases.length > 0 &&
+      (scope.kbIds || []).some(
+        (kbId) => !knowledgeBases.some((kb) => kb.id === kbId),
+      )
+    ) {
+      message.warning(
+        "所选多个知识库中包含已失效或不可访问的知识库，请重新选择或手动改用当前知识库范围；不会自动缩小或回退范围。",
+      );
+      return;
+    }
     let scopeFields;
     try {
       scopeFields = scopePayload(scope, knowledgeBase.id);
@@ -253,6 +286,18 @@ export function KnowledgeView({
     !topicsError &&
     Boolean(scope.topicId) &&
     !activeTopic;
+  const folderTargetMissing =
+    scope.kind === "folder" &&
+    !folderScope.loading &&
+    !folderScope.error &&
+    Boolean(scope.folderId) &&
+    !folderScope.folders.some((folder) => folder.id === scope.folderId);
+  const multipleTargetMissing =
+    scope.kind === "multiple" &&
+    knowledgeBases.length > 0 &&
+    (scope.kbIds || []).some(
+      (kbId) => !knowledgeBases.some((kb) => kb.id === kbId),
+    );
   const askDescription =
     scope.kind === "all"
       ? "当前范围为全部知识库：基于你拥有的全部知识库资料生成回答，附上可回到原文并标注来源库名的引用。只有你提交问题后才会请求回答，浏览页面不会调用模型。"
@@ -367,6 +412,40 @@ export function KnowledgeView({
                 description="只检索所选章节及全部子章节关联的知识点，不包含其他章节，也不会自动改用当前知识库范围。只有你主动提交问题后才会请求回答。"
               />
             )}
+          {folderTargetMissing && (
+            <Alert
+              className="ask-scope-notice"
+              type="error"
+              showIcon
+              message="目标文件夹已失效"
+              description="所选文件夹不存在或已不属于当前账号，不会自动改用当前知识库或其他范围；请重新选择文件夹，或手动改用当前知识库范围。"
+              action={
+                <Button
+                  size="small"
+                  onClick={() => updateScope({ kind: "current" })}
+                >
+                  改用当前知识库范围
+                </Button>
+              }
+            />
+          )}
+          {multipleTargetMissing && (
+            <Alert
+              className="ask-scope-notice"
+              type="error"
+              showIcon
+              message="目标知识库已失效"
+              description="所选多个知识库中包含不存在或不可访问的知识库，不会自动缩小或回退为当前知识库范围；请重新选择知识库，或手动改用当前知识库范围。"
+              action={
+                <Button
+                  size="small"
+                  onClick={() => updateScope({ kind: "current" })}
+                >
+                  改用当前知识库范围
+                </Button>
+              }
+            />
+          )}
           {scope.kind === "sources" ? (
             <div className="ask-source-scope">
               <div className="ask-source-scope-head">
@@ -426,6 +505,7 @@ export function KnowledgeView({
               topicsError={topicsError}
               onRetryTopics={() => setTopicsRevision((value) => value + 1)}
               purpose="问答"
+              onFoldersStateChange={setFolderScope}
             />
           )}
           <div className="ask-composer">
@@ -454,7 +534,7 @@ export function KnowledgeView({
             </Button>
           </div>
           <Typography.Text type="secondary" className="ask-save-hint">
-            保存与历史：每次提问会按问题和范围保存或更新一条精选问答候选并累计提问次数，保留最近一次回答；发布后的条目会在相同范围再次提出相同问题时优先复用。模型失败时仅保留本地检索摘录，不保存、覆盖或发布精选问答，也不累计发布计数。当前不保存逐轮对话历史。
+            保存与历史：每次提问会按问题和范围保存或更新一条精选问答候选并累计提问次数，保留最近一次回答；发布后的条目会在相同范围再次提出相同问题时优先复用。相关资料或范围变化后旧答案会失效并清除，不再复用或导出；问题与提问次数保留，下一次成功回答会更新原条目并在达到阈值后重新发布。模型失败时仅保留本地检索摘录，不保存、覆盖或发布精选问答，也不累计发布计数。当前不保存逐轮对话历史。
           </Typography.Text>
           {asking ? (
             <Skeleton active paragraph={{ rows: 4 }} />
@@ -476,6 +556,9 @@ export function KnowledgeView({
                     answer.ask_count > 0 && (
                       <Tag>累计提问 {answer.ask_count} 次</Tag>
                     )}
+                  {!answer.answer_degraded && !answer.wiki_hit && (
+                    <Tag color="blue">本次回答</Tag>
+                  )}
                   {!answer.answer_degraded && answer.wiki_created && (
                     <Tag color="green">已发布到精选问答</Tag>
                   )}
@@ -486,6 +569,11 @@ export function KnowledgeView({
                   {!answer.answer_degraded && answer.wiki_hit && (
                     <Tag>已复用已发布答案</Tag>
                   )}
+                  {!answer.answer_degraded &&
+                    answer.wiki_hit &&
+                    answer.wiki_entry_id && (
+                      <Tag>本次回答来自已发布问答</Tag>
+                    )}
                 </div>
                 <Typography.Paragraph className="answer-text">
                   {answer.answer}

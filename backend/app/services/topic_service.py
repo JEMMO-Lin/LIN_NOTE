@@ -8,7 +8,6 @@ from app.models.content_item import ContentItem
 from app.models.knowledge_base import KnowledgeBase
 from app.models.knowledge_point import KnowledgePoint
 from app.models.organization import TopicNode, TopicPointLink, TopicSummary
-from app.models.wiki_entry import WikiEntry
 from app.schemas.organization import TopicCreate, TopicUpdate
 from app.services.knowledge_base_service import KnowledgeBaseService
 from app.schemas.knowledge_point import KnowledgePointOut
@@ -88,9 +87,6 @@ class TopicService:
         await self.db.execute(update(TopicSummary).where(
             TopicSummary.topic_id.in_(select(TopicNode.id).where(TopicNode.kb_id == kb_id)),
         ).values(dirty=True))
-        await self.db.execute(update(WikiEntry).where(WikiEntry.user_id == user_id).values(
-            is_published=False, published_at=None, answer=None, sources=[],
-        ))
         return expected + 1
 
     @staticmethod
@@ -137,12 +133,19 @@ class TopicService:
         if "parent_id" in values:
             self.validate_structure(await self.nodes(user_id, str(node.kb_id)), values["parent_id"], node_id)
         await self.claim_version(user_id, str(node.kb_id), payload.expected_version)
+        old_parent = str(node.parent_id) if node.parent_id else None
         for field, value in values.items():
             if value is not None or field == "parent_id":
                 setattr(node, field, value)
         # Any manual edit protects the node unless the user explicitly opts out.
         node.protected = values.get("protected", True)
         await self.db.flush()
+        new_parent = str(values["parent_id"]) if values.get("parent_id") else None
+        if "parent_id" in values and old_parent != new_parent:
+            from app.services.wiki_invalidation_service import WikiInvalidationService
+            await WikiInvalidationService(self.db).revalidate_topic_scoped(
+                user_id, {str(node.kb_id)}
+            )
         await self.db.refresh(node)
         return node
 
@@ -151,8 +154,10 @@ class TopicService:
         if point is None or point.archived:
             raise NotFoundError("知识点不存在或已归档")
         await KnowledgeBaseService(self.db).get_kb(user_id, str(point.kb_id))
+        affected_kbs = {str(point.kb_id)}
         if topic_id:
             node = await self.owned_node(user_id, topic_id)
+            affected_kbs.add(str(node.kb_id))
             if node.kb_id != point.kb_id:
                 if primary:
                     raise ValidationError("库外位置只能作为关联位置，主要位置必须保留在来源库")
@@ -163,6 +168,7 @@ class TopicService:
         if topic_id is None:
             old_targets = select(TopicNode.kb_id).join(TopicPointLink, TopicPointLink.topic_id == TopicNode.id).where(TopicPointLink.point_id == point_id, TopicNode.kb_id != point.kb_id)
             old_ids = list(await self.db.scalars(old_targets))
+            affected_kbs.update(str(value) for value in old_ids)
             await self.db.execute(update(KnowledgeBase).where(KnowledgeBase.id.in_(old_ids)).values(tree_version=KnowledgeBase.tree_version + 1))
             await self.db.execute(update(TopicSummary).where(TopicSummary.topic_id.in_(select(TopicNode.id).where(TopicNode.kb_id.in_(old_ids)))).values(dirty=True))
         if primary:
@@ -180,6 +186,10 @@ class TopicService:
         else:
             await self.db.execute(delete(TopicPointLink).where(TopicPointLink.point_id == point_id))
         await self.db.flush()
+        from app.services.wiki_invalidation_service import WikiInvalidationService
+        await WikiInvalidationService(self.db).revalidate_topic_scoped(
+            user_id, affected_kbs
+        )
 
     async def impact(self, user_id: str, node_id: str) -> dict:
         node = await self.owned_node(user_id, node_id)
@@ -227,8 +237,13 @@ class TopicService:
             TopicNode.parent_id == source_id,
         ).values(parent_id=target_id))
         await self.db.flush()
+        source_kb_id = str(source.kb_id)
         await self.db.delete(source)
         await self.db.flush()
+        from app.services.wiki_invalidation_service import WikiInvalidationService
+        await WikiInvalidationService(self.db).revalidate_topic_scoped(
+            user_id, {source_kb_id}
+        )
 
     async def delete(self, user_id: str, node_id: str, version: int):
         node = await self.owned_node(user_id, node_id)

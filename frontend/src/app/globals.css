@@ -895,6 +895,19 @@ a {
   white-space: pre-wrap;
   margin-top: 16px;
 }
+.wiki-entry-invalidated {
+  border-color: #ecd9b3;
+}
+.wiki-invalidated-alert {
+  margin-top: 14px;
+}
+.wiki-invalidated-alert .ant-alert-description {
+  overflow-wrap: anywhere;
+}
+.wiki-entry-invalidated .wiki-answer {
+  color: #8a6d3b;
+  font-weight: 600;
+}
 .wiki-actions {
   margin-top: 16px;
 }
@@ -8744,16 +8757,19 @@ a {
   color: #5f7064;
 }
 
-.ask-topic-notice.ant-alert {
+.ask-topic-notice.ant-alert,
+.ask-scope-notice.ant-alert {
   max-width: 100%;
   margin-bottom: 14px;
 }
 
-.ask-topic-notice .ant-alert-content {
+.ask-topic-notice .ant-alert-content,
+.ask-scope-notice .ant-alert-content {
   min-width: 0;
 }
 
-.ask-topic-notice .ant-alert-description {
+.ask-topic-notice .ant-alert-description,
+.ask-scope-notice .ant-alert-description {
   line-height: 1.65;
   overflow-wrap: anywhere;
 }
@@ -8782,13 +8798,15 @@ a {
     white-space: normal;
   }
 
-  .ask-topic-notice.ant-alert {
+  .ask-topic-notice.ant-alert,
+  .ask-scope-notice.ant-alert {
     padding: 10px 12px;
     align-items: flex-start;
     flex-wrap: wrap;
   }
 
-  .ask-topic-notice .ant-alert-action {
+  .ask-topic-notice .ant-alert-action,
+  .ask-scope-notice .ant-alert-action {
     margin-top: 8px;
     margin-inline-start: 0;
   }

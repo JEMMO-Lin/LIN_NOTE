@@ -191,10 +191,12 @@ class OrganizationJobService:
             locked = await self.db.execute(update(Folder).where(Folder.id == folder.id, Folder.version == job.scope.get("folder_version"), Folder.auto_classify.is_(True)).values(version=Folder.version))
             if locked.rowcount != 1:
                 raise ValidationError("文件夹开关已变化，请重新整理")
+        affected_kbs = {str(job.kb_id)}
         for target_kb in sorted(set(foreign_nodes.values())):
             expected = job.scope.get("target_versions", {}).get(target_kb)
             if expected is None:
                 raise ValidationError("库外章节不在任务范围内")
+            affected_kbs.add(str(target_kb))
             await service.claim_version(user_id, target_kb, expected)
         await service.claim_version(user_id, str(job.kb_id), job.input_version)
         self.db.add_all(pending)
@@ -225,6 +227,10 @@ class OrganizationJobService:
             await self.db.flush()
         job.scope = {**job.scope, "applied": True}
         await self.db.flush()
+        from app.services.wiki_invalidation_service import WikiInvalidationService
+        await WikiInvalidationService(self.db).revalidate_topic_scoped(
+            user_id, affected_kbs
+        )
         return job
 
 
