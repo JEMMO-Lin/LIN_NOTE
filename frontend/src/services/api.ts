@@ -656,6 +656,19 @@ export type UserModelDraft = {
   enabled: boolean;
   set_default: boolean;
 };
+export type UserModelTestDraft = {
+  provider: string;
+  model: string;
+  base_url?: string;
+  api_key?: string;
+  config_id?: string;
+};
+export type UserModelTestResult = {
+  provider?: string;
+  model: string;
+  connected?: boolean;
+  used_saved_key?: boolean;
+};
 export type UserModels = {
   configs: UserModelConfig[];
   selected: string;
@@ -686,8 +699,13 @@ export const userModelApi = {
   deleteKey: (id: string) =>
     request<ApiResponse<null>>(`/user-models/${id}/key`, { method: "DELETE" }),
   test: (id: string) =>
-    request<ApiResponse<{ model: string }>>(`/user-models/${id}/test`, {
+    request<ApiResponse<UserModelTestResult>>(`/user-models/${id}/test`, {
       method: "POST",
+    }),
+  testDraft: (payload: UserModelTestDraft) =>
+    request<ApiResponse<UserModelTestResult>>("/user-models/test", {
+      method: "POST",
+      body: JSON.stringify(payload),
     }),
 };
 

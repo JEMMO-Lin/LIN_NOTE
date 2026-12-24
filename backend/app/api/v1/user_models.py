@@ -3,7 +3,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import get_db
 from app.core.deps import get_current_user_id
 from app.schemas.common import DataResponse
-from app.schemas.user_model import ModelConfigCreate, ModelConfigUpdate, ModelSelection
+from app.schemas.user_model import (
+    ModelConfigCreate,
+    ModelConfigTest,
+    ModelConfigUpdate,
+    ModelSelection,
+)
 from app.services.user_model_service import UserModelConfigService, UserLLMRouter
 from app.services.interfaces.llm_router import TaskType
 
@@ -68,6 +73,18 @@ async def delete_config(
 ):
     await UserModelConfigService(db).delete(user_id, config_id)
     return DataResponse(message="配置已删除")
+
+
+@router.post("/test")
+async def test_draft_config(
+    payload: ModelConfigTest,
+    user_id: str = Depends(get_current_user_id),
+    db: AsyncSession = Depends(get_db),
+):
+    # Test an explicit unsaved input without persisting a config or changing selection.
+    from app.services.user_model_service import test_draft_model
+
+    return DataResponse(data=await test_draft_model(db, user_id, payload))
 
 
 @router.post("/{config_id}/test")

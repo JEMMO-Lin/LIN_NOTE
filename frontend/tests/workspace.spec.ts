@@ -14578,3 +14578,539 @@ test("export note view stays keyboard operable without overflow at 320px", async
     animations: "disabled",
   });
 });
+
+test("settings sections, profile retry and export shortcut reuse data export", async ({
+  page,
+}) => {
+  await mockWorkspace(page);
+  let profile = { ...user };
+  let failProfile = true;
+  await page.route("**/api/v1/auth/me", async (route) => {
+    const method = route.request().method();
+    if (method === "PATCH") {
+      if (failProfile) {
+        failProfile = false;
+        await route.fulfill({
+          status: 500,
+          json: { code: "ERROR", message: "资料保存失败" },
+        });
+        return;
+      }
+      profile = { ...profile, ...route.request().postDataJSON() };
+    }
+    await route.fulfill({
+      json: { code: "OK", message: "", data: profile },
+    });
+  });
+  await page.getByRole("button", { name: "设置", exact: true }).click();
+  for (const heading of ["个人信息", "AI 模型", "账户安全", "数据导出"]) {
+    await expect(
+      page.getByRole("heading", { name: heading, exact: true }),
+    ).toBeVisible();
+  }
+  for (const link of ["个人信息", "AI 模型", "账户安全", "数据导出"]) {
+    await expect(page.getByRole("link", { name: link, exact: true })).toBeVisible();
+  }
+  await expect(page.getByText("私有存储", { exact: true })).toHaveCount(0);
+  await expect(page.getByText("密钥隔离", { exact: true })).toHaveCount(0);
+  const boundary = page.locator(".model-boundary-alert");
+  await expect(boundary).toContainText("共享向量索引的 embedding");
+  await expect(boundary).toContainText("不代表完全本地");
+  await expect(boundary).toContainText("密钥只发送到所选供应商接口");
+  await expect(page.locator(".security-summary")).toContainText(
+    "修改密码或管理员重置后旧令牌立即失效",
+  );
+
+  const nickname = page.getByRole("textbox", { name: "昵称" });
+  await nickname.fill("失败后保留的昵称");
+  await page.getByRole("button", { name: "保存资料", exact: true }).click();
+  await expect(page.locator(".settings-inline-error")).toContainText(
+    "资料保存失败",
+  );
+  await expect(nickname).toHaveValue("失败后保留的昵称");
+  await page.getByRole("button", { name: "保存资料", exact: true }).click();
+  await expect(page.locator(".profile-copy strong")).toHaveText(
+    "失败后保留的昵称",
+  );
+  await expect(page.locator(".settings-inline-error")).toHaveCount(0);
+
+  await page
+    .getByRole("button", { name: "前往数据导出", exact: true })
+    .click();
+  await expect(page.locator(".topbar-page")).toHaveText("数据导出");
+  await expect(
+    page.getByRole("heading", { name: "数据导出", exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("combobox", { name: "选择导出知识库" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "下载所选知识库" }),
+  ).toBeDisabled();
+});
+
+test("AI model quick setup separates draft test and saved state and never reuses old keys", async ({
+  page,
+}) => {
+  await mockWorkspace(page);
+  type MockConfig = {
+    id: string;
+    name: string;
+    provider: string;
+    model: string;
+    base_url: string;
+    enabled: boolean;
+    version: number;
+    has_key: boolean;
+    key_hint: string;
+  };
+  const configs: MockConfig[] = [];
+  let selected = "none";
+  const draftCalls: Array<Record<string, unknown>> = [];
+  const saveCalls: Array<Record<string, unknown>> = [];
+  let failNextDraft = true;
+  let failNextSave = true;
+  let savedTestCalls = 0;
+  await page.route("**/api/v1/user-models**", async (route) => {
+    const method = route.request().method();
+    const path = new URL(route.request().url()).pathname;
+    if (method === "GET" && path.endsWith("/user-models")) {
+      await route.fulfill({
+        json: {
+          code: "OK",
+          data: { configs, selected, key_storage_available: true },
+        },
+      });
+      return;
+    }
+    if (method === "POST" && path.endsWith("/user-models/test")) {
+      const body = route.request().postDataJSON() as Record<string, unknown>;
+      draftCalls.push(body);
+      if (failNextDraft) {
+        failNextDraft = false;
+        await route.fulfill({
+          status: 502,
+          json: { code: "LLM_ERROR", message: "模型连接测试失败，请检查输入" },
+        });
+        return;
+      }
+      await route.fulfill({
+        json: {
+          code: "OK",
+          data: {
+            provider: body.provider,
+            model: body.model,
+            connected: true,
+            used_saved_key: Boolean(body.config_id),
+          },
+        },
+      });
+      return;
+    }
+    if (method === "POST" && path.endsWith("/user-models")) {
+      const body = route.request().postDataJSON() as Record<string, unknown>;
+      saveCalls.push(body);
+      if (failNextSave) {
+        failNextSave = false;
+        await route.fulfill({
+          status: 500,
+          json: { code: "ERROR", message: "模型配置保存失败" },
+        });
+        return;
+      }
+      const config: MockConfig = {
+        id: "model-one",
+        name: String(body.name),
+        provider: String(body.provider),
+        model: String(body.model),
+        base_url:
+          String(body.base_url || "") || "https://api.deepseek.com/v1",
+        enabled: Boolean(body.enabled),
+        version: 0,
+        has_key: true,
+        key_hint: "••••-123",
+      };
+      configs.push(config);
+      if (body.set_default) selected = config.id;
+      await route.fulfill({
+        json: { code: "OK", message: "", data: config },
+      });
+      return;
+    }
+    if (method === "POST" && /\/user-models\/[^/]+\/test$/.test(path)) {
+      savedTestCalls += 1;
+      const config = configs.find(
+        (item) => item.id === path.split("/").at(-2),
+      );
+      await route.fulfill({
+        json: {
+          code: "OK",
+          data: {
+            provider: config?.provider,
+            model: config?.model || "deepseek-chat",
+            connected: true,
+            used_saved_key: true,
+          },
+        },
+      });
+      return;
+    }
+    if (method === "POST" && path.endsWith("/selection")) {
+      selected = route.request().postDataJSON().config_id;
+      await route.fulfill({ json: { code: "OK", data: null } });
+      return;
+    }
+    await route.fulfill({
+      json: {
+        code: "OK",
+        data: { configs, selected, key_storage_available: true },
+      },
+    });
+  });
+  const modelRequests: string[] = [];
+  page.on("request", (request) => {
+    if (
+      request.method() === "POST" &&
+      /\/api\/v1\/(?:user-models\/(?:test|[^/]+\/test)|llm\/test|points\/ask)/.test(
+        request.url(),
+      )
+    ) {
+      modelRequests.push(request.url());
+    }
+  });
+  await page.getByRole("button", { name: "设置", exact: true }).click();
+  await expect(
+    page.getByRole("heading", { name: "AI 模型", exact: true }),
+  ).toBeVisible();
+  await expect(page.getByText("还没有个人模型配置")).toBeVisible();
+  expect(draftCalls).toEqual([]);
+  expect(saveCalls).toEqual([]);
+  expect(modelRequests).toEqual([]);
+
+  await page.getByRole("button", { name: "新增个人模型", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  const secret = "sk-draft-secret-123";
+  const advanced = dialog.getByRole("button", {
+    name: "高级地址设置",
+    exact: true,
+  });
+  await expect(advanced).toHaveAttribute("aria-expanded", "false");
+  await expect(dialog.getByLabel("服务地址", { exact: true })).toHaveCount(0);
+  await dialog.locator(".model-provider-select").click();
+  await page
+    .locator(".ant-select-dropdown:visible")
+    .getByTitle("DeepSeek", { exact: true })
+    .click();
+  await dialog.locator(".model-preset-select").click();
+  await page
+    .locator(".ant-select-dropdown:visible")
+    .getByTitle("deepseek-chat", { exact: true })
+    .click();
+  const modelInput = dialog.getByRole("textbox", { name: "模型名称" });
+  await expect(modelInput).toHaveValue("deepseek-chat");
+  await dialog
+    .getByRole("textbox", { name: "配置名称" })
+    .fill("我的 DeepSeek 工作模型");
+  const apiKeyInput = dialog.getByLabel("API Key", { exact: true });
+  await apiKeyInput.fill(secret);
+
+  await dialog
+    .getByRole("button", { name: "测试当前输入", exact: true })
+    .click();
+  await expect(dialog.locator(".model-draft-test-state")).toContainText(
+    "测试失败（输入已保留）",
+  );
+  await expect(dialog.locator(".model-draft-test-state")).toContainText(
+    "模型连接测试失败",
+  );
+  await expect(dialog).toBeVisible();
+  await expect(
+    dialog.getByRole("textbox", { name: "配置名称" }),
+  ).toHaveValue("我的 DeepSeek 工作模型");
+  await expect(modelInput).toHaveValue("deepseek-chat");
+  await expect(apiKeyInput).toHaveValue(secret);
+  await expect(page.locator("body")).not.toContainText(secret);
+  expect(draftCalls).toHaveLength(1);
+  expect(draftCalls[0]).toEqual({
+    provider: "deepseek",
+    model: "deepseek-chat",
+    base_url: "",
+    api_key: secret,
+  });
+
+  await dialog
+    .getByRole("button", { name: "测试当前输入", exact: true })
+    .click();
+  await expect(dialog.locator(".model-draft-test-state")).toContainText(
+    "测试通过（尚未保存）",
+  );
+  await expect(dialog.locator(".model-draft-test-state")).toContainText(
+    "deepseek / deepseek-chat",
+  );
+  expect(draftCalls).toHaveLength(2);
+  expect(saveCalls).toEqual([]);
+  expect(configs).toEqual([]);
+
+  await dialog.getByRole("button", { name: "保存配置", exact: true }).click();
+  await expect(dialog.locator(".model-form-error")).toContainText(
+    "模型配置保存失败",
+  );
+  await expect(dialog).toBeVisible();
+  await expect(apiKeyInput).toHaveValue(secret);
+  expect(saveCalls).toHaveLength(1);
+  expect(configs).toEqual([]);
+  await dialog.getByRole("button", { name: "保存配置", exact: true }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect(saveCalls).toHaveLength(2);
+  expect(saveCalls[1]).toMatchObject({
+    name: "我的 DeepSeek 工作模型",
+    provider: "deepseek",
+    model: "deepseek-chat",
+    base_url: "",
+    api_key: secret,
+  });
+  expect(configs).toHaveLength(1);
+  const savedCard = page.locator(".model-config-card");
+  await expect(savedCard).toContainText("我的 DeepSeek 工作模型");
+  await expect(savedCard.getByText("••••-123", { exact: true })).toBeVisible();
+  await expect(page.locator("body")).not.toContainText(secret);
+
+  await savedCard
+    .getByRole("button", { name: "测试已保存连接", exact: true })
+    .click();
+  await expect(savedCard.locator(".model-row-test-state")).toContainText(
+    "已保存配置：连接通过",
+  );
+  expect(savedTestCalls).toBe(1);
+
+  await savedCard.getByRole("button", { name: "编辑配置", exact: true }).click();
+  const editDialog = page.getByRole("dialog");
+  await expect(editDialog.getByLabel("API Key", { exact: true })).toHaveValue(
+    "",
+  );
+  await expect(
+    editDialog.getByLabel("服务地址", { exact: true }),
+  ).toHaveCount(0);
+  await editDialog
+    .getByRole("button", { name: "测试当前输入", exact: true })
+    .click();
+  await expect(editDialog.locator(".model-draft-test-state")).toContainText(
+    "复用该配置已保存的密钥",
+  );
+  expect(draftCalls.at(-1)).toEqual({
+    provider: "deepseek",
+    model: "deepseek-chat",
+    base_url: "https://api.deepseek.com/v1",
+    api_key: "",
+    config_id: "model-one",
+  });
+
+  await editDialog.locator(".model-provider-select").click();
+  await page
+    .locator(".ant-select-dropdown:visible")
+    .getByTitle("OpenAI", { exact: true })
+    .click();
+  const editModelInput = editDialog.getByRole("textbox", {
+    name: "模型名称",
+  });
+  await expect(editModelInput).toHaveValue("");
+  await editModelInput.fill("gpt-4o-mini");
+  const callsBeforeChangedProvider = draftCalls.length;
+  await editDialog
+    .getByRole("button", { name: "测试当前输入", exact: true })
+    .click();
+  await expect(editDialog.locator(".model-form-error")).toContainText(
+    "更换供应商或服务地址后",
+  );
+  await expect(editDialog.locator(".model-form-error")).toContainText(
+    "重新填写 API Key",
+  );
+  expect(draftCalls).toHaveLength(callsBeforeChangedProvider);
+  await expect(editModelInput).toHaveValue("gpt-4o-mini");
+
+  await editDialog.locator(".model-provider-select").click();
+  await page
+    .locator(".ant-select-dropdown:visible")
+    .getByTitle("DeepSeek", { exact: true })
+    .click();
+  await editDialog.locator(".model-preset-select").click();
+  await page
+    .locator(".ant-select-dropdown:visible")
+    .getByTitle("deepseek-chat", { exact: true })
+    .click();
+  const advancedEdit = editDialog.getByRole("button", {
+    name: "高级地址设置",
+    exact: true,
+  });
+  await advancedEdit.click();
+  await expect(advancedEdit).toHaveAttribute("aria-expanded", "true");
+  const addressInput = editDialog.getByLabel("服务地址", { exact: true });
+  await addressInput.fill("https://proxy.example/v1");
+  const callsBeforeChangedAddress = draftCalls.length;
+  await editDialog
+    .getByRole("button", { name: "测试当前输入", exact: true })
+    .click();
+  await expect(editDialog.locator(".model-form-error")).toContainText(
+    "重新填写 API Key",
+  );
+  expect(draftCalls).toHaveLength(callsBeforeChangedAddress);
+  await expect(addressInput).toHaveValue("https://proxy.example/v1");
+  await editDialog
+    .getByLabel("API Key", { exact: true })
+    .fill("sk-new-address-key");
+  await editDialog
+    .getByRole("button", { name: "测试当前输入", exact: true })
+    .click();
+  await expect(editDialog.locator(".model-draft-test-state")).toContainText(
+    "测试通过（尚未保存）",
+  );
+  expect(draftCalls.at(-1)).toEqual({
+    provider: "deepseek",
+    model: "deepseek-chat",
+    base_url: "https://proxy.example/v1",
+    api_key: "sk-new-address-key",
+  });
+  expect(JSON.stringify(draftCalls.at(-1))).not.toContain(secret);
+  await editDialog.getByRole("button", { name: /取\s*消/ }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect(modelRequests.length).toBeGreaterThanOrEqual(4);
+});
+
+test("settings model list load and password failures preserve input and can retry", async ({
+  page,
+}) => {
+  await mockWorkspace(page);
+  let modelGetCalls = 0;
+  let allowModelSuccess = false;
+  await page.route("**/api/v1/user-models**", async (route) => {
+    if (route.request().method() === "GET") {
+      modelGetCalls += 1;
+      if (!allowModelSuccess) {
+        await route.fulfill({
+          status: 500,
+          json: { code: "ERROR", message: "模型配置列表异常" },
+        });
+        return;
+      }
+      await route.fulfill({
+        json: {
+          code: "OK",
+          data: { configs: [], selected: "none", key_storage_available: true },
+        },
+      });
+      return;
+    }
+    await route.fulfill({ json: { code: "OK", data: null } });
+  });
+  const passwordPayloads: Array<Record<string, unknown>> = [];
+  let failPassword = true;
+  await page.route("**/api/v1/auth/password", async (route) => {
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    passwordPayloads.push(body);
+    if (failPassword) {
+      failPassword = false;
+      await route.fulfill({
+        status: 422,
+        json: { code: "VALIDATION_ERROR", message: "当前密码不正确" },
+      });
+      return;
+    }
+    await route.fulfill({
+      json: { code: "OK", message: "密码已修改，请重新登录", data: null },
+    });
+  });
+  await page.getByRole("button", { name: "设置", exact: true }).click();
+  await expect(page.locator(".model-load-error")).toContainText(
+    "模型配置列表异常",
+  );
+  const callsBeforeRetry = modelGetCalls;
+  allowModelSuccess = true;
+  await page.getByRole("button", { name: "重新加载配置", exact: true }).click();
+  await expect.poll(() => modelGetCalls).toBeGreaterThan(callsBeforeRetry);
+  await expect(page.locator(".model-load-error")).toHaveCount(0);
+  await expect(page.getByText("还没有个人模型配置")).toBeVisible();
+
+  await page.locator("#current_password").fill("wrong-current-123");
+  await page.locator("#new_password").fill("new-secret123");
+  await page.locator("#confirm_password").fill("new-secret123");
+  await page.getByRole("button", { name: "修改密码", exact: true }).click();
+  await expect(page.locator(".settings-inline-error")).toContainText(
+    "当前密码不正确",
+  );
+  await expect(page.locator("#current_password")).toHaveValue(
+    "wrong-current-123",
+  );
+  await expect(page.locator("#new_password")).toHaveValue("new-secret123");
+  await expect(page.locator("#confirm_password")).toHaveValue("new-secret123");
+  expect(page.url()).not.toMatch(/\/login$/);
+  expect(passwordPayloads).toHaveLength(1);
+  expect(passwordPayloads[0]).toEqual({
+    current_password: "wrong-current-123",
+    new_password: "new-secret123",
+  });
+
+  await page.locator("#current_password").fill("secret123");
+  await page.getByRole("button", { name: "修改密码", exact: true }).click();
+  await expect(page).toHaveURL(/\/login$/);
+  expect(passwordPayloads).toHaveLength(2);
+  expect(
+    await page.evaluate(() => localStorage.getItem("knowflow-token")),
+  ).toBeNull();
+});
+
+test("settings page stays keyboard operable without overflow at 320px", async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  await mockWorkspace(page);
+  await page.getByRole("button", { name: "打开侧栏", exact: true }).click();
+  const sidebar = page.getByRole("complementary", { name: "工作区导航" });
+  await sidebar.getByRole("button", { name: "设置", exact: true }).click();
+  await expect(sidebar).toBeHidden();
+  const noHorizontalOverflow = async () =>
+    page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth + 1,
+    );
+  await expect.poll(noHorizontalOverflow).toBe(true);
+  for (const heading of ["个人信息", "AI 模型", "账户安全", "数据导出"]) {
+    await expect(
+      page.getByRole("heading", { name: heading, exact: true }),
+    ).toBeVisible();
+  }
+  const addButton = page.getByRole("button", {
+    name: "新增个人模型",
+    exact: true,
+  });
+  await addButton.focus();
+  await page.keyboard.press("Enter");
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  const advanced = dialog.getByRole("button", {
+    name: "高级地址设置",
+    exact: true,
+  });
+  await advanced.focus();
+  await page.keyboard.press("Enter");
+  await expect(advanced).toHaveAttribute("aria-expanded", "true");
+  await expect(dialog.getByLabel("服务地址", { exact: true })).toBeVisible();
+  await expect.poll(noHorizontalOverflow).toBe(true);
+  const dialogBox = await dialog.boundingBox();
+  expect(dialogBox).not.toBeNull();
+  expect(dialogBox!.x).toBeGreaterThanOrEqual(0);
+  expect(dialogBox!.x + dialogBox!.width).toBeLessThanOrEqual(321);
+  const testButton = dialog.getByRole("button", {
+    name: "测试当前输入",
+    exact: true,
+  });
+  await testButton.scrollIntoViewIfNeeded();
+  await expect(testButton).toBeVisible();
+  await expect(
+    dialog.getByRole("button", { name: "保存配置", exact: true }),
+  ).toBeVisible();
+  await page.screenshot({
+    path: testInfo.outputPath("settings-mobile-320.png"),
+    animations: "disabled",
+  });
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+});

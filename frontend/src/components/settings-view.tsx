@@ -1,35 +1,36 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ApiOutlined,
   CloudServerOutlined,
-  DatabaseOutlined,
-  SafetyCertificateOutlined,
   DownloadOutlined,
   HistoryOutlined,
+  SafetyCertificateOutlined,
   UserOutlined,
 } from "@ant-design/icons";
-import { App, Button, Form, Input, Skeleton, Tag, Typography } from "antd";
+import { Alert, App, Button, Form, Input, Skeleton, Tag, Typography } from "antd";
 
-import {
-  ApiError,
-  authApi,
-  downloadAuthenticatedFile,
-  knowledgeBaseApi,
-  llmApi,
-  mergeApi,
-} from "@/services/api";
+import { ApiError, authApi, llmApi, mergeApi } from "@/services/api";
 import type { KnowledgeBase, LLMConfig, MergeHistory } from "@/types";
 import { parseApiDate } from "@/utils/format";
 import { UserModelSettings } from "@/components/user-model-settings";
 import { useAppStore } from "@/stores/app-store";
 
+const SECTION_LINKS = [
+  { id: "settings-profile", label: "个人信息" },
+  { id: "settings-ai", label: "AI 模型" },
+  { id: "settings-security", label: "账户安全" },
+  { id: "settings-export", label: "数据导出" },
+];
+
 export function SettingsView({
   onSignOut,
+  onOpenExport,
   knowledgeBase,
 }: {
   onSignOut: () => void;
+  onOpenExport: () => void;
   knowledgeBase: KnowledgeBase | null;
 }) {
   const { message } = App.useApp();
@@ -39,14 +40,20 @@ export function SettingsView({
   const [form] = Form.useForm();
   const [passwordForm] = Form.useForm();
   const [savingProfile, setSavingProfile] = useState(false);
+  const [profileError, setProfileError] = useState<string | null>(null);
   const [changingPassword, setChangingPassword] = useState(false);
+  const [passwordError, setPasswordError] = useState<string | null>(null);
   const [testing, setTesting] = useState(false);
   const [connection, setConnection] = useState<"idle" | "success" | "error">(
     "idle",
   );
   const [testMessage, setTestMessage] = useState("");
   const [showAllHistory, setShowAllHistory] = useState(false);
+  const savingProfileRef = useRef(false);
+  const passwordRef = useRef(false);
+  const testingRef = useRef(false);
   const setUser = useAppStore((state) => state.setUser);
+  const user = useAppStore((state) => state.user);
 
   useEffect(() => {
     let active = true;
@@ -80,25 +87,52 @@ export function SettingsView({
     };
   }, [form, knowledgeBase?.id, message, setUser]);
 
+  const jumpToSection = (id: string) => {
+    const target = document.getElementById(id);
+    if (!target) return;
+    target.scrollIntoView({ behavior: "smooth", block: "start" });
+    window.setTimeout(() => target.focus({ preventScroll: true }), 0);
+  };
+
   const saveProfile = async () => {
+    if (savingProfileRef.current || savingProfile) return;
+    let values;
     try {
-      const values = await form.validateFields();
-      setSavingProfile(true);
+      values = await form.validateFields();
+    } catch {
+      return;
+    }
+    savingProfileRef.current = true;
+    setSavingProfile(true);
+    setProfileError(null);
+    try {
       const result = await authApi.updateMe(values);
       setUser(result.data);
+      form.setFieldsValue(result.data);
       message.success("个人资料已保存");
     } catch (error) {
-      if ((error as { errorFields?: unknown }).errorFields) return;
-      message.error(error instanceof ApiError ? error.message : "保存失败");
+      const detail =
+        error instanceof ApiError ? error.message : "保存失败，请稍后重试";
+      setProfileError(detail);
+      message.error(detail);
     } finally {
       setSavingProfile(false);
+      savingProfileRef.current = false;
     }
   };
 
   const changePassword = async () => {
+    if (passwordRef.current || changingPassword) return;
+    let values;
     try {
-      const values = await passwordForm.validateFields();
-      setChangingPassword(true);
+      values = await passwordForm.validateFields();
+    } catch {
+      return;
+    }
+    passwordRef.current = true;
+    setChangingPassword(true);
+    setPasswordError(null);
+    try {
       await authApi.changePassword({
         current_password: values.current_password,
         new_password: values.new_password,
@@ -106,13 +140,19 @@ export function SettingsView({
       message.success("密码已修改，请使用新密码重新登录");
       onSignOut();
     } catch (error) {
-      if (error instanceof ApiError) message.error(error.message);
+      const detail =
+        error instanceof ApiError ? error.message : "修改密码失败，请稍后重试";
+      setPasswordError(detail);
+      message.error(detail);
     } finally {
       setChangingPassword(false);
+      passwordRef.current = false;
     }
   };
 
   const testConnection = async () => {
+    if (testingRef.current || testing) return;
+    testingRef.current = true;
     setTesting(true);
     try {
       const result = await llmApi.test();
@@ -125,22 +165,7 @@ export function SettingsView({
       );
     } finally {
       setTesting(false);
-    }
-  };
-
-  const exportKb = async (format: "markdown" | "json") => {
-    if (!knowledgeBase) {
-      message.info("请先选择知识库");
-      return;
-    }
-    try {
-      await downloadAuthenticatedFile(
-        knowledgeBaseApi.exportUrl(knowledgeBase.id, format),
-        `${knowledgeBase.name}.${format === "markdown" ? "md" : "json"}`,
-      );
-      message.success("导出文件已生成");
-    } catch (error) {
-      message.error(error instanceof ApiError ? error.message : "导出失败");
+      testingRef.current = false;
     }
   };
 
@@ -149,24 +174,67 @@ export function SettingsView({
       <div className="settings-heading">
         <Typography.Title>设置</Typography.Title>
         <Typography.Paragraph>
-          查看当前服务连接与 AI 能力。敏感配置只保存在后端，不会发送到浏览器。
+          在这里管理个人信息、自己的 AI 模型密钥与默认来源、账户安全和数据导出；浏览设置不会调用模型。
         </Typography.Paragraph>
       </div>
 
-      <section className="settings-section">
+      <nav className="settings-subnav" aria-label="设置分区">
+        {SECTION_LINKS.map((item) => (
+          <a
+            key={item.id}
+            href={`#${item.id}`}
+            onClick={(event) => {
+              event.preventDefault();
+              jumpToSection(item.id);
+            }}
+          >
+            {item.label}
+          </a>
+        ))}
+      </nav>
+
+      <section
+        id="settings-profile"
+        className="settings-block"
+        aria-labelledby="settings-profile-title"
+        tabIndex={-1}
+      >
         <div className="settings-section-title">
           <UserOutlined />
           <div>
-            <strong>个人资料</strong>
-            <span>用于标识这个知识空间</span>
+            <h2 id="settings-profile-title" className="settings-section-heading">
+              个人信息
+            </h2>
+            <span>用于标识这个知识空间；后续可在此扩展资料偏好与用户画像</span>
           </div>
         </div>
         <div className="settings-card">
-          <Form form={form} layout="vertical" className="profile-form">
+          <div className="settings-profile-email">
+            <span>登录邮箱</span>
+            <strong>{user?.email || "读取中…"}</strong>
+          </div>
+          {profileError && (
+            <Alert
+              className="settings-inline-error"
+              type="error"
+              showIcon
+              message="保存资料失败"
+              description={`${profileError}。已填写内容已保留，可直接重试。`}
+            />
+          )}
+          <Form
+            form={form}
+            layout="vertical"
+            className="profile-form"
+            onValuesChange={() => setProfileError(null)}
+          >
             <Form.Item
               name="username"
               label="昵称"
-              rules={[{ required: true }, { min: 2 }]}
+              rules={[
+                { required: true, message: "请输入昵称" },
+                { min: 2, message: "昵称至少 2 个字符" },
+              ]}
             >
               <Input placeholder="你的名字" />
             </Form.Item>
@@ -175,21 +243,34 @@ export function SettingsView({
             </Form.Item>
             <Button
               type="primary"
-              loading={savingProfile}
-              onClick={saveProfile}
+              disabled={savingProfile}
+              aria-busy={savingProfile || undefined}
+              onClick={() => void saveProfile()}
             >
+              {savingProfile && (
+                <span className="button-spinner" aria-hidden="true" />
+              )}
               保存资料
             </Button>
           </Form>
         </div>
       </section>
 
-      <section className="settings-section">
+      <section
+        id="settings-ai"
+        className="settings-block"
+        aria-labelledby="settings-ai-title"
+        tabIndex={-1}
+      >
         <div className="settings-section-title">
           <ApiOutlined />
           <div>
-            <strong>部署服务信息</strong>
-            <span>部署默认模型信息；聊天来源以下方个人模型选择为准</span>
+            <h2 id="settings-ai-title" className="settings-section-heading">
+              AI 模型
+            </h2>
+            <span>
+              填写自己的 API Key、选择供应商和模型，显式测试后再保存；高级地址按需展开
+            </span>
           </div>
         </div>
         {loading ? (
@@ -204,8 +285,10 @@ export function SettingsView({
               </span>
               <div>
                 <strong>
+                  部署默认模型 ·{" "}
                   {config.available_providers.find(
-                    (provider) => provider.provider === config.current_provider,
+                    (provider) =>
+                      provider.provider === config.current_provider,
                   )?.display_name || config.current_provider}
                 </strong>
                 <span>
@@ -247,13 +330,23 @@ export function SettingsView({
                 {config.model_quality || "默认"}
               </span>
               <span>
-                <small>知识检索</small>
+                <small>共享向量模型（部署配置）</small>
                 {config.embedding_model || "默认"}
               </span>
             </div>
-            <Button loading={testing} onClick={testConnection}>
-              测试连接
-            </Button>
+            <div className="provider-actions">
+              <Button
+                disabled={testing}
+                aria-busy={testing || undefined}
+                onClick={() => void testConnection()}
+              >
+                {testing && (
+                  <span className="button-spinner" aria-hidden="true" />
+                )}
+                测试连接
+              </Button>
+              <span>测试当前已选择的聊天模型来源（不会自动保存个人配置）</span>
+            </div>
             {testMessage && (
               <Typography.Paragraph
                 className="connection-result"
@@ -263,131 +356,83 @@ export function SettingsView({
               </Typography.Paragraph>
             )}
           </div>
-        ) : null}
+        ) : (
+          <Alert
+            type="warning"
+            showIcon
+            message="部署默认模型信息读取失败"
+            description="可重新进入设置重试；个人模型配置仍可在下方单独读取。"
+          />
+        )}
+        <UserModelSettings />
       </section>
 
-      <UserModelSettings />
-      <section className="settings-section">
+      <section
+        id="settings-security"
+        className="settings-block"
+        aria-labelledby="settings-security-title"
+        tabIndex={-1}
+      >
         <div className="settings-section-title">
           <SafetyCertificateOutlined />
           <div>
-            <strong>数据与隐私</strong>
-            <span>KnowFlow 适合部署在你自己的设备或私有服务中</span>
-          </div>
-        </div>
-        <div className="privacy-grid">
-          <div className="settings-card privacy-card">
-            <DatabaseOutlined />
-            <div>
-              <strong>私有存储</strong>
-              <span>笔记内容由你的后端数据库保存</span>
-            </div>
-          </div>
-          <div className="settings-card privacy-card">
-            <SafetyCertificateOutlined />
-            <div>
-              <strong>密钥隔离</strong>
-              <span>AI 密钥不会出现在前端和浏览器中</span>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <section className="settings-section">
-        <div className="settings-section-title">
-          <DownloadOutlined />
-          <div>
-            <strong>数据导出</strong>
-            <span>将当前知识库保存为可迁移的 Markdown 或 JSON</span>
-          </div>
-        </div>
-        <div className="settings-card export-card">
-          <div>
-            <strong>{knowledgeBase?.name || "尚未选择知识库"}</strong>
-            <span>导出包含摘要、原文和全部知识点。</span>
-          </div>
-          <span>
-            <Button
-              icon={<DownloadOutlined />}
-              onClick={() => exportKb("markdown")}
+            <h2
+              id="settings-security-title"
+              className="settings-section-heading"
             >
-              Markdown
-            </Button>
-            <Button
-              icon={<DownloadOutlined />}
-              onClick={() => exportKb("json")}
-            >
-              JSON
-            </Button>
-          </span>
-        </div>
-      </section>
-
-      <section className="settings-section">
-        <div className="settings-section-title">
-          <HistoryOutlined />
-          <div>
-            <strong>合并历史</strong>
-            <span>追溯当前知识库中的内容整理记录</span>
-          </div>
-        </div>
-        <div className="settings-card merge-history-list">
-          {history.length ? (
-            (showAllHistory ? history : history.slice(0, 10)).map((record) => (
-              <div key={record.id}>
-                <span className="history-mark">
-                  <HistoryOutlined />
-                </span>
-                <div>
-                  <strong>
-                    合并了 {record.source_titles.length + 1} 条内容
-                  </strong>
-                  <span>{record.source_titles.join("、") || "内容合并"}</span>
-                </div>
-                <small>
-                  {new Intl.DateTimeFormat("zh-CN").format(
-                    parseApiDate(record.created_at),
-                  )}
-                </small>
-              </div>
-            ))
-          ) : (
-            <Typography.Text type="secondary">还没有合并记录</Typography.Text>
-          )}
-          {history.length > 10 && (
-            <Button
-              type="link"
-              onClick={() => setShowAllHistory((value) => !value)}
-            >
-              {showAllHistory
-                ? "收起记录"
-                : `查看全部 ${history.length} 条记录`}
-            </Button>
-          )}
-        </div>
-      </section>
-
-      <section className="settings-section">
-        <div className="settings-section-title">
-          <SafetyCertificateOutlined />
-          <div>
-            <strong>修改密码</strong>
-            <span>修改成功后需重新登录</span>
+              账户安全
+            </h2>
+            <span>独立修改密码并核验原密码；修改成功后所有已登录设备的旧会话失效</span>
           </div>
         </div>
         <div className="settings-card">
-          <Form form={passwordForm} layout="vertical" className="profile-form">
+          <div className="security-summary">
+            <div>
+              <strong>当前账号</strong>
+              <span>{user?.email || "读取中…"}</span>
+            </div>
+            <div>
+              <strong>当前会话</strong>
+              <span>
+                使用浏览器登录令牌；修改密码或管理员重置后旧令牌立即失效，需要重新登录。当前不提供逐设备会话列表。
+              </span>
+            </div>
+            <div>
+              <strong>私有部署管理员重置</strong>
+              <span>
+                如忘记密码，请联系部署管理员在服务器通过管理命令重置，不提供公开邮箱自助找回。
+              </span>
+            </div>
+          </div>
+          {passwordError && (
+            <Alert
+              className="settings-inline-error"
+              type="error"
+              showIcon
+              message="修改密码失败"
+              description={`${passwordError}。输入内容已保留，可直接重试。`}
+            />
+          )}
+          <Form
+            form={passwordForm}
+            layout="vertical"
+            className="profile-form security-password-form"
+            onValuesChange={() => setPasswordError(null)}
+          >
             <Form.Item
               name="current_password"
               label="当前密码"
-              rules={[{ required: true }]}
+              rules={[{ required: true, message: "请输入当前密码" }]}
             >
               <Input.Password autoComplete="current-password" />
             </Form.Item>
             <Form.Item
               name="new_password"
               label="新密码"
-              rules={[{ required: true }, { min: 6, max: 72 }]}
+              rules={[
+                { required: true, message: "请输入新密码" },
+                { min: 6, max: 72, message: "新密码需为 6 至 72 个字符" },
+              ]}
             >
               <Input.Password autoComplete="new-password" />
             </Form.Item>
@@ -396,7 +441,7 @@ export function SettingsView({
               label="确认新密码"
               dependencies={["new_password"]}
               rules={[
-                { required: true },
+                { required: true, message: "请再次输入新密码" },
                 ({ getFieldValue }) => ({
                   validator(_, value) {
                     return !value || getFieldValue("new_password") === value
@@ -410,21 +455,108 @@ export function SettingsView({
             </Form.Item>
             <Button
               type="primary"
-              loading={changingPassword}
-              onClick={changePassword}
+              disabled={changingPassword}
+              aria-busy={changingPassword || undefined}
+              onClick={() => void changePassword()}
             >
+              {changingPassword && (
+                <span className="button-spinner" aria-hidden="true" />
+              )}
               修改密码
             </Button>
           </Form>
         </div>
+        <div className="settings-card settings-logout-row">
+          <div>
+            <strong>退出当前空间</strong>
+            <span>退出后，本机保存的登录令牌会被清除。</span>
+          </div>
+          <Button onClick={onSignOut}>退出登录</Button>
+        </div>
       </section>
 
-      <section className="settings-section account-section">
-        <div>
-          <strong>退出当前空间</strong>
-          <span>退出后，本机保存的登录令牌会被清除。</span>
+      <section
+        id="settings-export"
+        className="settings-block"
+        aria-labelledby="settings-export-title"
+        tabIndex={-1}
+      >
+        <div className="settings-section-title">
+          <DownloadOutlined />
+          <div>
+            <h2 id="settings-export-title" className="settings-section-heading">
+              数据导出
+            </h2>
+            <span>复用现有数据导出页的三模式导出、章节范围和隐私保护</span>
+          </div>
         </div>
-        <Button onClick={onSignOut}>退出登录</Button>
+        <div className="settings-card settings-export-card">
+          <div className="settings-export-copy">
+            <strong>
+              {knowledgeBase
+                ? `当前知识库：${knowledgeBase.name}`
+                : "尚未选择当前知识库"}
+            </strong>
+            <span>
+              支持结构化 JSON（兼容）、纯净 Markdown 笔记和完整学习笔记；可按章节范围选择、按需附加摘要/问答/来源/标签/原文，并保护跨范围共享资料。请前往数据导出页选择和下载。
+            </span>
+          </div>
+          <Button
+            type="primary"
+            aria-label="前往数据导出"
+            icon={<DownloadOutlined />}
+            onClick={onOpenExport}
+          >
+            前往数据导出
+          </Button>
+        </div>
+        <details className="settings-history-details">
+          <summary>
+            <HistoryOutlined aria-hidden="true" />
+            合并记录（当前知识库）
+            {history.length ? ` · ${history.length} 条` : ""}
+          </summary>
+          <div className="settings-card merge-history-list">
+            {history.length ? (
+              (showAllHistory ? history : history.slice(0, 10)).map(
+                (record) => (
+                  <div key={record.id}>
+                    <span className="history-mark">
+                      <HistoryOutlined />
+                    </span>
+                    <div>
+                      <strong>
+                        合并了 {record.source_titles.length + 1} 条内容
+                      </strong>
+                      <span>
+                        {record.source_titles.join("、") || "内容合并"}
+                      </span>
+                    </div>
+                    <small>
+                      {new Intl.DateTimeFormat("zh-CN").format(
+                        parseApiDate(record.created_at),
+                      )}
+                    </small>
+                  </div>
+                ),
+              )
+            ) : (
+              <Typography.Text type="secondary">
+                当前知识库还没有合并记录
+              </Typography.Text>
+            )}
+            {history.length > 10 && (
+              <Button
+                type="link"
+                onClick={() => setShowAllHistory((value) => !value)}
+              >
+                {showAllHistory
+                  ? "收起记录"
+                  : `查看全部 ${history.length} 条记录`}
+              </Button>
+            )}
+          </div>
+        </details>
       </section>
     </div>
   );

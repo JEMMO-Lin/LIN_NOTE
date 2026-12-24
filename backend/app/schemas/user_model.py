@@ -26,5 +26,20 @@ class ModelConfigUpdate(ModelConfigCreate):
     set_default: bool = False
 
 
+class ModelConfigTest(BaseModel):
+    provider: ProviderName
+    model: str = Field(min_length=1, max_length=150)
+    base_url: str = Field(default="", max_length=500)
+    api_key: SecretStr = Field(default=SecretStr(""), repr=False)
+    config_id: str | None = None
+
+    @field_validator("model")
+    @classmethod
+    def nonblank_model(cls, value):
+        if not value.strip():
+            raise ValueError("模型名称不能为空")
+        return value.strip()
+
+
 class ModelSelection(BaseModel):
     config_id: str  # deployment | none | owned config ID

@@ -246,3 +246,229 @@ def test_master_key_missing_and_private_addresses_are_rejected(client, monkeypat
         "never-return-this"
         not in client.post("/api/v1/user-models", headers=headers, json=payload).text
     )
+
+
+def test_draft_model_test_is_explicit_private_and_never_reuses_key_across_provider_or_address(
+    client, monkeypatch, caplog
+):
+    from app.infrastructure.llm.providers.openai_provider import (
+        OpenAICompatibleProvider,
+    )
+
+    headers = register_and_login(client, "draft-model")
+    trusted = [
+        "https://draft.example/v1",
+        "https://model.example/v1",
+        "https://other.example/v1",
+    ]
+    monkeypatch.setattr(settings, "user_model_master_key", "")
+    monkeypatch.setattr(settings, "trusted_model_base_urls", trusted)
+    seen = []
+
+    async def complete(self, model, messages, **kwargs):
+        seen.append((self.provider_name, self.base_url.rstrip("/"), self.api_key, model))
+        return LLMResponse("OK", model, {})
+
+    monkeypatch.setattr(
+        OpenAICompatibleProvider, "chat_completion", complete
+    )
+    secret = "draft-secret-should-not-leak"
+    draft = client.post(
+        "/api/v1/user-models/test",
+        headers=headers,
+        json={
+            "provider": "custom",
+            "model": "draft-model",
+            "base_url": "https://draft.example/v1",
+            "api_key": secret,
+        },
+    )
+    assert draft.status_code == 200, draft.text
+    assert draft.json()["data"] == {
+        "provider": "custom",
+        "model": "draft-model",
+        "connected": True,
+        "used_saved_key": False,
+    }
+    assert secret not in draft.text
+    assert seen[-1] == ("custom", "https://draft.example/v1", secret, "draft-model")
+    public = client.get("/api/v1/user-models", headers=headers).json()["data"]
+    assert public["configs"] == [] and public["selected"] == "none"
+
+    async def broken(self, model, messages, **kwargs):
+        raise RuntimeError(f"provider failed with {self.api_key}")
+
+    monkeypatch.setattr(
+        OpenAICompatibleProvider, "chat_completion", broken
+    )
+    failed = client.post(
+        "/api/v1/user-models/test",
+        headers=headers,
+        json={
+            "provider": "custom",
+            "model": "draft-model",
+            "base_url": "https://draft.example/v1",
+            "api_key": secret,
+        },
+    )
+    assert failed.status_code == 502
+    assert secret not in failed.text and "provider failed" not in failed.text
+    assert "输入内容已保留" in failed.text
+    assert secret not in caplog.text
+    invalid = client.post(
+        "/api/v1/user-models/test",
+        headers=headers,
+        json={
+            "provider": "invalid",
+            "model": "draft-model",
+            "api_key": "never-return-this-draft",
+        },
+    )
+    assert invalid.status_code == 422
+    assert "never-return-this-draft" not in invalid.text
+
+    monkeypatch.setattr(
+        OpenAICompatibleProvider, "chat_completion", complete
+    )
+    row, _ = configure(client, monkeypatch, headers, key=secret)
+    seen.clear()
+    reused = client.post(
+        "/api/v1/user-models/test",
+        headers=headers,
+        json={
+            "provider": "custom",
+            "model": "other-model",
+            "base_url": "https://model.example/v1",
+            "api_key": "",
+            "config_id": row["id"],
+        },
+    )
+    assert reused.status_code == 200, reused.text
+    assert reused.json()["data"]["used_saved_key"] is True
+    assert seen[-1] == (
+        "custom",
+        "https://model.example/v1",
+        secret,
+        "other-model",
+    )
+    public = client.get("/api/v1/user-models", headers=headers).json()["data"]
+    assert len(public["configs"]) == 1 and public["selected"] == row["id"]
+    assert secret not in str(public)
+
+    seen.clear()
+    changed_provider = client.post(
+        "/api/v1/user-models/test",
+        headers=headers,
+        json={
+            "provider": "openai",
+            "model": "gpt-4o-mini",
+            "api_key": "",
+            "config_id": row["id"],
+        },
+    )
+    assert changed_provider.status_code == 422
+    assert seen == []
+    monkeypatch.setattr(settings, "trusted_model_base_urls", trusted)
+    changed_address = client.post(
+        "/api/v1/user-models/test",
+        headers=headers,
+        json={
+            "provider": "custom",
+            "model": "other-model",
+            "base_url": "https://other.example/v1",
+            "api_key": "",
+            "config_id": row["id"],
+        },
+    )
+    assert changed_address.status_code == 422
+    assert seen == []
+
+    fresh_key = "fresh-draft-key"
+    changed_with_key = client.post(
+        "/api/v1/user-models/test",
+        headers=headers,
+        json={
+            "provider": "custom",
+            "model": "fresh-model",
+            "base_url": "https://other.example/v1",
+            "api_key": fresh_key,
+            "config_id": row["id"],
+        },
+    )
+    assert changed_with_key.status_code == 200, changed_with_key.text
+    assert seen[-1] == (
+        "custom",
+        "https://other.example/v1",
+        fresh_key,
+        "fresh-model",
+    )
+    assert fresh_key not in changed_with_key.text
+
+    for changed_payload in [
+        {
+            "name": row["name"],
+            "provider": "openai",
+            "model": "gpt-4o-mini",
+            "base_url": "https://model.example/v1",
+            "api_key": "",
+            "expected_version": row["version"],
+            "set_default": False,
+        },
+        {
+            "name": row["name"],
+            "provider": "custom",
+            "model": row["model"],
+            "base_url": "https://other.example/v1",
+            "api_key": "",
+            "expected_version": row["version"],
+            "set_default": False,
+        },
+    ]:
+        changed_save = client.patch(
+            f"/api/v1/user-models/{row['id']}",
+            headers=headers,
+            json=changed_payload,
+        )
+        assert changed_save.status_code == 422
+        assert secret not in changed_save.text
+    public = client.get("/api/v1/user-models", headers=headers).json()["data"]
+    assert public["configs"][0]["provider"] == "custom"
+    assert public["configs"][0]["base_url"] == "https://model.example/v1"
+    assert public["configs"][0]["version"] == row["version"]
+
+    other_headers = register_and_login(client, "draft-model-other")
+    seen.clear()
+    foreign = client.post(
+        "/api/v1/user-models/test",
+        headers=other_headers,
+        json={
+            "provider": "custom",
+            "model": "foreign-model",
+            "base_url": "https://model.example/v1",
+            "api_key": "",
+            "config_id": row["id"],
+        },
+    )
+    assert foreign.status_code == 404
+    assert seen == []
+
+    assert (
+        client.delete(
+            f"/api/v1/user-models/{row['id']}/key", headers=headers
+        ).status_code
+        == 200
+    )
+    seen.clear()
+    no_key = client.post(
+        "/api/v1/user-models/test",
+        headers=headers,
+        json={
+            "provider": "custom",
+            "model": "other-model",
+            "base_url": "https://model.example/v1",
+            "api_key": "",
+            "config_id": row["id"],
+        },
+    )
+    assert no_key.status_code == 422
+    assert seen == []

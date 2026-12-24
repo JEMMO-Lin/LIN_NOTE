@@ -1085,6 +1085,7 @@ export function Workspace() {
               {view === "settings" && (
                 <SettingsView
                   onSignOut={logout}
+                  onOpenExport={() => changeView("export")}
                   knowledgeBase={activeKnowledgeBase}
                 />
               )}

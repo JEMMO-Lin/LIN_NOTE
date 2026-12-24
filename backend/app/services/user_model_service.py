@@ -120,6 +120,15 @@ class UserModelConfigService:
         await validate_model_url(base_url)
         key = payload.api_key.get_secret_value().strip()
         if config_id:
+            saved_url = (row.base_url or "").rstrip("/")
+            if (
+                not key
+                and row.encrypted_key
+                and (row.provider != payload.provider or saved_url != base_url)
+            ):
+                raise ValidationError(
+                    "更换供应商或服务地址后需重新填写 API Key，已保存的密钥不会用于新供应商或新地址"
+                )
             result = await self.db.execute(
                 update(UserModelConfig)
                 .where(
@@ -261,3 +270,63 @@ async def test_user_model(db, user_id, config_id):
         "Reply with OK.", TaskType.ANSWER
     )
     return {"provider": row.provider, "model": response.model, "connected": True}
+
+
+async def test_draft_model(db, user_id, payload):
+    """Test an explicit provider/key input without saving or changing selection.
+
+    A saved key is reused only when the owned config still matches both provider
+    and normalized address; otherwise a fresh key is required. Secrets are never
+    returned or included in errors.
+    """
+    from app.infrastructure.llm.providers.anthropic_provider import AnthropicProvider
+    from app.infrastructure.llm.providers.openai_provider import (
+        OpenAICompatibleProvider,
+    )
+
+    base_url = (payload.base_url or DEFAULT_URLS.get(payload.provider, "")).rstrip("/")
+    await validate_model_url(base_url)
+    supplied_key = payload.api_key.get_secret_value().strip()
+    key = supplied_key
+    used_saved_key = False
+    if not key:
+        if not payload.config_id:
+            raise ValidationError("请输入 API Key 后再测试")
+        row = await UserModelConfigService(db).owned(user_id, payload.config_id)
+        saved_url = (row.base_url or "").rstrip("/")
+        if row.provider != payload.provider or saved_url != base_url:
+            raise ValidationError(
+                "更换供应商或服务地址后需重新填写 API Key 进行测试，不能复用已保存密钥"
+            )
+        if not row.encrypted_key:
+            raise ValidationError("该配置没有已保存密钥，请填写 API Key 后再测试")
+        try:
+            key = cipher().decrypt(row.encrypted_key.encode()).decode()
+        except InvalidToken:
+            raise ValidationError(
+                "用户模型密钥无法解密，请检查主密钥或重新填写密钥"
+            ) from None
+        used_saved_key = True
+    provider = (
+        AnthropicProvider(key, base_url)
+        if payload.provider == "anthropic"
+        else OpenAICompatibleProvider(payload.provider, base_url, key)
+    )
+    try:
+        response = await provider.chat_completion(
+            payload.model,
+            [{"role": "user", "content": "Reply with OK."}],
+            max_tokens=16,
+        )
+    except Exception:
+        raise AppException(
+            "LLM_ERROR",
+            "模型连接测试失败，请检查供应商、密钥、服务地址和模型；输入内容已保留，未使用部署付费模型。",
+            502,
+        ) from None
+    return {
+        "provider": payload.provider,
+        "model": response.model or payload.model,
+        "connected": True,
+        "used_saved_key": used_saved_key,
+    }
