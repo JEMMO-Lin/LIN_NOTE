@@ -34,6 +34,18 @@ import type {
   TemplateField,
 } from "@/types";
 import { TemplatePreview } from "@/components/template-preview";
+import { TemplateScenarioLibrary } from "@/components/template-scenario-library";
+import { TemplateLibraryPreference } from "@/components/template-library-preference";
+import {
+  findSimilarScenarioTemplates,
+  getScenarioTemplate,
+  linkScenarioTemplate,
+  readScenarioInterests,
+  TEMPLATE_SCENARIOS,
+  unlinkScenarioTemplate,
+  type TemplateScenario,
+  type TemplateScenarioKey,
+} from "@/utils/template-library";
 
 const MAX_TEMPLATE_FIELDS = 12;
 const FIELD_NAME_PATTERN = /^[a-zA-Z][a-zA-Z0-9_]*$/;
@@ -117,8 +129,14 @@ function nextCustomFieldName(fields: TemplateField[]) {
 
 export function TemplatesView({
   knowledgeBases = [],
+  activeKnowledgeBaseId = null,
+  userId = null,
+  onKnowledgeBaseUpdated,
 }: {
   knowledgeBases?: KnowledgeBase[];
+  activeKnowledgeBaseId?: string | null;
+  userId?: string | null;
+  onKnowledgeBaseUpdated?: (item: KnowledgeBase) => void;
 }) {
   const { message } = App.useApp();
   const [items, setItems] = useState<SummaryTemplate[]>([]);
@@ -129,6 +147,13 @@ export function TemplatesView({
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState("");
   const [editing, setEditing] = useState<SummaryTemplate | null>(null);
+  const [scenarioSource, setScenarioSource] =
+    useState<TemplateScenario | null>(null);
+  const [scenarioFromSimilar, setScenarioFromSimilar] = useState(false);
+  const [similarPrompt, setSimilarPrompt] = useState<{
+    scenario: TemplateScenario;
+    candidates: SummaryTemplate[];
+  } | null>(null);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [maxLengthFocusRequest, setMaxLengthFocusRequest] = useState<{
     index: number;
@@ -164,8 +189,14 @@ export function TemplatesView({
     }
   };
 
-  const openEditor = (item?: SummaryTemplate) => {
+  const openEditor = (
+    item?: SummaryTemplate,
+    scenario?: TemplateScenario,
+    fromSimilar = false,
+  ) => {
     setEditing(item || null);
+    setScenarioSource(scenario || null);
+    setScenarioFromSimilar(fromSimilar && Boolean(item) && Boolean(scenario));
     setAdvancedOpen(false);
     setMaxLengthFocusRequest(null);
     setSaveError("");
@@ -178,15 +209,53 @@ export function TemplatesView({
             description: item.description || "",
             fields: item.fields.map((field) => ({ ...field })),
           }
-        : {
-            name: "",
-            description: "",
-            default_style: "medium",
-            is_default: false,
-            fields: DEFAULT_FIELDS.map((field) => ({ ...field })),
-          },
+        : scenario
+          ? {
+              name: scenario.name,
+              description: scenario.description,
+              default_style: scenario.default_style,
+              is_default: false,
+              fields: scenario.fields.map((field) => ({ ...field })),
+            }
+          : {
+              name: "",
+              description: "",
+              default_style: "medium",
+              is_default: false,
+              fields: DEFAULT_FIELDS.map((field) => ({ ...field })),
+            },
     );
     setOpen(true);
+  };
+
+  const selectScenario = (
+    scenario: TemplateScenario,
+    existing?: SummaryTemplate,
+  ) => {
+    if (existing) {
+      openEditor(existing, scenario);
+      return;
+    }
+    const candidates = findSimilarScenarioTemplates(items, scenario);
+    if (candidates.length) {
+      setSimilarPrompt({ scenario, candidates });
+      return;
+    }
+    openEditor(undefined, scenario);
+  };
+
+  const chooseSimilarExisting = (candidate: SummaryTemplate) => {
+    const prompt = similarPrompt;
+    if (!prompt) return;
+    setSimilarPrompt(null);
+    openEditor(candidate, prompt.scenario, true);
+  };
+
+  const saveAsNewFromSimilar = () => {
+    const prompt = similarPrompt;
+    if (!prompt) return;
+    setSimilarPrompt(null);
+    openEditor(undefined, prompt.scenario);
   };
 
   const revealInvalidMaxLength = (index: number) => {
@@ -251,6 +320,9 @@ export function TemplatesView({
       const result = editing
         ? await templateApi.update(editing.id, payload)
         : await templateApi.create(payload);
+      if (scenarioSource) {
+        linkScenarioTemplate(userId, scenarioSource.key, result.data.id);
+      }
       setItems((current) => {
         const withoutDefault = result.data.is_default
           ? current.map((item) => ({ ...item, is_default: false }))
@@ -277,12 +349,30 @@ export function TemplatesView({
   const remove = async (id: string) => {
     try {
       await templateApi.remove(id);
+      unlinkScenarioTemplate(userId, id);
       setItems((current) => current.filter((item) => item.id !== id));
       message.success("模板已删除");
     } catch (error) {
       message.error(error instanceof ApiError ? error.message : "删除失败");
     }
   };
+
+  const recommendedKeys = readScenarioInterests(userId);
+  const existingByKey = TEMPLATE_SCENARIOS.reduce<
+    Partial<Record<TemplateScenarioKey, SummaryTemplate>>
+  >((result, scenario) => {
+    const existing = getScenarioTemplate(items, scenario, userId);
+    if (existing) result[scenario.key] = existing;
+    return result;
+  }, {});
+  const similarByKey = TEMPLATE_SCENARIOS.reduce<
+    Partial<Record<TemplateScenarioKey, SummaryTemplate[]>>
+  >((result, scenario) => {
+    if (existingByKey[scenario.key]) return result;
+    const candidates = findSimilarScenarioTemplates(items, scenario);
+    if (candidates.length) result[scenario.key] = candidates;
+    return result;
+  }, {});
 
   useEffect(() => {
     if (loaded) return;
@@ -298,7 +388,7 @@ export function TemplatesView({
         <div>
           <Typography.Title>总结模板</Typography.Title>
           <Typography.Paragraph>
-            定义 AI 每次应该提取哪些字段，以及内容需要多详细。可勾选论文阅读等常用提取项，按需调整顺序和高级选项。
+            决定每次整理资料时 AI 提取哪些内容、输出需要多详细。可以从下方六种场景模板开始，对照输入输出示例后带入编辑器自定义；也可以为不同知识库设置偏好模板。
           </Typography.Paragraph>
         </div>
         <Button
@@ -311,81 +401,112 @@ export function TemplatesView({
         </Button>
       </div>
 
-      {loading ? (
-        <div className="template-grid">
-          {[1, 2, 3].map((value) => (
-            <div className="template-card" key={value}>
-              <Skeleton active />
-            </div>
-          ))}
+      <TemplateScenarioLibrary
+        existingByKey={existingByKey}
+        similarByKey={similarByKey}
+        recommendedKeys={recommendedKeys}
+        onSelectScenario={selectScenario}
+      />
+
+      <section
+        className="template-library-section template-mine-section"
+        aria-labelledby="my-templates-heading"
+      >
+        <div className="template-section-heading template-mine-heading">
+          <div>
+            <span className="template-section-eyebrow">我的模板</span>
+            <h2 id="my-templates-heading">已保存的模板</h2>
+            <p>
+              模板保存后可随时编辑或删除；个人默认模板只影响未设置知识库偏好的导入和重新整理，已有资料不会因模板修改而改变。
+            </p>
+          </div>
         </div>
-      ) : loadError ? (
-        <Alert
-          type="error"
-          showIcon
-          message="模板加载失败"
-          description={loadError}
-          action={<Button onClick={() => void load()}>重试读取模板</Button>}
-        />
-      ) : items.length ? (
-        <div className="template-grid">
-          {items.map((item) => (
-            <article className="template-card" key={item.id}>
-              <div className="template-card-top">
-                <span className="template-mark">
-                  {item.is_default ? <StarFilled /> : "✦"}
-                </span>
-                {item.is_default && <Tag bordered={false}>默认</Tag>}
+        {loading ? (
+          <div className="template-grid">
+            {[1, 2, 3].map((value) => (
+              <div className="template-card" key={value}>
+                <Skeleton active />
               </div>
-              <h3>{item.name}</h3>
-              <p>{item.description || "自定义知识整理字段"}</p>
-              <div className="template-fields">
-                {item.fields.map((field) => (
-                  <span key={field.name}>{field.label}</span>
-                ))}
-              </div>
-              <div className="template-footer">
-                <Tag bordered={false}>
-                  {item.default_style === "brief"
-                    ? "简明"
-                    : item.default_style === "detailed"
-                      ? "详细"
-                      : "中等"}
-                </Tag>
-                <span>
-                  <Button
-                    type="text"
-                    aria-label={`编辑模板：${item.name}`}
-                    icon={<EditOutlined />}
-                    onClick={() => openEditor(item)}
-                  />
-                  <Popconfirm
-                    title="删除这个模板？"
-                    okText="删除"
-                    cancelText="保留"
-                    onConfirm={() => remove(item.id)}
-                  >
+            ))}
+          </div>
+        ) : loadError ? (
+          <Alert
+            type="error"
+            showIcon
+            message="模板加载失败"
+            description={loadError}
+            action={<Button onClick={() => void load()}>重试读取模板</Button>}
+          />
+        ) : items.length ? (
+          <div className="template-grid">
+            {items.map((item) => (
+              <article className="template-card" key={item.id}>
+                <div className="template-card-top">
+                  <span className="template-mark">
+                    {item.is_default ? <StarFilled /> : "✦"}
+                  </span>
+                  {item.is_default && <Tag bordered={false}>默认</Tag>}
+                </div>
+                <h3>{item.name}</h3>
+                <p>{item.description || "自定义知识整理字段"}</p>
+                <div className="template-fields">
+                  {item.fields.map((field) => (
+                    <span key={field.name}>{field.label}</span>
+                  ))}
+                </div>
+                <div className="template-footer">
+                  <Tag bordered={false}>
+                    {item.default_style === "brief"
+                      ? "简明"
+                      : item.default_style === "detailed"
+                        ? "详细"
+                        : "中等"}
+                  </Tag>
+                  <span>
                     <Button
                       type="text"
-                      danger
-                      aria-label={`删除模板：${item.name}`}
-                      icon={<DeleteOutlined />}
+                      aria-label={`编辑模板：${item.name}`}
+                      icon={<EditOutlined />}
+                      onClick={() => openEditor(item)}
                     />
-                  </Popconfirm>
-                </span>
-              </div>
-            </article>
-          ))}
-        </div>
-      ) : (
-        <div className="content-empty">
-          <Empty description="还没有自定义模板">
-            <Button type="primary" onClick={() => openEditor()}>
-              创建第一个模板
-            </Button>
-          </Empty>
-        </div>
-      )}
+                    <Popconfirm
+                      title="删除这个模板？"
+                      okText="删除"
+                      cancelText="保留"
+                      onConfirm={() => remove(item.id)}
+                    >
+                      <Button
+                        type="text"
+                        danger
+                        aria-label={`删除模板：${item.name}`}
+                        icon={<DeleteOutlined />}
+                      />
+                    </Popconfirm>
+                  </span>
+                </div>
+              </article>
+            ))}
+          </div>
+        ) : (
+          <div className="content-empty">
+            <Empty description="还没有自定义模板">
+              <Button type="primary" onClick={() => openEditor()}>
+                创建第一个模板
+              </Button>
+            </Empty>
+          </div>
+        )}
+      </section>
+
+      <TemplateLibraryPreference
+        knowledgeBases={knowledgeBases}
+        activeKnowledgeBaseId={activeKnowledgeBaseId}
+        templates={items}
+        templatesLoaded={loaded}
+        templatesLoading={loading}
+        templatesError={loadError}
+        onKnowledgeBaseUpdated={onKnowledgeBaseUpdated}
+      />
 
       <Modal
         confirmLoading={saving}
@@ -416,6 +537,7 @@ export function TemplatesView({
           </>
         }
         width={1100}
+        className="template-editor-modal"
         destroyOnHidden
         forceRender
       >
@@ -432,6 +554,24 @@ export function TemplatesView({
               </Button>
             }
           />
+        )}
+        {scenarioSource && (
+          <div className="template-scenario-banner">
+            <strong>
+              {editing
+                ? scenarioFromSimilar
+                  ? `正在编辑与「${scenarioSource.name}」场景相似的已有模板`
+                  : `正在编辑已创建的「${scenarioSource.name}」模板`
+                : `基于「${scenarioSource.name}」场景创建`}
+            </strong>
+            <span>
+              {editing
+                ? scenarioFromSimilar
+                  ? "这是你明确选择编辑的已有模板，不会用场景字段自动覆盖原内容；保存后会更新该模板并关联到此场景，之后可直接从场景库打开，不会重复创建。"
+                  : "保存会更新这个已有模板，不会重复创建；字段标识和历史资料继续保留。"
+                : "已带入场景字段标识和示例结构，可修改模板名称、显示名称、顺序、详略或增删字段。默认不会替换个人默认模板，保存后才会用于后续导入和重新整理。"}
+            </span>
+          </div>
         )}
         <div className="template-editor-layout">
           <Form form={form} layout="vertical" requiredMark={false}>
@@ -754,6 +894,57 @@ export function TemplatesView({
             />
           )}
         </div>
+      </Modal>
+      <Modal
+        open={Boolean(similarPrompt)}
+        title="已有相似模板"
+        footer={null}
+        centered
+        width={620}
+        className="template-similar-modal"
+        onCancel={() => setSimilarPrompt(null)}
+        destroyOnHidden
+      >
+        {similarPrompt && (
+          <div className="template-similar-prompt">
+            <p>
+              现有模板中有与「{similarPrompt.scenario.name}」场景同名或字段相近的模板，但无法确认它来自该预设。请明确选择编辑已有模板，或另存为新模板；在你选择前不会自动覆盖已有模板，也不会自动创建。
+            </p>
+            <div
+              className="template-similar-list"
+              role="list"
+              aria-label="相似模板"
+            >
+              {similarPrompt.candidates.map((candidate) => (
+                <div
+                  className="template-similar-item"
+                  key={candidate.id}
+                  role="listitem"
+                >
+                  <div>
+                    <strong>{candidate.name}</strong>
+                    <span>
+                      {candidate.fields.length} 个字段：
+                      {candidate.fields.map((field) => field.label).join(" / ")}
+                    </span>
+                  </div>
+                  <Button
+                    aria-label={`编辑已有模板：${candidate.name}`}
+                    onClick={() => chooseSimilarExisting(candidate)}
+                  >
+                    编辑已有模板
+                  </Button>
+                </div>
+              ))}
+            </div>
+            <div className="template-similar-actions">
+              <Button onClick={() => setSimilarPrompt(null)}>取消</Button>
+              <Button type="primary" onClick={saveAsNewFromSimilar}>
+                另存新模板
+              </Button>
+            </div>
+          </div>
+        )}
       </Modal>
     </div>
   );

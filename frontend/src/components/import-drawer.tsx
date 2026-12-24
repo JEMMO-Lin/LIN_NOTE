@@ -2,7 +2,7 @@
 
 import { ModelSourceNotice } from "@/components/model-source-notice";
 
-import { useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   CopyOutlined,
   LinkOutlined,
@@ -26,9 +26,15 @@ import {
 } from "antd";
 import type { UploadFile } from "antd";
 
-import { ApiError, contentApi, templateApi } from "@/services/api";
+import {
+  ApiError,
+  contentApi,
+  knowledgeBaseApi,
+  templateApi,
+} from "@/services/api";
 import type { ContentItem, KnowledgeBase, SummaryTemplate } from "@/types";
 import { createBrowserCollectorBookmarklet } from "@/utils/browser-capture";
+import { getLibraryTemplatePreference } from "@/utils/template-library";
 import { TopicPicker } from "@/components/topic-picker";
 
 type ImportMode = "text" | "url" | "image" | "browser";
@@ -36,6 +42,12 @@ type ImportFeedback = {
   type: "error" | "warning";
   message: string;
   description?: string;
+};
+
+const STYLE_LABEL: Record<"brief" | "medium" | "detailed", string> = {
+  brief: "简明",
+  medium: "中等",
+  detailed: "详细",
 };
 
 const MAX_IMAGE_COUNT = 10;
@@ -63,6 +75,8 @@ type Props = {
   knowledgeBases?: KnowledgeBase[];
   onClose: () => void;
   onImported: (item: ContentItem) => void;
+  onOpenTemplates?: () => void;
+  onKnowledgeBaseUpdated?: (item: KnowledgeBase) => void;
 };
 
 export function ImportDrawer({
@@ -71,6 +85,8 @@ export function ImportDrawer({
   knowledgeBases = [],
   onClose,
   onImported,
+  onOpenTemplates,
+  onKnowledgeBaseUpdated,
 }: Props) {
   const { message } = App.useApp();
   const [form] = Form.useForm();
@@ -89,27 +105,84 @@ export function ImportDrawer({
   const [templateState, setTemplateState] = useState<
     "idle" | "loading" | "success" | "error"
   >("idle");
+  const [manualTemplateId, setManualTemplateId] = useState<string | undefined>();
+  const [manualStyleValue, setManualStyleValue] = useState<
+    string | undefined
+  >();
+  const [clearingPreference, setClearingPreference] = useState(false);
+  const [libraryOverrides, setLibraryOverrides] = useState<
+    Record<string, KnowledgeBase>
+  >({});
   const bookmarkletRef = useRef<HTMLAnchorElement>(null);
   const submittingRef = useRef(false);
+  const preferenceFixRef = useRef(false);
   const templateRequestSeq = useRef(0);
   const explicitStyleRef = useRef(false);
   const explicitTemplateRef = useRef(false);
-  const libraries =
-    knowledgeBases.length > 0
-      ? knowledgeBases
-      : knowledgeBase
-        ? [knowledgeBase]
-        : [];
+  const libraries = useMemo(
+    () =>
+      knowledgeBases.length > 0
+        ? knowledgeBases
+        : knowledgeBase
+          ? [knowledgeBase]
+          : [],
+    [knowledgeBases, knowledgeBase],
+  );
+  const effectiveLibraries = useMemo(
+    () =>
+      libraries.map((item) => libraryOverrides[item.id] || item),
+    [libraries, libraryOverrides],
+  );
   const targetKnowledgeBase =
-    libraries.find((kb) => kb.id === selectedKbId) ||
-    libraries.find((kb) => kb.id === knowledgeBase?.id) ||
-    libraries[0] ||
+    effectiveLibraries.find((kb) => kb.id === selectedKbId) ||
+    effectiveLibraries.find((kb) => kb.id === knowledgeBase?.id) ||
+    effectiveLibraries[0] ||
     null;
+  const targetKbIdRef = useRef<string | null>(targetKnowledgeBase?.id || null);
+  const librariesRef = useRef<KnowledgeBase[]>(effectiveLibraries);
+  useEffect(() => {
+    librariesRef.current = effectiveLibraries;
+    targetKbIdRef.current = targetKnowledgeBase?.id || null;
+  }, [effectiveLibraries, targetKnowledgeBase]);
+  const libraryPreferenceId = getLibraryTemplatePreference(targetKnowledgeBase);
+  const libraryPreferenceTemplate = libraryPreferenceId
+    ? templates.find((item) => item.id === libraryPreferenceId)
+    : undefined;
+  const templatePreferenceInvalid =
+    templateState === "success" &&
+    Boolean(libraryPreferenceId) &&
+    !libraryPreferenceTemplate;
+  const defaultTemplate = templates.find((item) => item.is_default);
+  const autoTemplate = libraryPreferenceId
+    ? libraryPreferenceTemplate
+    : defaultTemplate;
+  const manualTemplate = manualTemplateId
+    ? templates.find((item) => item.id === manualTemplateId)
+    : undefined;
+  const templateSourceLabel =
+    manualTemplateId
+      ? `手动选择：${manualTemplate?.name || "已选模板"}`
+      : templatePreferenceInvalid
+        ? "自动带入：当前知识库偏好已失效，未手选时不会导入"
+        : libraryPreferenceTemplate
+          ? `自动带入：当前知识库偏好「${libraryPreferenceTemplate.name}」`
+          : defaultTemplate
+            ? `自动带入：个人默认模板「${defaultTemplate.name}」`
+            : "自动：未设置知识库偏好或个人默认，使用系统默认结构";
+  const styleSourceLabel = manualStyleValue
+    ? manualStyleValue === "__default__"
+      ? "手动选择：跟随当前生效模板的默认详略"
+      : "手动选择：显式整理详略优先于模板默认"
+    : autoTemplate
+      ? `自动带入：沿用当前生效模板「${autoTemplate.name}」的默认详略（${STYLE_LABEL[autoTemplate.default_style]}）`
+      : "自动：沿用当前生效模板的默认详略";
 
   const reset = () => {
     templateRequestSeq.current += 1;
     explicitStyleRef.current = false;
     explicitTemplateRef.current = false;
+    preferenceFixRef.current = false;
+    targetKbIdRef.current = null;
     form.resetFields();
     setFileList([]);
     setMode("text");
@@ -119,6 +192,62 @@ export function ImportDrawer({
     setAdvancedKeys([]);
     setTemplates([]);
     setTemplateState("idle");
+    setManualTemplateId(undefined);
+    setManualStyleValue(undefined);
+    setClearingPreference(false);
+    setLibraryOverrides({});
+  };
+
+  const applyTemplateDefaultsTo = (
+    kb: KnowledgeBase | null,
+    availableTemplates: SummaryTemplate[],
+  ) => {
+    if (explicitTemplateRef.current) return;
+    const prefId = getLibraryTemplatePreference(kb);
+    if (prefId) {
+      const preferred = availableTemplates.find((item) => item.id === prefId);
+      if (preferred) {
+        form.setFieldValue("template_id", preferred.id);
+        if (!explicitStyleRef.current) {
+          form.setFieldValue("summary_style", preferred.default_style);
+        }
+        return;
+      }
+      // 失效的库偏好不能静默落到个人默认；交给后端与界面明确提示，除非用户手动选择模板。
+      form.setFieldValue("template_id", undefined);
+      if (!explicitStyleRef.current) {
+        form.setFieldValue("summary_style", undefined);
+      }
+      return;
+    }
+    const fallback = availableTemplates.find((item) => item.is_default);
+    if (fallback) {
+      form.setFieldValue("template_id", fallback.id);
+      if (!explicitStyleRef.current) {
+        form.setFieldValue("summary_style", fallback.default_style);
+      }
+      return;
+    }
+    form.setFieldValue("template_id", undefined);
+    if (
+      !explicitStyleRef.current &&
+      form.getFieldValue("summary_style") !== undefined
+    ) {
+      form.setFieldValue("summary_style", undefined);
+    }
+  };
+
+  const applyTemplateDefaults = (
+    libraryId: string,
+    availableTemplates: SummaryTemplate[],
+    overrideKb?: KnowledgeBase | null,
+  ) => {
+    if (explicitTemplateRef.current) return;
+    const kb =
+      overrideKb !== undefined
+        ? overrideKb
+        : librariesRef.current.find((item) => item.id === libraryId) || null;
+    applyTemplateDefaultsTo(kb, availableTemplates);
   };
 
   const loadTemplates = async () => {
@@ -129,20 +258,7 @@ export function ImportDrawer({
       if (requestId !== templateRequestSeq.current) return;
       setTemplates(result.data);
       setTemplateState("success");
-      const defaultTemplate = result.data.find((item) => item.is_default);
-      if (defaultTemplate) {
-        if (!explicitTemplateRef.current) {
-          form.setFieldValue("template_id", defaultTemplate.id);
-        }
-        if (!explicitStyleRef.current) {
-          form.setFieldValue("summary_style", defaultTemplate.default_style);
-        }
-      } else if (
-        !explicitStyleRef.current &&
-        form.getFieldValue("summary_style") !== undefined
-      ) {
-        form.setFieldValue("summary_style", undefined);
-      }
+      applyTemplateDefaults(targetKbIdRef.current || "", result.data);
     } catch {
       if (requestId !== templateRequestSeq.current) return;
       setTemplateState("error");
@@ -152,8 +268,54 @@ export function ImportDrawer({
   const selectTargetLibrary = (id: string) => {
     if (!targetKnowledgeBase || id === targetKnowledgeBase.id) return;
     setSelectedKbId(id);
+    targetKbIdRef.current = id;
     form.setFieldValue("collection_topic_id", null);
     setFeedback(null);
+    if (!explicitTemplateRef.current) {
+      form.setFieldValue("template_id", undefined);
+      if (!explicitStyleRef.current) {
+        form.setFieldValue("summary_style", undefined);
+      }
+      if (templateState === "success") {
+        applyTemplateDefaults(id, templates);
+      }
+    }
+  };
+
+  const clearInvalidPreference = async () => {
+    if (!targetKnowledgeBase || preferenceFixRef.current) return;
+    const targetId = targetKnowledgeBase.id;
+    preferenceFixRef.current = true;
+    setClearingPreference(true);
+    setFeedback(null);
+    try {
+      const result = await knowledgeBaseApi.update(targetId, {
+        summary_template_id: null,
+      });
+      setLibraryOverrides((current) => ({
+        ...current,
+        [result.data.id]: result.data,
+      }));
+      onKnowledgeBaseUpdated?.(result.data);
+      librariesRef.current = librariesRef.current.map((item) =>
+        item.id === result.data.id ? result.data : item,
+      );
+      if (templateState === "success") {
+        applyTemplateDefaults(targetId, templates, result.data);
+      }
+      message.success("已清除失效的知识库偏好，将跟随个人默认模板");
+    } catch (error) {
+      const detail = errorMessage(error);
+      setFeedback({
+        type: "error",
+        message: "清除知识库偏好失败",
+        description: detail,
+      });
+      message.error(detail);
+    } finally {
+      preferenceFixRef.current = false;
+      setClearingPreference(false);
+    }
   };
 
   const submit = async () => {
@@ -165,6 +327,24 @@ export function ImportDrawer({
     const destinationKb = targetKnowledgeBase;
     if (!destinationKb) {
       message.info("请先创建一个知识库");
+      return;
+    }
+    const manualTemplateReady =
+      mode === "text" &&
+      Boolean(
+        explicitTemplateRef.current &&
+          manualTemplateId &&
+          templates.some((item) => item.id === manualTemplateId),
+      );
+    if (templatePreferenceInvalid && !manualTemplateReady) {
+      setFeedback({
+        type: "error",
+        message: "当前知识库的偏好模板已失效",
+        description:
+          mode === "text"
+            ? "请先在“更多整理选项”中手动选择有效模板，或清除/更换知识库偏好后再导入。本次未保存资料，也未调用模型。"
+            : "请先清除或更换知识库偏好后再导入。本次未保存资料，也未调用模型。",
+      });
       return;
     }
     setFeedback(null);
@@ -182,16 +362,26 @@ export function ImportDrawer({
           "summary_style",
           "template_id",
         ]);
+        // 自动带入只用于界面提示；只有用户手动选择的模板/详略才作为显式参数提交，
+        // 其余交由后端按“知识库偏好 → 个人默认 → 系统默认”解析。
+        const explicitTemplateId = explicitTemplateRef.current
+          ? templates.some((item) => item.id === values.template_id)
+            ? values.template_id
+            : undefined
+          : undefined;
+        const explicitSummaryStyle =
+          explicitStyleRef.current &&
+          values.summary_style &&
+          values.summary_style !== "__default__"
+            ? values.summary_style
+            : undefined;
         const result = await contentApi.importText({
           kb_id: destinationKb.id,
           title: common.title.trim(),
           collection_topic_id: common.collection_topic_id || null,
           text: values.text.trim(),
-          summary_style:
-            values.summary_style && values.summary_style !== "__default__"
-              ? values.summary_style
-              : undefined,
-          template_id: values.template_id || undefined,
+          summary_style: explicitSummaryStyle,
+          template_id: explicitTemplateId,
         });
         onImported(result.data);
       } else if (mode === "url") {
@@ -380,9 +570,11 @@ export function ImportDrawer({
         onValuesChange={(changedValues) => {
           if (changedValues.summary_style !== undefined) {
             explicitStyleRef.current = true;
+            setManualStyleValue(changedValues.summary_style);
           }
-          if ("template_id" in changedValues) {
+          if (changedValues.template_id) {
             explicitTemplateRef.current = true;
+            setManualTemplateId(changedValues.template_id);
           }
           setFeedback(null);
         }}
@@ -508,7 +700,7 @@ export function ImportDrawer({
                     value={targetKnowledgeBase.id}
                     onChange={selectTargetLibrary}
                     disabled={loading}
-                    options={libraries.map((kb) => ({
+                    options={effectiveLibraries.map((kb) => ({
                       value: kb.id,
                       label: kb.name,
                     }))}
@@ -539,8 +731,40 @@ export function ImportDrawer({
             </p>
             {mode !== "text" && (
               <p className="import-destination-note">
-                当前导入方式沿用系统默认总结模板与整理详略，保存后开始提炼。
+                当前导入方式沿用所选知识库的偏好模板；未设置偏好时使用个人默认模板与整理详略，保存后开始提炼。
               </p>
+            )}
+            {templatePreferenceInvalid && (
+              <div
+                className="import-template-preference-warning"
+                role="alert"
+              >
+                <span>
+                  {mode === "text"
+                    ? "当前知识库的偏好模板已失效，未手动选择模板时不会静默改用个人默认，也不会在修复前保存资料；可在“更多整理选项”中手动选择有效模板绕过，或清除/更换知识库偏好。"
+                    : "当前知识库的偏好模板已失效，不会静默改用个人默认，也不会在修复前保存资料；请先清除或更换知识库偏好。"}
+                </span>
+                <span className="import-template-preference-actions">
+                  <Button
+                    size="small"
+                    disabled={clearingPreference}
+                    aria-busy={clearingPreference || undefined}
+                    icon={
+                      clearingPreference ? (
+                        <LoadingOutlined spin aria-hidden="true" />
+                      ) : undefined
+                    }
+                    onClick={() => void clearInvalidPreference()}
+                  >
+                    清除失效偏好
+                  </Button>
+                  {onOpenTemplates && (
+                    <Button size="small" onClick={onOpenTemplates}>
+                      前往总结模板
+                    </Button>
+                  )}
+                </span>
+              </div>
             )}
           </section>
         )}
@@ -644,12 +868,13 @@ export function ImportDrawer({
                     <Form.Item
                       name="summary_style"
                       label="整理详略"
-                      extra="未手动选择时，沿用默认总结模板的整理详略。"
+                      extra={<span className="import-option-source">{styleSourceLabel}。自动详略会随目标库重算；手动选择优先于模板默认。</span>}
                     >
                       <Segmented
                         block
-                        onChange={() => {
+                        onChange={(value) => {
                           explicitStyleRef.current = true;
+                          setManualStyleValue(String(value));
                         }}
                         options={[
                           { label: "跟随默认", value: "__default__" },
@@ -659,30 +884,48 @@ export function ImportDrawer({
                         ]}
                       />
                     </Form.Item>
-                    <Form.Item name="template_id" label="总结模板">
+                    <Form.Item
+                      name="template_id"
+                      label="总结模板"
+                      extra={<span className="import-option-source">{templateSourceLabel}。自动模板仅作界面预选，切库会按新库重算，提交时由后端按“知识库偏好 → 个人默认 → 系统默认”解析；手动选择才作为显式模板提交。</span>}
+                    >
                       <Select
+                        aria-label="总结模板"
                         allowClear
                         loading={templateState === "loading"}
                         disabled={templateState === "loading"}
                         placeholder={
                           templateState === "loading"
                             ? "正在读取模板…"
-                            : "使用系统默认结构"
+                            : templatePreferenceInvalid
+                              ? "偏好模板已失效，请选择模板或处理偏好"
+                              : "自动：按知识库偏好或个人默认"
                         }
                         options={templates.map((item) => ({
                           value: item.id,
                           label: item.name,
                         }))}
                         onChange={(id) => {
-                          explicitTemplateRef.current = true;
                           const selected = templates.find(
                             (item) => item.id === id,
                           );
                           if (selected) {
+                            explicitTemplateRef.current = true;
                             explicitStyleRef.current = true;
+                            setManualTemplateId(selected.id);
+                            setManualStyleValue(selected.default_style);
                             form.setFieldValue(
                               "summary_style",
                               selected.default_style,
+                            );
+                          } else {
+                            explicitTemplateRef.current = false;
+                            explicitStyleRef.current = false;
+                            setManualTemplateId(undefined);
+                            setManualStyleValue(undefined);
+                            applyTemplateDefaults(
+                              targetKbIdRef.current || "",
+                              templates,
                             );
                           }
                         }}
@@ -692,7 +935,7 @@ export function ImportDrawer({
                   {templateState === "error" && (
                     <div className="import-template-error" role="alert">
                       <span>
-                        总结模板加载失败，将使用系统默认模板与整理详略。
+                        总结模板加载失败，将由后端按知识库偏好或个人默认模板与整理详略处理。
                       </span>
                       <Button
                         size="small"

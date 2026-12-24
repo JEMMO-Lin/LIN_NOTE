@@ -2,7 +2,7 @@
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.exceptions import NotFoundError, PermissionError
+from app.core.exceptions import NotFoundError, PermissionError, ValidationError
 from app.models.summary_template import SummaryTemplate
 from app.schemas.summary_template import SummaryTemplateCreate, SummaryTemplateUpdate
 
@@ -27,15 +27,37 @@ class TemplateService:
         return {"result": result, "content_title": item.title, "saved_to_material": False, "configuration_source": getattr(ai.llm, "source", "unknown"), "configuration_label": getattr(ai.llm, "configuration_label", None)}
 
     async def resolve_processing_options(
-        self, user_id: str, template_id: str | None = None, style: str | None = None
+        self,
+        user_id: str,
+        template_id: str | None = None,
+        style: str | None = None,
+        kb_id: str | None = None,
     ) -> tuple[str, list[dict] | None]:
-        """显式模板优先，否则使用用户默认模板；显式详略优先于模板默认值。"""
+        """手动模板优先于知识库偏好，再到用户默认模板；显式详略优先于模板默认值。"""
+        template = None
         if template_id:
             template = await self.get_template(user_id, template_id)
         else:
-            template = await self.db.scalar(select(SummaryTemplate).where(
-                SummaryTemplate.user_id == user_id, SummaryTemplate.is_default.is_(True)
-            ))
+            if kb_id:
+                from app.services.knowledge_base_service import KnowledgeBaseService
+
+                kb = await KnowledgeBaseService(self.db).get_kb(user_id, kb_id)
+                preference = (kb.settings or {}).get("summary_template_id")
+                if preference is not None:
+                    if not isinstance(preference, str) or not preference.strip():
+                        raise ValidationError(
+                            "该知识库的偏好总结模板已失效，请在总结模板页重新选择或清除偏好"
+                        )
+                    try:
+                        template = await self.get_template(user_id, preference)
+                    except (NotFoundError, PermissionError):
+                        raise ValidationError(
+                            "该知识库的偏好总结模板已失效，请在总结模板页重新选择或清除偏好"
+                        ) from None
+            if template is None:
+                template = await self.db.scalar(select(SummaryTemplate).where(
+                    SummaryTemplate.user_id == user_id, SummaryTemplate.is_default.is_(True)
+                ))
         return (
             style or (template.default_style if template else "medium"),
             template.fields if template else None,
@@ -80,7 +102,7 @@ class TemplateService:
                 for field in data["fields"]
             ]
         if data.get("is_default"):
-            await self._clear_default(user_id)
+            await self._clear_default(user_id, exclude_template_id=template_id)
         for key, value in data.items():
             setattr(item, key, value)
         await self.db.flush()
@@ -92,9 +114,11 @@ class TemplateService:
         await self.db.delete(item)
         await self.db.flush()
 
-    async def _clear_default(self, user_id: str) -> None:
-        await self.db.execute(
-            update(SummaryTemplate)
-            .where(SummaryTemplate.user_id == user_id)
-            .values(is_default=False)
-        )
+    async def _clear_default(
+        self, user_id: str, exclude_template_id: str | None = None
+    ) -> None:
+        statement = update(SummaryTemplate).where(SummaryTemplate.user_id == user_id)
+        if exclude_template_id is not None:
+            # 保留正在设置为默认的目标行，避免批量 UPDATE 与身份映射中的目标对象状态不一致。
+            statement = statement.where(SummaryTemplate.id != exclude_template_id)
+        await self.db.execute(statement.values(is_default=False))

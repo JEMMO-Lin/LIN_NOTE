@@ -40,6 +40,13 @@ import {
   type Folder,
 } from "@/services/api";
 import { useAppStore } from "@/stores/app-store";
+import {
+  hasCompletedOnboarding,
+  markOnboardingDone,
+  saveScenarioInterests,
+  TEMPLATE_SCENARIOS,
+  type TemplateScenarioKey,
+} from "@/utils/template-library";
 import type {
   KnowledgeBase,
   KnowledgeBaseStats,
@@ -380,6 +387,9 @@ export function Workspace() {
     null,
   );
   const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const [onboardingInterests, setOnboardingInterests] = useState<
+    TemplateScenarioKey[]
+  >([]);
   const [proposalRequest, setProposalRequest] = useState<{
     kbId: string;
     jobId: string;
@@ -595,12 +605,19 @@ export function Workspace() {
   useEffect(() => {
     if (!hydrated || !token) return;
     const task = window.setTimeout(() => {
-      setOnboardingOpen(
-        window.localStorage.getItem("knowflow-onboarding-done") !== "true",
-      );
+      setOnboardingOpen(!hasCompletedOnboarding(user?.id));
     }, 0);
     return () => window.clearTimeout(task);
-  }, [hydrated, token]);
+  }, [hydrated, token, user?.id]);
+
+  const finishOnboarding = (saveSelections: boolean) => {
+    markOnboardingDone(user?.id);
+    if (saveSelections) {
+      saveScenarioInterests(user?.id, onboardingInterests);
+    }
+    setOnboardingOpen(false);
+    setOnboardingInterests([]);
+  };
 
   const openCreateKb = (folderId?: string | null) => {
     setEditingKb(null);
@@ -1067,7 +1084,12 @@ export function Workspace() {
                 />
               )}
               {view === "templates" && (
-                <TemplatesView knowledgeBases={knowledgeBases} />
+                <TemplatesView
+                  knowledgeBases={knowledgeBases}
+                  activeKnowledgeBaseId={activeKnowledgeBaseId}
+                  userId={user?.id || null}
+                  onKnowledgeBaseUpdated={mergeKnowledgeBase}
+                />
               )}
               {view === "export" && (
                 <ExportView knowledgeBases={knowledgeBases} />
@@ -1177,6 +1199,11 @@ export function Workspace() {
         knowledgeBases={knowledgeBases}
         onClose={() => setImportOpen(false)}
         onImported={refreshData}
+        onOpenTemplates={() => {
+          setImportOpen(false);
+          changeView("templates");
+        }}
+        onKnowledgeBaseUpdated={mergeKnowledgeBase}
       />
       <ContentDetailDrawer
         key={selectedContentId}
@@ -1190,9 +1217,11 @@ export function Workspace() {
         title={null}
         footer={null}
         closable={false}
+        maskClosable={false}
         centered
         width={680}
         className="onboarding-modal"
+        onCancel={() => finishOnboarding(false)}
       >
         <span className="onboarding-mark">
           <BulbOutlined />
@@ -1220,17 +1249,53 @@ export function Workspace() {
             </span>
           </article>
         </div>
-        <Button
-          type="primary"
-          size="large"
-          onClick={() => {
-            window.localStorage.setItem("knowflow-onboarding-done", "true");
-            setOnboardingOpen(false);
-            if (!knowledgeBases.length) openCreateKb();
-          }}
-        >
-          {knowledgeBases.length ? "开始探索" : "创建你的第一个知识库"}
-        </Button>
+        <div className="onboarding-interests">
+          <strong>你主要想整理什么？（可选）</strong>
+          <p>
+            可多选，仅用于在总结模板库标记相关场景；不选也能直接开始，不会强制填写画像，也不会自动调用模型。
+          </p>
+          <div
+            className="onboarding-interest-options"
+            role="group"
+            aria-label="可选：你主要想整理什么"
+          >
+            {TEMPLATE_SCENARIOS.map((scenario) => {
+              const selected = onboardingInterests.includes(scenario.key);
+              return (
+                <button
+                  type="button"
+                  key={scenario.key}
+                  className={`onboarding-interest-option ${selected ? "selected" : ""}`}
+                  aria-pressed={selected}
+                  onClick={() =>
+                    setOnboardingInterests((current) =>
+                      current.includes(scenario.key)
+                        ? current.filter((key) => key !== scenario.key)
+                        : [...current, scenario.key],
+                    )
+                  }
+                >
+                  {scenario.name}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+        <div className="onboarding-actions">
+          <Button size="large" onClick={() => finishOnboarding(false)}>
+            跳过引导
+          </Button>
+          <Button
+            type="primary"
+            size="large"
+            onClick={() => {
+              finishOnboarding(true);
+              if (!knowledgeBases.length) openCreateKb();
+            }}
+          >
+            {knowledgeBases.length ? "开始探索" : "创建你的第一个知识库"}
+          </Button>
+        </div>
       </Modal>
     </main>
   );

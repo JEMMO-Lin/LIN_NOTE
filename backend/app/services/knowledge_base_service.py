@@ -61,6 +61,22 @@ class KnowledgeBaseService:
         kb = await self.get_kb(user_id, kb_id)
         values = payload.model_dump(exclude_unset=True)
         expected = values.pop("expected_version", None)
+        template_id_provided = "summary_template_id" in values
+        template_id = values.pop("summary_template_id", None)
+        if template_id_provided:
+            if template_id is not None:
+                from app.services.template_service import TemplateService
+                await TemplateService(self.db).get_template(user_id, template_id)
+            next_settings = dict(
+                values.get("settings")
+                if values.get("settings") is not None
+                else (kb.settings or {})
+            )
+            if template_id is None:
+                next_settings.pop("summary_template_id", None)
+            else:
+                next_settings["summary_template_id"] = template_id
+            values["settings"] = next_settings
         if "folder_id" in values:
             from app.services.folder_service import FolderService
             from app.core.exceptions import AppException

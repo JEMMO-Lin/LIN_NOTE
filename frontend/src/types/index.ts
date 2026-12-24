@@ -45,6 +45,7 @@ export type KnowledgeBaseInput = {
   description?: string;
   category?: string;
   tags?: string[];
+  summary_template_id?: string | null;
 };
 
 export type KnowledgeBaseStats = {

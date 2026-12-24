@@ -3488,8 +3488,6 @@ test("import drawer puts content first, folds defaults, preserves failed input a
     title: "跨库导入资料",
     collection_topic_id: "topic-two",
     text: "这是一段用于跨库导入的正文。",
-    summary_style: "detailed",
-    template_id: "tpl-default",
   });
   expect(textCalls[1]).toEqual(textCalls[0]);
   await expect(page.locator(".ant-drawer-open")).toHaveCount(0);
@@ -4293,10 +4291,8 @@ test("import drawer quick submit before templates load keeps backend default sty
   await drawer.getByLabel("正文").fill("模板加载后提交的正文。");
   await drawer.getByRole("button", { name: "保存并整理", exact: true }).click();
   await expect.poll(() => textCalls.length).toBe(2);
-  expect(textCalls[1]).toMatchObject({
-    summary_style: "detailed",
-    template_id: "tpl-default",
-  });
+  expect(textCalls[1]).not.toHaveProperty("summary_style");
+  expect(textCalls[1]).not.toHaveProperty("template_id");
 });
 
 test("import drawer preserves explicit style when templates arrive late", async ({
@@ -4353,10 +4349,8 @@ test("import drawer preserves explicit style when templates arrive late", async 
   await drawer.getByLabel("正文").fill("显式选择简明后模板才返回。");
   await drawer.getByRole("button", { name: "保存并整理", exact: true }).click();
   await expect.poll(() => textCalls.length).toBe(1);
-  expect(textCalls[0]).toMatchObject({
-    summary_style: "brief",
-    template_id: "tpl-default",
-  });
+  expect(textCalls[0]).toMatchObject({ summary_style: "brief" });
+  expect(textCalls[0]).not.toHaveProperty("template_id");
 });
 
 test("import drawer retries template loading failure and then uses loaded defaults", async ({
@@ -4410,10 +4404,8 @@ test("import drawer retries template loading failure and then uses loaded defaul
   await drawer.getByLabel("正文").fill("重试加载模板后再提交。");
   await drawer.getByRole("button", { name: "保存并整理", exact: true }).click();
   await expect.poll(() => textCalls.length).toBe(1);
-  expect(textCalls[0]).toMatchObject({
-    summary_style: "detailed",
-    template_id: "tpl-default",
-  });
+  expect(textCalls[0]).not.toHaveProperty("summary_style");
+  expect(textCalls[0]).not.toHaveProperty("template_id");
 });
 
 test("overview separates current material result from old failed structure task", async ({
@@ -11709,9 +11701,9 @@ test("saved template fields and defaults stay consistent with preview and import
   expect(textImports[0]).toMatchObject({
     kb_id: kb.id,
     title: "论文阅读资料",
-    template_id: "tpl-saved",
-    summary_style: "detailed",
   });
+  expect(textImports[0]).not.toHaveProperty("template_id");
+  expect(textImports[0]).not.toHaveProperty("summary_style");
   expect(previewPayloads.length).toBe(1);
 });
 
@@ -15113,4 +15105,1220 @@ test("settings page stays keyboard operable without overflow at 320px", async ({
   });
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
+});
+
+async function openAntSelect(page: Page, label: string) {
+  const combobox = page.getByRole("combobox", { name: label, exact: true });
+  await combobox
+    .locator("xpath=ancestor::div[contains(@class,'ant-select-selector')][1]")
+    .click();
+  return combobox;
+}
+
+async function chooseAntOption(
+  page: Page,
+  label: string,
+  optionTitle: string,
+) {
+  await openAntSelect(page, label);
+  await page
+    .locator(".ant-select-dropdown:visible")
+    .getByTitle(optionTitle, { exact: true })
+    .and(page.locator(".ant-select-item-option:visible"))
+    .click();
+}
+
+const templateFixtureBase = {
+  user_id: "user-one",
+  description: "",
+  created_at: stamp,
+  updated_at: stamp,
+};
+
+test("template scenario library shows six examples, preserves field keys, avoids duplicate creation and reopens customized templates", async ({
+  page,
+}) => {
+  const legacyDefault = {
+    ...templateFixtureBase,
+    id: "tpl-legacy-default",
+    name: "旧版默认模板",
+    fields: [
+      { name: "old_field", label: "旧字段", required: true, max_length: null },
+    ],
+    default_style: "detailed",
+    is_default: true,
+  };
+  const storedTemplates: Array<Record<string, unknown>> = [legacyDefault];
+  const createPayloads: Array<Record<string, unknown>> = [];
+  const modelRequests: string[] = [];
+  page.on("request", (request) => {
+    const url = request.url();
+    if (
+      url.includes("/templates/preview") ||
+      url.includes("/llm/test") ||
+      url.includes("/points/ask") ||
+      (request.method() !== "GET" &&
+        (url.includes("/organization/") || url.includes("/contents/") && !url.includes("/contents/text")))
+    ) {
+      modelRequests.push(`${request.method()} ${url}`);
+    }
+  });
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [] },
+    knowledgePointsByKb: { [kb.id]: 0 },
+    jobsByKb: { [kb.id]: [] },
+    intercept: async ({ path, method, payload, respond }) => {
+      if (path === "/templates" && method === "GET") {
+        await respond(storedTemplates);
+        return "handled";
+      }
+      if (path === "/templates" && method === "POST") {
+        const body = structuredClone(payload as Record<string, unknown>);
+        createPayloads.push(body);
+        const saved = {
+          ...templateFixtureBase,
+          id: "tpl-scenario-created",
+          ...body,
+        };
+        storedTemplates.push(saved);
+        await respond(saved);
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  const sidebar = page.getByRole("complementary", { name: "工作区导航" });
+  await sidebar.getByRole("button", { name: "总结模板", exact: true }).click();
+  await expect(page.locator(".scenario-grid")).toBeVisible();
+  await expect(page.locator(".scenario-card")).toHaveCount(6);
+  for (const name of [
+    "学习笔记",
+    "艺术设计笔记",
+    "编程技术笔记",
+    "工作项目记录",
+    "阅读研究笔记",
+    "生活实用记录",
+  ]) {
+    await expect(
+      page
+        .locator(".scenario-card")
+        .filter({ has: page.locator("h3", { hasText: name }) }),
+    ).toBeVisible();
+  }
+  const learningCard = page
+    .locator(".scenario-card")
+    .filter({ has: page.locator("h3", { hasText: "学习笔记" }) });
+  await expect(learningCard).toContainText("输入示例");
+  await expect(learningCard).toContainText("输出示例");
+  await expect(learningCard).toContainText("光合作用");
+  await expect(learningCard).toContainText("复习问题");
+  await expect(
+    page.locator(".template-card").filter({ hasText: "旧版默认模板" }),
+  ).toBeVisible();
+  expect(modelRequests).toEqual([]);
+
+  await page
+    .getByRole("button", { name: "使用场景创建模板：学习笔记", exact: true })
+    .click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.locator("#name")).toHaveValue("学习笔记");
+  await expect(dialog.locator(".template-scenario-banner")).toContainText(
+    "基于「学习笔记」场景创建",
+  );
+  await expect(
+    dialog.getByRole("checkbox", { name: "设为默认模板", exact: true }),
+  ).not.toBeChecked();
+  await expect(dialog.locator(".template-field-row")).toHaveCount(4);
+  const advancedToggle = dialog.getByRole("button", { name: /高级编辑/ });
+  await advancedToggle.focus();
+  await page.keyboard.press("Enter");
+  const advancedPanel = dialog.locator("#template-advanced-fields");
+  await expect(advancedPanel).toBeVisible();
+  const identifiers = await advancedPanel
+    .locator(".template-advanced-name input")
+    .evaluateAll((inputs) =>
+      inputs.map((input) => (input as HTMLInputElement).value),
+    );
+  expect(identifiers).toEqual([
+    "summary",
+    "key_concepts",
+    "examples",
+    "review_questions",
+  ]);
+  await dialog.locator("#name").fill("我的学习笔记");
+  await dialog
+    .locator(".template-field-row")
+    .first()
+    .locator("input")
+    .fill("一句话摘要");
+  await dialog.getByRole("button", { name: "保存模板", exact: true }).click();
+  await expect(dialog).toBeHidden();
+  expect(createPayloads).toHaveLength(1);
+  expect(createPayloads[0]).toMatchObject({
+    name: "我的学习笔记",
+    is_default: false,
+    default_style: "medium",
+  });
+  const savedFields = createPayloads[0].fields as Array<
+    Record<string, unknown>
+  >;
+  expect(savedFields.map((field) => field.name)).toEqual([
+    "summary",
+    "key_concepts",
+    "examples",
+    "review_questions",
+  ]);
+  expect(savedFields[0].label).toBe("一句话摘要");
+  await expect(
+    page.locator(".template-card").filter({ hasText: "我的学习笔记" }),
+  ).toBeVisible();
+  await expect(
+    page.locator(".template-card").filter({ hasText: "旧版默认模板" }),
+  ).toContainText("默认");
+  await expect(learningCard).toContainText("已创建");
+  await page
+    .getByRole("button", { name: "编辑已创建模板：学习笔记", exact: true })
+    .click();
+  await expect(dialog.locator("#name")).toHaveValue("我的学习笔记");
+  await expect(dialog.locator(".template-scenario-banner")).toContainText(
+    "正在编辑已创建的「学习笔记」模板",
+  );
+  await expect(
+    dialog.locator(".template-field-row").first().locator("input"),
+  ).toHaveValue("一句话摘要");
+  await dialog.getByRole("button", { name: /取\s*消/ }).click();
+  await expect(dialog).toBeHidden();
+  expect(createPayloads).toHaveLength(1);
+  expect(modelRequests).toEqual([]);
+
+  await page.reload();
+  await expect(page.locator(".overview-hero h1")).toContainText(kb.name);
+  await page
+    .getByRole("complementary", { name: "工作区导航" })
+    .getByRole("button", { name: "总结模板", exact: true })
+    .click();
+  await expect(page.locator(".scenario-grid")).toBeVisible();
+  const reopenedScenarioCard = page
+    .locator(".scenario-card")
+    .filter({ has: page.locator("h3", { hasText: "学习笔记" }) });
+  await expect(reopenedScenarioCard).toContainText("已创建");
+  await page
+    .getByRole("button", { name: "编辑已创建模板：学习笔记", exact: true })
+    .click();
+  await expect(dialog.locator("#name")).toHaveValue("我的学习笔记");
+  await expect(
+    dialog.locator(".template-field-row").first().locator("input"),
+  ).toHaveValue("一句话摘要");
+  expect(createPayloads).toHaveLength(1);
+  expect(modelRequests).toEqual([]);
+});
+
+test("library template preference selects, clears, switches, retries and flags invalid templates", async ({
+  page,
+}) => {
+  const preferenceTemplates = [
+    {
+      ...templateFixtureBase,
+      id: "tpl-default",
+      name: "旧版默认模板",
+      fields: [
+        { name: "summary", label: "摘要", required: true, max_length: 300 },
+      ],
+      default_style: "detailed",
+      is_default: true,
+    },
+    {
+      ...templateFixtureBase,
+      id: "tpl-research",
+      name: "研究模板",
+      fields: [
+        { name: "question", label: "研究问题", required: true, max_length: 300 },
+      ],
+      default_style: "detailed",
+      is_default: false,
+    },
+    {
+      ...templateFixtureBase,
+      id: "tpl-library",
+      name: "库偏好模板",
+      fields: [
+        { name: "lesson", label: "库偏好字段", required: true, max_length: 300 },
+      ],
+      default_style: "brief",
+      is_default: false,
+    },
+  ];
+  const libraries: MockKb[] = [
+    { ...kb, settings: { keep: "yes" } },
+    {
+      ...kbTwo,
+      settings: { summary_template_id: "tpl-research", keep: "two" },
+    },
+    {
+      ...kb,
+      id: "kb-invalid",
+      name: "失效偏好库",
+      settings: { summary_template_id: "tpl-deleted", keep: "three" },
+    },
+  ];
+  const patchCalls: Array<{ kbId: string; body: Record<string, unknown> }> =
+    [];
+  let failNext = false;
+  await mockP0Workspace(page, {
+    kbs: libraries,
+    contentsByKb: { [kb.id]: [], [kbTwo.id]: [], "kb-invalid": [] },
+    knowledgePointsByKb: { [kb.id]: 0 },
+    jobsByKb: {},
+    intercept: async ({ path, method, payload, respond, route }) => {
+      if (path === "/templates" && method === "GET") {
+        await respond(preferenceTemplates);
+        return "handled";
+      }
+      const kbMatch = path.match(/^\/kb\/([^/]+)$/);
+      if (kbMatch && method === "PATCH") {
+        const body = structuredClone(payload as Record<string, unknown>);
+        patchCalls.push({ kbId: kbMatch[1], body });
+        if (failNext) {
+          failNext = false;
+          await route.fulfill({
+            status: 500,
+            json: { code: "ERROR", message: "偏好保存超时，请重试" },
+          });
+          return "handled";
+        }
+        const index = libraries.findIndex((item) => item.id === kbMatch[1]);
+        const settings: Record<string, unknown> = {
+          ...((libraries[index].settings || {}) as Record<string, unknown>),
+        };
+        if ("summary_template_id" in body) {
+          if (body.summary_template_id === null)
+            delete settings.summary_template_id;
+          else settings.summary_template_id = body.summary_template_id;
+        }
+        libraries[index] = { ...libraries[index], settings };
+        await respond(libraries[index]);
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  await page
+    .getByRole("complementary", { name: "工作区导航" })
+    .getByRole("button", { name: "总结模板", exact: true })
+    .click();
+  const preference = page.locator(".template-preference-card");
+  await expect(preference).toBeVisible();
+  await expect(preference).toContainText(
+    "手动选择模板 → 当前知识库偏好 → 个人默认模板",
+  );
+  await expect(preference.locator(".template-preference-status")).toContainText(
+    "个人默认「旧版默认模板」",
+  );
+
+  await chooseAntOption(page, "选择要设置模板偏好的知识库", kbTwo.name);
+  await expect(preference.locator(".template-preference-status")).toContainText(
+    "知识库偏好「研究模板」",
+  );
+  await expect(
+    preference.getByRole("button", { name: "保存库偏好", exact: true }),
+  ).toBeDisabled();
+  await preference
+    .getByRole("button", { name: "清除偏好", exact: true })
+    .click();
+  await expect.poll(() => patchCalls.length).toBe(1);
+  expect(patchCalls[0]).toEqual({
+    kbId: kbTwo.id,
+    body: { summary_template_id: null },
+  });
+  await expect(preference.locator(".template-preference-status")).toContainText(
+    "个人默认「旧版默认模板」",
+  );
+
+  await chooseAntOption(page, "选择要设置模板偏好的知识库", kb.name);
+  await chooseAntOption(page, "知识库偏好模板", "库偏好模板");
+  failNext = true;
+  await preference
+    .getByRole("button", { name: "保存库偏好", exact: true })
+    .click();
+  await expect(preference.locator(".template-preference-error")).toContainText(
+    "偏好保存超时，请重试",
+  );
+  await expect(
+    preference.locator(".template-preference-field").nth(1),
+  ).toContainText("库偏好模板");
+  await preference
+    .getByRole("button", { name: "重试保存偏好", exact: true })
+    .click();
+  await expect.poll(() => patchCalls.length).toBe(3);
+  expect(patchCalls[1]).toEqual({
+    kbId: kb.id,
+    body: { summary_template_id: "tpl-library" },
+  });
+  expect(patchCalls[2]).toEqual({
+    kbId: kb.id,
+    body: { summary_template_id: "tpl-library" },
+  });
+  await expect(preference.locator(".template-preference-status")).toContainText(
+    "知识库偏好「库偏好模板」",
+  );
+  expect(
+    (libraries.find((item) => item.id === kb.id)?.settings as Record<
+      string,
+      unknown
+    >).keep,
+  ).toBe("yes");
+
+  await chooseAntOption(page, "选择要设置模板偏好的知识库", "失效偏好库");
+  await expect(preference.locator(".template-preference-invalid")).toContainText(
+    "当前知识库的偏好模板已失效",
+  );
+  await expect(preference.locator(".template-preference-invalid")).toContainText(
+    "不会静默改用个人默认",
+  );
+  await preference
+    .getByRole("button", { name: "清除失效偏好", exact: true })
+    .click();
+  await expect.poll(() => patchCalls.length).toBe(4);
+  expect(patchCalls[3]).toEqual({
+    kbId: "kb-invalid",
+    body: { summary_template_id: null },
+  });
+  await expect(preference.locator(".template-preference-status")).toContainText(
+    "个人默认「旧版默认模板」",
+  );
+  await expect(preference.locator(".template-preference-invalid")).toHaveCount(
+    0,
+  );
+
+  await chooseAntOption(page, "选择要设置模板偏好的知识库", kb.name);
+  await expect(preference.locator(".template-preference-status")).toContainText(
+    "知识库偏好「库偏好模板」",
+  );
+});
+
+test("import drawer applies library preference, switches libraries, flags stale preference and recovers with manual selection", async ({
+  page,
+}) => {
+  const importTemplates = [
+    {
+      ...templateFixtureBase,
+      id: "tpl-default",
+      name: "旧版默认模板",
+      fields: [
+        { name: "summary", label: "摘要", required: true, max_length: 300 },
+      ],
+      default_style: "detailed",
+      is_default: true,
+    },
+    {
+      ...templateFixtureBase,
+      id: "tpl-library",
+      name: "库偏好模板",
+      fields: [
+        { name: "lesson", label: "库偏好字段", required: true, max_length: 300 },
+      ],
+      default_style: "brief",
+      is_default: false,
+    },
+  ];
+  const libraries: MockKb[] = [
+    { ...kb, settings: { summary_template_id: "tpl-library" } },
+    { ...kbTwo, settings: {} },
+    {
+      ...kb,
+      id: "kb-invalid",
+      name: "失效偏好库",
+      settings: { summary_template_id: "tpl-deleted" },
+    },
+  ];
+  const textCalls: Array<Record<string, unknown>> = [];
+  const preferencePatches: Array<{
+    kbId: string;
+    body: Record<string, unknown>;
+  }> = [];
+  const modelRequests: string[] = [];
+  page.on("request", (request) => {
+    const url = request.url();
+    if (
+      url.includes("/templates/preview") ||
+      url.includes("/llm/test") ||
+      url.includes("/points/ask") ||
+      (request.method() !== "GET" && url.includes("/organization/"))
+    ) {
+      modelRequests.push(`${request.method()} ${url}`);
+    }
+  });
+  await mockP0Workspace(page, {
+    kbs: libraries,
+    contentsByKb: {
+      [kb.id]: [makeMockContent(kb.id, 0, "已有资料")],
+      [kbTwo.id]: [],
+      "kb-invalid": [],
+    },
+    knowledgePointsByKb: { [kb.id]: 1 },
+    jobsByKb: {},
+    intercept: async ({ path, method, payload, respond, route }) => {
+      if (path === "/templates" && method === "GET") {
+        await respond(importTemplates);
+        return "handled";
+      }
+      const kbMatch = path.match(/^\/kb\/([^/]+)$/);
+      if (kbMatch && method === "PATCH") {
+        const body = structuredClone(payload as Record<string, unknown>);
+        preferencePatches.push({ kbId: kbMatch[1], body });
+        const index = libraries.findIndex((item) => item.id === kbMatch[1]);
+        const settings: Record<string, unknown> = {
+          ...((libraries[index].settings || {}) as Record<string, unknown>),
+        };
+        if ("summary_template_id" in body) {
+          if (body.summary_template_id === null)
+            delete settings.summary_template_id;
+          else settings.summary_template_id = body.summary_template_id;
+        }
+        libraries[index] = { ...libraries[index], settings };
+        await respond(libraries[index]);
+        return "handled";
+      }
+      if (path === "/contents/text" && method === "POST") {
+        const body = structuredClone(payload as Record<string, unknown>);
+        textCalls.push(body);
+        const invalidKb = libraries.find(
+          (item) => item.id === body.kb_id && item.id === "kb-invalid",
+        );
+        const stillInvalidPreference = Boolean(
+          (
+            (invalidKb?.settings || {}) as Record<string, unknown>
+          ).summary_template_id,
+        );
+        if (body.kb_id === "kb-invalid" && !body.template_id && stillInvalidPreference) {
+          await route.fulfill({
+            status: 422,
+            json: {
+              code: "VALIDATION_ERROR",
+              message:
+                "该知识库的偏好总结模板已失效，请在总结模板页重新选择或清除偏好",
+            },
+          });
+          return "handled";
+        }
+        await respond(
+          makeMockContent(
+            String(body.kb_id),
+            textCalls.length,
+            String(body.title),
+            "pending",
+            null,
+          ),
+        );
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  await expect(page.locator(".overview-hero h1")).toContainText(kb.name);
+  let drawer = await openImportDrawerForTest(page);
+  await drawer.locator(".import-advanced .ant-collapse-header").click();
+  await expect(drawer.locator(".import-advanced-grid")).toContainText(
+    "库偏好模板",
+  );
+  await expect(drawer.locator(".import-advanced-grid")).toContainText("简明");
+  await expect(
+    drawer
+      .locator(".ant-segmented-item-selected")
+      .filter({ hasText: /^简明$/ }),
+  ).toBeVisible();
+  await expect(drawer.locator(".import-advanced-grid")).toContainText(
+    "自动带入：当前知识库偏好「库偏好模板」",
+  );
+  await drawer.getByLabel("资料标题").fill("库偏好资料");
+  await drawer.getByLabel("正文").fill("使用知识库偏好模板的正文。");
+  await drawer.getByRole("button", { name: "保存并整理", exact: true }).click();
+  await expect.poll(() => textCalls.length).toBe(1);
+  expect(textCalls[0]).toEqual({
+    kb_id: kb.id,
+    title: "库偏好资料",
+    collection_topic_id: null,
+    text: "使用知识库偏好模板的正文。",
+  });
+  expect(textCalls[0]).not.toHaveProperty("template_id");
+  expect(textCalls[0]).not.toHaveProperty("summary_style");
+  await expect(page.locator(".ant-drawer-open")).toHaveCount(0);
+
+  drawer = await openImportDrawerForTest(page);
+  await drawer.locator(".import-advanced .ant-collapse-header").click();
+  await expect(drawer.locator(".import-advanced-grid")).toContainText(
+    "库偏好模板",
+  );
+  await chooseAntOption(page, "保存到知识库", kbTwo.name);
+  await expect(drawer.locator(".import-advanced-grid")).toContainText(
+    "旧版默认模板",
+  );
+  await expect(drawer.locator(".import-advanced-grid")).toContainText("详细");
+  await expect(drawer.locator(".import-advanced-grid")).toContainText(
+    "自动带入：个人默认模板「旧版默认模板」",
+  );
+  await drawer.getByLabel("资料标题").fill("切换库后资料");
+  await drawer.getByLabel("正文").fill("切换知识库后沿用新库的默认模板。");
+  await drawer.getByRole("button", { name: "保存并整理", exact: true }).click();
+  await expect.poll(() => textCalls.length).toBe(2);
+  expect(textCalls[1]).toEqual({
+    kb_id: kbTwo.id,
+    title: "切换库后资料",
+    collection_topic_id: null,
+    text: "切换知识库后沿用新库的默认模板。",
+  });
+  expect(textCalls[1]).not.toHaveProperty("template_id");
+  expect(textCalls[1]).not.toHaveProperty("summary_style");
+  await expect(page.locator(".ant-drawer-open")).toHaveCount(0);
+
+  drawer = await openImportDrawerForTest(page);
+  await chooseAntOption(page, "保存到知识库", "失效偏好库");
+  const staleWarning = drawer.locator(".import-template-preference-warning");
+  await expect(staleWarning).toContainText("偏好模板已失效");
+  await expect(staleWarning).toContainText("不会静默改用个人默认");
+  await drawer.locator(".import-advanced .ant-collapse-header").click();
+  await expect(drawer.locator(".import-advanced-grid")).toContainText(
+    "偏好模板已失效",
+  );
+  await drawer.getByLabel("资料标题").fill("失效偏好资料");
+  await drawer.getByLabel("正文").fill("模板失效时保留输入并明确报错。");
+  await drawer.getByRole("button", { name: "保存并整理", exact: true }).click();
+  await expect(drawer.locator(".import-feedback")).toContainText(
+    "当前知识库的偏好模板已失效",
+  );
+  await expect(drawer.locator(".import-feedback")).toContainText(
+    "未保存资料，也未调用模型",
+  );
+  // 未手选有效模板时在提交前拦截，不产生任何资料或模型请求。
+  expect(textCalls).toHaveLength(2);
+  await expect(drawer.getByLabel("资料标题")).toHaveValue("失效偏好资料");
+  await expect(drawer.getByLabel("正文")).toHaveValue(
+    "模板失效时保留输入并明确报错。",
+  );
+  await expect(page.locator(".ant-drawer-open")).toHaveCount(1);
+
+  await openAntSelect(page, "总结模板");
+  await page
+    .locator(".ant-select-dropdown:visible")
+    .getByTitle("库偏好模板", { exact: true })
+    .and(page.locator(".ant-select-item-option:visible"))
+    .click();
+  await expect(drawer.locator(".import-advanced-grid")).toContainText(
+    "手动选择：库偏好模板",
+  );
+  await drawer.getByRole("button", { name: "保存并整理", exact: true }).click();
+  await expect.poll(() => textCalls.length).toBe(3);
+  expect(textCalls[2]).toMatchObject({
+    kb_id: "kb-invalid",
+    template_id: "tpl-library",
+    summary_style: "brief",
+  });
+  await expect(page.locator(".ant-drawer-open")).toHaveCount(0);
+
+  drawer = await openImportDrawerForTest(page);
+  await chooseAntOption(page, "保存到知识库", "失效偏好库");
+  await expect(
+    drawer.locator(".import-template-preference-warning"),
+  ).toContainText("偏好模板已失效");
+  await drawer
+    .getByRole("button", { name: "前往总结模板", exact: true })
+    .click();
+  await expect(page.locator(".ant-drawer-open")).toHaveCount(0);
+  await expect(
+    page.getByRole("heading", { name: "总结模板", exact: true }).first(),
+  ).toBeVisible();
+
+  drawer = await openImportDrawerForTest(page);
+  await chooseAntOption(page, "保存到知识库", "失效偏好库");
+  await drawer
+    .getByRole("button", { name: "清除失效偏好", exact: true })
+    .click();
+  await expect.poll(() => preferencePatches.length).toBe(1);
+  expect(preferencePatches[0]).toEqual({
+    kbId: "kb-invalid",
+    body: { summary_template_id: null },
+  });
+  await expect(
+    drawer.locator(".import-template-preference-warning"),
+  ).toHaveCount(0);
+  await drawer.locator(".import-advanced .ant-collapse-header").click();
+  await expect(drawer.locator(".import-advanced-grid")).toContainText(
+    "旧版默认模板",
+  );
+  await expect(drawer.locator(".import-advanced-grid")).toContainText("详细");
+  await expect(drawer.locator(".import-advanced-grid")).toContainText(
+    "自动带入：个人默认模板「旧版默认模板」",
+  );
+  await drawer.getByLabel("资料标题").fill("清除偏好后资料");
+  await drawer.getByLabel("正文").fill("修复失效偏好后按个人默认提交。");
+  await drawer.getByRole("button", { name: "保存并整理", exact: true }).click();
+  await expect.poll(() => textCalls.length).toBe(4);
+  expect(textCalls[3]).toEqual({
+    kb_id: "kb-invalid",
+    title: "清除偏好后资料",
+    collection_topic_id: null,
+    text: "修复失效偏好后按个人默认提交。",
+  });
+  expect(textCalls[3]).not.toHaveProperty("template_id");
+  expect(textCalls[3]).not.toHaveProperty("summary_style");
+  await expect(page.locator(".ant-drawer-open")).toHaveCount(0);
+  expect(modelRequests).toEqual([]);
+});
+
+test("import drawer recomputes auto template and style on library switch while preserving explicit choices", async ({
+  page,
+}) => {
+  const switchTemplates = [
+    {
+      ...templateFixtureBase,
+      id: "tpl-default",
+      name: "旧版默认模板",
+      fields: [
+        { name: "summary", label: "摘要", required: true, max_length: 300 },
+      ],
+      default_style: "detailed",
+      is_default: true,
+    },
+    {
+      ...templateFixtureBase,
+      id: "tpl-library-a",
+      name: "库 A 偏好",
+      fields: [
+        { name: "a_field", label: "库 A 字段", required: true, max_length: 300 },
+      ],
+      default_style: "brief",
+      is_default: false,
+    },
+    {
+      ...templateFixtureBase,
+      id: "tpl-library-b",
+      name: "库 B 偏好",
+      fields: [
+        { name: "b_field", label: "库 B 字段", required: true, max_length: 300 },
+      ],
+      default_style: "detailed",
+      is_default: false,
+    },
+  ];
+  const libraries: MockKb[] = [
+    { ...kb, settings: { summary_template_id: "tpl-library-a" } },
+    { ...kbTwo, settings: { summary_template_id: "tpl-library-b" } },
+  ];
+  const textCalls: Array<Record<string, unknown>> = [];
+  await mockP0Workspace(page, {
+    kbs: libraries,
+    contentsByKb: { [kb.id]: [], [kbTwo.id]: [] },
+    knowledgePointsByKb: { [kb.id]: 0 },
+    jobsByKb: {},
+    intercept: async ({ path, method, payload, respond }) => {
+      if (path === "/templates" && method === "GET") {
+        await respond(switchTemplates);
+        return "handled";
+      }
+      if (path === "/contents/text" && method === "POST") {
+        const body = structuredClone(payload as Record<string, unknown>);
+        textCalls.push(body);
+        await respond(
+          makeMockContent(
+            String(body.kb_id),
+            textCalls.length,
+            String(body.title),
+            "pending",
+            null,
+          ),
+        );
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  await expect(page.locator(".overview-hero h1")).toContainText(kb.name);
+  // 自动带入库 A 偏好与详略；切到库 B 后自动模板与详略都重算，请求不带旧库自动值。
+  let drawer = await openImportDrawerForTest(page);
+  await drawer.locator(".import-advanced .ant-collapse-header").click();
+  await expect(drawer.locator(".import-advanced-grid")).toContainText(
+    "自动带入：当前知识库偏好「库 A 偏好」",
+  );
+  await expect(
+    drawer
+      .locator(".ant-segmented-item-selected")
+      .filter({ hasText: /^简明$/ }),
+  ).toBeVisible();
+  await chooseAntOption(page, "保存到知识库", kbTwo.name);
+  await expect(drawer.locator(".import-advanced-grid")).toContainText(
+    "自动带入：当前知识库偏好「库 B 偏好」",
+  );
+  await expect(
+    drawer
+      .locator(".ant-segmented-item-selected")
+      .filter({ hasText: /^详细$/ }),
+  ).toBeVisible();
+  await drawer.getByLabel("资料标题").fill("切库自动资料");
+  await drawer.getByLabel("正文").fill("切库后提交的自动模板资料。");
+  await drawer.getByRole("button", { name: "保存并整理", exact: true }).click();
+  await expect.poll(() => textCalls.length).toBe(1);
+  expect(textCalls[0]).toEqual({
+    kb_id: kbTwo.id,
+    title: "切库自动资料",
+    collection_topic_id: null,
+    text: "切库后提交的自动模板资料。",
+  });
+  expect(textCalls[0]).not.toHaveProperty("template_id");
+  expect(textCalls[0]).not.toHaveProperty("summary_style");
+
+  // 手动详略保留；自动模板随库切换重算，提交只带显式详略。
+  drawer = await openImportDrawerForTest(page);
+  await drawer.locator(".import-advanced .ant-collapse-header").click();
+  await expect(drawer.locator(".import-advanced-grid")).toContainText(
+    "库 A 偏好",
+  );
+  await drawer
+    .locator(".ant-segmented-item")
+    .filter({ hasText: /^中等$/ })
+    .click();
+  await expect(drawer.locator(".import-advanced-grid")).toContainText(
+    "手动选择：显式整理详略优先于模板默认",
+  );
+  await chooseAntOption(page, "保存到知识库", kbTwo.name);
+  await expect(drawer.locator(".import-advanced-grid")).toContainText(
+    "库 B 偏好",
+  );
+  await expect(drawer.locator(".import-advanced-grid")).toContainText(
+    "手动选择：显式整理详略优先于模板默认",
+  );
+  await expect(
+    drawer
+      .locator(".ant-segmented-item-selected")
+      .filter({ hasText: /^中等$/ }),
+  ).toBeVisible();
+  await drawer.getByLabel("资料标题").fill("切库保留手动详略");
+  await drawer.getByLabel("正文").fill("手动详略在切库后仍然有效。");
+  await drawer.getByRole("button", { name: "保存并整理", exact: true }).click();
+  await expect.poll(() => textCalls.length).toBe(2);
+  expect(textCalls[1]).toMatchObject({
+    kb_id: kbTwo.id,
+    summary_style: "medium",
+  });
+  expect(textCalls[1]).not.toHaveProperty("template_id");
+
+  // 手动模板与随其带入的详略在切库后保留，并作为显式参数提交。
+  drawer = await openImportDrawerForTest(page);
+  await drawer.locator(".import-advanced .ant-collapse-header").click();
+  await openAntSelect(page, "总结模板");
+  await page
+    .locator(".ant-select-dropdown:visible")
+    .getByTitle("旧版默认模板", { exact: true })
+    .and(page.locator(".ant-select-item-option:visible"))
+    .click();
+  await expect(drawer.locator(".import-advanced-grid")).toContainText(
+    "手动选择：旧版默认模板",
+  );
+  await chooseAntOption(page, "保存到知识库", kbTwo.name);
+  await expect(drawer.locator(".import-advanced-grid")).toContainText(
+    "手动选择：旧版默认模板",
+  );
+  await expect(
+    drawer
+      .locator(".ant-segmented-item-selected")
+      .filter({ hasText: /^详细$/ }),
+  ).toBeVisible();
+  await drawer.getByLabel("资料标题").fill("切库保留手动模板");
+  await drawer.getByLabel("正文").fill("手动模板在切库后仍然优先。");
+  await drawer.getByRole("button", { name: "保存并整理", exact: true }).click();
+  await expect.poll(() => textCalls.length).toBe(3);
+  expect(textCalls[2]).toMatchObject({
+    kb_id: kbTwo.id,
+    template_id: "tpl-default",
+    summary_style: "detailed",
+  });
+});
+
+test("welcome onboarding can skip or optionally mark template scenarios without calling models", async ({
+  page,
+}) => {
+  const modelRequests: string[] = [];
+  page.on("request", (request) => {
+    const url = request.url();
+    if (
+      request.method() !== "GET" &&
+      (url.includes("/organization/") ||
+        url.includes("/contents/") ||
+        url.includes("/llm/"))
+    ) {
+      modelRequests.push(`${request.method()} ${url}`);
+    }
+    if (url.includes("/templates/preview") || url.includes("/llm/test")) {
+      modelRequests.push(`${request.method()} ${url}`);
+    }
+  });
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [] },
+    knowledgePointsByKb: { [kb.id]: 0 },
+    jobsByKb: { [kb.id]: [] },
+    onboardingDone: false,
+  });
+  const modal = page.locator(".onboarding-modal");
+  await expect(modal).toBeVisible();
+  await expect(modal).toContainText("可选");
+  await expect(modal).toContainText("不会强制填写画像，也不会自动调用模型");
+  const artOption = modal.getByRole("button", {
+    name: "艺术设计笔记",
+    exact: true,
+  });
+  const learningOption = modal.getByRole("button", {
+    name: "学习笔记",
+    exact: true,
+  });
+  await artOption.click();
+  await learningOption.click();
+  await expect(artOption).toHaveAttribute("aria-pressed", "true");
+  await expect(learningOption).toHaveAttribute("aria-pressed", "true");
+  await modal.getByRole("button", { name: "开始探索", exact: true }).click();
+  await expect(modal).toBeHidden();
+  expect(modelRequests).toEqual([]);
+
+  await page
+    .getByRole("complementary", { name: "工作区导航" })
+    .getByRole("button", { name: "总结模板", exact: true })
+    .click();
+  await expect(
+    page
+      .locator(".scenario-card")
+      .filter({ has: page.locator("h3", { hasText: "学习笔记" }) }),
+  ).toContainText("与你相关");
+  await expect(
+    page
+      .locator(".scenario-card")
+      .filter({ has: page.locator("h3", { hasText: "艺术设计笔记" }) }),
+  ).toContainText("与你相关");
+  await expect(
+    page
+      .locator(".scenario-card")
+      .filter({ has: page.locator("h3", { hasText: "编程技术笔记" }) }),
+  ).not.toContainText("与你相关");
+  expect(modelRequests).toEqual([]);
+});
+
+test("welcome onboarding skip closes without creating a library or forcing profile selection", async ({
+  page,
+}) => {
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [] },
+    knowledgePointsByKb: { [kb.id]: 0 },
+    jobsByKb: { [kb.id]: [] },
+    onboardingDone: false,
+  });
+  const modal = page.locator(".onboarding-modal");
+  await expect(modal).toBeVisible();
+  await modal.getByRole("button", { name: "跳过引导", exact: true }).click();
+  await expect(modal).toBeHidden();
+  await expect(page.locator(".ant-modal-wrap:visible")).toHaveCount(0);
+  expect(
+    await page.evaluate(() =>
+      window.localStorage.getItem("knowflow-onboarding-done:user-one"),
+    ),
+  ).toBe("true");
+});
+
+test("template scenario editor and library preference stay usable at 320px with keyboard", async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [] },
+    knowledgePointsByKb: { [kb.id]: 0 },
+    jobsByKb: { [kb.id]: [] },
+    intercept: async ({ path, method, respond }) => {
+      if (path === "/templates" && method === "GET") {
+        await respond([
+          {
+            ...templateFixtureBase,
+            id: "tpl-default",
+            name: "旧版默认模板",
+            fields: [
+              {
+                name: "summary",
+                label: "摘要",
+                required: true,
+                max_length: 300,
+              },
+            ],
+            default_style: "detailed",
+            is_default: true,
+          },
+        ]);
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  const noHorizontalOverflow = () =>
+    page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth + 1,
+    );
+  await expect.poll(noHorizontalOverflow).toBe(true);
+  await page.getByRole("button", { name: "打开侧栏" }).click();
+  await page.getByRole("button", { name: "总结模板", exact: true }).click();
+  await expect(page.locator(".scenario-grid")).toBeVisible();
+  await expect.poll(noHorizontalOverflow).toBe(true);
+  const scenarioCard = page
+    .locator(".scenario-card")
+    .filter({ has: page.locator("h3", { hasText: "编程技术笔记" }) });
+  expect(
+    await scenarioCard.evaluate(
+      (element) => element.scrollWidth <= element.clientWidth + 1,
+    ),
+  ).toBe(true);
+  const useScenario = page.getByRole("button", {
+    name: "使用场景创建模板：编程技术笔记",
+    exact: true,
+  });
+  await useScenario.scrollIntoViewIfNeeded();
+  await useScenario.focus();
+  await page.keyboard.press("Enter");
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.locator("#name")).toHaveValue("编程技术笔记");
+  const advancedToggle = dialog.getByRole("button", { name: /高级编辑/ });
+  await advancedToggle.focus();
+  await page.keyboard.press("Enter");
+  const advancedPanel = dialog.locator("#template-advanced-fields");
+  await expect(advancedPanel).toBeVisible();
+  const identifiers = await advancedPanel
+    .locator(".template-advanced-name input")
+    .evaluateAll((inputs) =>
+      inputs.map((input) => (input as HTMLInputElement).value),
+    );
+  expect(identifiers).toEqual([
+    "summary",
+    "principle",
+    "usage",
+    "pitfalls",
+    "practice",
+  ]);
+  expect(
+    await dialog.evaluate(
+      (element) => element.scrollWidth <= element.clientWidth + 1,
+    ),
+  ).toBe(true);
+  await expect.poll(noHorizontalOverflow).toBe(true);
+  const saveButton = dialog.getByRole("button", {
+    name: "保存模板",
+    exact: true,
+  });
+  await saveButton.scrollIntoViewIfNeeded();
+  await expect(saveButton).toBeVisible();
+  await page.screenshot({
+    path: testInfo.outputPath("template-library-320.png"),
+    animations: "disabled",
+  });
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+
+  const preferenceSection = page.locator(".template-preference-section");
+  await preferenceSection.scrollIntoViewIfNeeded();
+  await expect(preferenceSection).toBeVisible();
+  await expect.poll(noHorizontalOverflow).toBe(true);
+  const librarySelect = preferenceSection.getByRole("combobox", {
+    name: "选择要设置模板偏好的知识库",
+    exact: true,
+  });
+  await librarySelect.scrollIntoViewIfNeeded();
+  await librarySelect.focus();
+  await page.keyboard.press("Enter");
+  await expect(
+    page.locator(".ant-select-dropdown:visible"),
+  ).toContainText(kb.name);
+  await page.keyboard.press("Escape");
+});
+
+test("template scenario prompts for similar templates and waits for explicit edit or save-new choice", async ({
+  page,
+}) => {
+  const sameNameHetero = {
+    ...templateFixtureBase,
+    id: "tpl-same-name",
+    name: "学习笔记",
+    description: "已有同名模板",
+    fields: [
+      { name: "summary", label: "旧摘要", required: true, max_length: 300 },
+    ],
+    default_style: "medium",
+    is_default: true,
+  };
+  const fieldContained = {
+    ...templateFixtureBase,
+    id: "tpl-contained",
+    name: "自定义学习摘录",
+    description: "字段包含场景字段但名称不同",
+    fields: [
+      { name: "summary", label: "旧摘要", required: true, max_length: 300 },
+      { name: "key_concepts", label: "旧概念", required: true, max_length: 500 },
+      { name: "examples", label: "旧例子", required: true, max_length: 400 },
+      {
+        name: "review_questions",
+        label: "旧问题",
+        required: true,
+        max_length: 300,
+      },
+    ],
+    default_style: "brief",
+    is_default: false,
+  };
+  const storedTemplates: Array<Record<string, unknown>> = [
+    sameNameHetero,
+    fieldContained,
+  ];
+  const createPayloads: Array<Record<string, unknown>> = [];
+  const patchPayloads: Array<{
+    id: string;
+    body: Record<string, unknown>;
+  }> = [];
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [] },
+    knowledgePointsByKb: { [kb.id]: 0 },
+    jobsByKb: { [kb.id]: [] },
+    intercept: async ({ path, method, payload, respond }) => {
+      if (path === "/templates" && method === "GET") {
+        await respond(storedTemplates);
+        return "handled";
+      }
+      if (path === "/templates" && method === "POST") {
+        const body = structuredClone(payload as Record<string, unknown>);
+        createPayloads.push(body);
+        await respond({
+          ...templateFixtureBase,
+          id: "tpl-created-similar",
+          ...body,
+        });
+        return "handled";
+      }
+      const templateMatch = path.match(/^\/templates\/([^/]+)$/);
+      if (templateMatch && method === "PATCH") {
+        const body = structuredClone(payload as Record<string, unknown>);
+        patchPayloads.push({ id: templateMatch[1], body });
+        const index = storedTemplates.findIndex(
+          (item) => item.id === templateMatch[1],
+        );
+        storedTemplates[index] = {
+          ...storedTemplates[index],
+          ...body,
+          updated_at: stamp,
+        };
+        await respond(storedTemplates[index]);
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  const sidebar = page.getByRole("complementary", { name: "工作区导航" });
+  await sidebar.getByRole("button", { name: "总结模板", exact: true }).click();
+  const learningCard = page
+    .locator(".scenario-card")
+    .filter({ has: page.locator("h3", { hasText: "学习笔记" }) });
+  await expect(learningCard).toContainText("已有相似模板");
+  await expect(learningCard).not.toContainText("已创建");
+  const scenarioButton = page.getByRole("button", {
+    name: "使用场景创建模板：学习笔记",
+    exact: true,
+  });
+  await scenarioButton.click();
+  let dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText("已有相似模板");
+  await expect(dialog).toContainText("无法确认它来自该预设");
+  await expect(
+    dialog.getByRole("button", {
+      name: "编辑已有模板：学习笔记",
+      exact: true,
+    }),
+  ).toBeVisible();
+  await expect(
+    dialog.getByRole("button", {
+      name: "编辑已有模板：自定义学习摘录",
+      exact: true,
+    }),
+  ).toBeVisible();
+  expect(createPayloads).toHaveLength(0);
+  expect(patchPayloads).toHaveLength(0);
+  await dialog.getByRole("button", { name: /取\s*消/ }).click();
+  await expect(page.locator(".template-similar-modal")).toHaveCount(0);
+  expect(createPayloads).toHaveLength(0);
+  expect(patchPayloads).toHaveLength(0);
+
+  await scenarioButton.click();
+  dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "另存新模板", exact: true }).click();
+  await expect(page.locator(".template-similar-modal")).toHaveCount(0);
+  dialog = page.getByRole("dialog");
+  await expect(dialog.locator("#name")).toHaveValue("学习笔记");
+  await expect(dialog.locator(".template-field-row")).toHaveCount(4);
+  await expect(dialog.locator(".template-scenario-banner")).toContainText(
+    "基于「学习笔记」场景创建",
+  );
+  await dialog.getByRole("button", { name: /取\s*消/ }).click();
+  await expect(dialog).toBeHidden();
+  expect(createPayloads).toHaveLength(0);
+  expect(patchPayloads).toHaveLength(0);
+
+  await scenarioButton.click();
+  dialog = page.getByRole("dialog");
+  await dialog
+    .getByRole("button", {
+      name: "编辑已有模板：自定义学习摘录",
+      exact: true,
+    })
+    .click();
+  await expect(page.locator(".template-similar-modal")).toHaveCount(0);
+  dialog = page.getByRole("dialog");
+  await expect(dialog.locator("#name")).toHaveValue("自定义学习摘录");
+  await expect(dialog.locator(".template-field-row")).toHaveCount(4);
+  await expect(dialog.locator(".template-scenario-banner")).toContainText(
+    "正在编辑与「学习笔记」场景相似的已有模板",
+  );
+  await dialog.getByRole("button", { name: /取\s*消/ }).click();
+  await expect(dialog).toBeHidden();
+  expect(patchPayloads).toHaveLength(0);
+
+  await scenarioButton.click();
+  dialog = page.getByRole("dialog");
+  await dialog
+    .getByRole("button", {
+      name: "编辑已有模板：学习笔记",
+      exact: true,
+    })
+    .click();
+  await expect(page.locator(".template-similar-modal")).toHaveCount(0);
+  dialog = page.getByRole("dialog");
+  await expect(dialog.locator("#name")).toHaveValue("学习笔记");
+  await expect(dialog.locator(".template-field-row")).toHaveCount(1);
+  await expect(
+    dialog.locator(".template-field-row").first().locator("input"),
+  ).toHaveValue("旧摘要");
+  await dialog.getByRole("button", { name: "保存模板", exact: true }).click();
+  await expect(dialog).toBeHidden();
+  expect(createPayloads).toHaveLength(0);
+  expect(patchPayloads).toHaveLength(1);
+  expect(patchPayloads[0].id).toBe("tpl-same-name");
+  expect(
+    (patchPayloads[0].body.fields as Array<Record<string, unknown>>).map(
+      (field) => field.label,
+    ),
+  ).toEqual(["旧摘要"]);
+  await expect(learningCard).toContainText("已创建");
+  await expect(learningCard).not.toContainText("已有相似模板");
+  await page
+    .getByRole("button", { name: "编辑已创建模板：学习笔记", exact: true })
+    .click();
+  dialog = page.getByRole("dialog");
+  await expect(dialog.locator("#name")).toHaveValue("学习笔记");
+  await expect(dialog.locator(".template-field-row")).toHaveCount(1);
+  await expect(
+    dialog.locator(".template-field-row").first().locator("input"),
+  ).toHaveValue("旧摘要");
+  await dialog.getByRole("button", { name: /取\s*消/ }).click();
+  await expect(dialog).toBeHidden();
 });

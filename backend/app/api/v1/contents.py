@@ -64,7 +64,9 @@ async def import_from_url(
     llm_router: ILLMRouter = Depends(get_current_llm_router),
 ):
     service = _get_content_service(db, llm_router)
-    style, fields = await TemplateService(db).resolve_processing_options(user_id)
+    style, fields = await TemplateService(db).resolve_processing_options(
+        user_id, kb_id=payload.kb_id
+    )
     item = await service.import_from_url(payload.url, payload.kb_id, user_id)
     await service.apply_import_metadata(item, user_id, payload.title, payload.collection_topic_id)
     job_id = _prepare_processing(item)
@@ -85,7 +87,7 @@ async def import_from_text(
     llm_router: ILLMRouter = Depends(get_current_llm_router),
 ):
     style, template_fields = await TemplateService(db).resolve_processing_options(
-        user_id, payload.template_id, payload.summary_style
+        user_id, payload.template_id, payload.summary_style, kb_id=payload.kb_id
     )
     service = _get_content_service(db, llm_router)
     item = await service.import_from_text(
@@ -121,7 +123,9 @@ async def import_from_image(
     if not title.strip():
         raise ValidationError("请填写材料标题")
     service = _get_content_service(db, llm_router)
-    style, fields = await TemplateService(db).resolve_processing_options(user_id)
+    style, fields = await TemplateService(db).resolve_processing_options(
+        user_id, kb_id=kb_id
+    )
     item = await service.import_from_image(await file.read(), kb_id, user_id)
     await service.apply_import_metadata(item, user_id, title, collection_topic_id)
     job_id = _prepare_processing(item)
@@ -141,7 +145,9 @@ async def import_from_browser_capture(
 ):
     """Receive user-reviewed content from the browser capture helper."""
     service = _get_content_service(db, llm_router)
-    style, fields = await TemplateService(db).resolve_processing_options(user_id)
+    style, fields = await TemplateService(db).resolve_processing_options(
+        user_id, kb_id=payload.kb_id
+    )
     capture = payload.model_dump(exclude={"kb_id", "collection_topic_id"})
     item = await service.import_from_browser_capture(
         capture, payload.kb_id, user_id
@@ -165,13 +171,13 @@ async def process_content(
     db: AsyncSession = Depends(get_db),
     llm_router: ILLMRouter = Depends(get_current_llm_router),
 ):
-    style, template_fields = await TemplateService(db).resolve_processing_options(
-        user_id, payload.template_id, payload.summary_style
-    )
     service = _get_content_service(db, llm_router)
     item = await service.get_content(content_id, user_id)
     if item.status in {"pending", "finalizing"}:
         raise ValidationError("内容正在整理中，请先停止当前任务")
+    style, template_fields = await TemplateService(db).resolve_processing_options(
+        user_id, payload.template_id, payload.summary_style, kb_id=str(item.kb_id)
+    )
     job_id = _prepare_processing(item)
     await db.flush()
     # Make the pending status visible to the worker's independent session.
@@ -299,9 +305,14 @@ async def update_content(
     )
     if original_changed and previous.status in {"pending", "finalizing"}:
         raise ValidationError("请先停止当前整理，再修改原文")
+    style = fields = None
+    if original_changed:
+        # 在写入原文或调度模型前先解析模板；库偏好失效时直接 422，不留下半更新。
+        style, fields = await TemplateService(db).resolve_processing_options(
+            user_id, kb_id=str(previous.kb_id)
+        )
     item = await service.update_content(content_id, user_id, payload)
     if original_changed:
-        style, fields = await TemplateService(db).resolve_processing_options(user_id)
         job_id = _prepare_processing(item)
         await db.commit()
         await db.refresh(item)

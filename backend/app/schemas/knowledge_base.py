@@ -25,6 +25,7 @@ class KnowledgeBaseUpdate(BaseModel):
     category: Optional[str] = Field(None, max_length=50)
     tags: Optional[list[str]] = None
     settings: Optional[dict] = None
+    summary_template_id: Optional[str] = Field(None, min_length=1, max_length=64)
 
 
 class KnowledgeBaseOut(TimestampMixin):
