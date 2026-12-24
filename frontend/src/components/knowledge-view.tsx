@@ -21,6 +21,7 @@ import { ModelSourceNotice } from "@/components/model-source-notice";
 import {
   QueryScopePicker,
   scopePayload,
+  topicLabel,
   type QueryScope,
 } from "@/components/query-scope-picker";
 import {
@@ -34,6 +35,7 @@ import type { AskResponse, KnowledgeBase } from "@/types";
 export type AskDraft = {
   nonce: number;
   question?: string;
+  topicName?: string;
   scope: QueryScope;
 };
 
@@ -41,22 +43,28 @@ type Props = {
   knowledgeBase: KnowledgeBase | null;
   onOpenContent: (id: string) => void;
   onImport?: () => void;
+  onAddToChapter?: (chapter: TopicNode) => void;
+  onAskChapter?: (chapter: TopicNode) => void;
   onOpenWiki?: () => void;
   mode: "tree" | "ask";
   knowledgeBases?: KnowledgeBase[];
   openProposalRequest?: ProposalJumpRequest | null;
   askDraft?: AskDraft | null;
+  refreshKey?: number;
 };
 
 export function KnowledgeView({
   knowledgeBase,
   onOpenContent,
   onImport,
+  onAddToChapter,
+  onAskChapter,
   onOpenWiki,
   mode,
   knowledgeBases = [],
   openProposalRequest = null,
   askDraft = null,
+  refreshKey = 0,
 }: Props) {
   const { message } = App.useApp();
   const textareaRef = useRef<TextAreaRef>(null);
@@ -155,6 +163,19 @@ export function KnowledgeView({
       textareaRef.current?.focus();
       return;
     }
+    if (scope.kind === "topic") {
+      const topicBlocked = topicsLoading
+        ? "正在读取章节范围，请稍候再提交；不会自动扩大范围。"
+        : topicsError
+          ? "章节范围读取失败，请重试读取章节后再提交；不会自动改用当前知识库范围。"
+          : scope.topicId && !topics.some((node) => node.id === scope.topicId)
+            ? "目标章节已失效或不属于当前知识库，请重新选择章节或手动改用当前知识库范围；不会自动扩大范围。"
+            : null;
+      if (topicBlocked) {
+        message.warning(topicBlocked);
+        return;
+      }
+    }
     let scopeFields;
     try {
       scopeFields = scopePayload(scope, knowledgeBase.id);
@@ -213,12 +234,33 @@ export function KnowledgeView({
   const sources = answer?.sources ?? [];
   const sourceScopeEmpty =
     scope.kind === "sources" && !(scope.contentIds || []).length;
+  const draftTopicName =
+    scope.kind === "topic" &&
+    askDraft?.scope.kind === "topic" &&
+    askDraft.scope.topicId === scope.topicId
+      ? askDraft.topicName
+      : undefined;
+  const activeTopic =
+    scope.kind === "topic" && scope.topicId
+      ? topics.find((node) => node.id === scope.topicId)
+      : undefined;
+  const topicScopeLabel = activeTopic
+    ? topicLabel(activeTopic, topics)
+    : draftTopicName || "所选章节";
+  const topicTargetMissing =
+    scope.kind === "topic" &&
+    !topicsLoading &&
+    !topicsError &&
+    Boolean(scope.topicId) &&
+    !activeTopic;
   const askDescription =
     scope.kind === "all"
       ? "当前范围为全部知识库：基于你拥有的全部知识库资料生成回答，附上可回到原文并标注来源库名的引用。只有你提交问题后才会请求回答，浏览页面不会调用模型。"
       : scope.kind === "sources"
         ? "当前仅基于所选资料范围生成回答，附上可回到原文并标注来源库名的引用。只有你主动提交问题后才会请求回答，浏览页面不会调用模型。"
-        : `基于「${knowledgeBase.name}」的资料或你明确选择的资料范围生成回答，附上可回到原文并标注来源库名的引用。只有你提交问题后才会请求回答，浏览页面不会调用模型。`;
+        : scope.kind === "topic"
+          ? "当前范围为本章及子章节：只根据所选章节及其全部子章节关联的知识点生成回答，不包含其他章节，也不会自动扩大范围。只有你主动提交问题后才会请求回答，浏览页面不会调用模型。"
+          : `基于「${knowledgeBase.name}」的资料或你明确选择的资料范围生成回答，附上可回到原文并标注来源库名的引用。只有你提交问题后才会请求回答，浏览页面不会调用模型。`;
 
   return (
     <div className="knowledge-view view-enter">
@@ -244,10 +286,87 @@ export function KnowledgeView({
           knowledgeBases={knowledgeBases}
           onOpenContent={onOpenContent}
           onImport={onImport}
+          onAddToChapter={onAddToChapter}
+          onAskChapter={onAskChapter}
           openProposalRequest={openProposalRequest}
+          refreshKey={refreshKey}
         />
       ) : (
         <section className="ask-panel">
+          {scope.kind === "topic" && topicsLoading && (
+            <Alert
+              className="ask-topic-notice"
+              type="info"
+              showIcon
+              message="正在核对章节范围"
+              description={
+                scope.topicId
+                  ? `正在读取「${draftTopicName || "所选章节"}」及子章节；读取完成前不会提交问题，也不会自动改用当前知识库范围。`
+                  : "正在读取章节列表；读取完成前不会提交问题，也不会自动改用当前知识库范围。"
+              }
+            />
+          )}
+          {scope.kind === "topic" && !topicsLoading && topicsError && (
+            <Alert
+              className="ask-topic-notice"
+              type="error"
+              showIcon
+              message="章节范围读取失败"
+              description="无法核对所选章节及子章节，不会自动改用当前知识库或其他范围；请重试读取章节，或手动改用其他范围。"
+              action={
+                <Button
+                  size="small"
+                  onClick={() => setTopicsRevision((value) => value + 1)}
+                >
+                  重试章节范围
+                </Button>
+              }
+            />
+          )}
+          {scope.kind === "topic" &&
+            !topicsLoading &&
+            !topicsError &&
+            topicTargetMissing && (
+              <Alert
+                className="ask-topic-notice"
+                type="error"
+                showIcon
+                message="目标章节已失效"
+                description="所选章节不存在或已不属于当前知识库，不会自动扩大范围；请重新选择章节，或手动改用当前知识库范围。"
+                action={
+                  <Button
+                    size="small"
+                    onClick={() => updateScope({ kind: "current" })}
+                  >
+                    改用当前知识库范围
+                  </Button>
+                }
+              />
+            )}
+          {scope.kind === "topic" &&
+            !topicsLoading &&
+            !topicsError &&
+            !scope.topicId && (
+              <Alert
+                className="ask-topic-notice"
+                type="info"
+                showIcon
+                message="请选择章节及子章节"
+                description="章节范围只检索所选章节和全部子章节，不会自动扩大为当前知识库范围。"
+              />
+            )}
+          {scope.kind === "topic" &&
+            !topicsLoading &&
+            !topicsError &&
+            activeTopic && (
+              <Alert
+                className="ask-topic-notice"
+                type="info"
+                showIcon
+                message={`当前范围为本章及子章节：「${topicScopeLabel}」`}
+                description="只检索所选章节及全部子章节关联的知识点，不包含其他章节，也不会自动改用当前知识库范围。只有你主动提交问题后才会请求回答。"
+              />
+            )}
           {scope.kind === "sources" ? (
             <div className="ask-source-scope">
               <div className="ask-source-scope-head">

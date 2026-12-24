@@ -38,6 +38,7 @@ import {
   folderApi,
   knowledgeBaseApi,
   type Folder,
+  type TopicNode,
 } from "@/services/api";
 import { useAppStore } from "@/stores/app-store";
 import {
@@ -383,6 +384,13 @@ export function Workspace() {
   const [editingKb, setEditingKb] = useState<KnowledgeBase | null>(null);
   const [kbModalFolderId, setKbModalFolderId] = useState<string | null>(null);
   const [importOpen, setImportOpen] = useState(false);
+  const [importContext, setImportContext] = useState<{
+    nonce: number;
+    kbId: string | null;
+    topicId: string | null;
+    topicName: string | null;
+  }>({ nonce: 0, kbId: null, topicId: null, topicName: null });
+  const importSeq = useRef(0);
   const [selectedContentId, setSelectedContentId] = useState<string | null>(
     null,
   );
@@ -700,9 +708,62 @@ export function Workspace() {
     );
   };
 
+  const openImport = (target?: {
+    kbId?: string | null;
+    topicId?: string | null;
+    topicName?: string | null;
+  }) => {
+    importSeq.current += 1;
+    setImportContext({
+      nonce: importSeq.current,
+      kbId: target?.kbId ?? activeKnowledgeBaseId ?? null,
+      topicId: target?.topicId ?? null,
+      topicName: target?.topicName ?? null,
+    });
+    setImportOpen(true);
+  };
+
+  const openChapterImport = (chapter: TopicNode) => {
+    if (
+      !activeKnowledgeBaseId ||
+      (chapter.kb_id && chapter.kb_id !== activeKnowledgeBaseId)
+    ) {
+      message.warning("目标章节不属于当前知识库，请刷新后重试");
+      return;
+    }
+    openImport({
+      kbId: activeKnowledgeBaseId,
+      topicId: chapter.id,
+      topicName: chapter.name,
+    });
+  };
+
+  const openChapterAsk = (chapter: TopicNode) => {
+    if (
+      !activeKnowledgeBaseId ||
+      (chapter.kb_id && chapter.kb_id !== activeKnowledgeBaseId)
+    ) {
+      message.warning("目标章节不属于当前知识库，请刷新后重试");
+      return;
+    }
+    setSelectedContentId(null);
+    setImportOpen(false);
+    setProposalRequest(null);
+    askDraftSeq.current += 1;
+    setAskDraft({
+      nonce: askDraftSeq.current,
+      topicName: chapter.name,
+      scope: { kind: "topic", topicId: chapter.id },
+    });
+    setView("ask");
+    window.requestAnimationFrame(() =>
+      window.scrollTo({ top: 0, behavior: "smooth" }),
+    );
+  };
+
   const handleMobileAdd = () => {
     if (activeKnowledgeBase) {
-      setImportOpen(true);
+      openImport();
       return;
     }
     if (libraryStatus === "success") {
@@ -898,7 +959,7 @@ export function Workspace() {
         onCloseMobile={closeMobileSidebar}
         onViewChange={changeView}
         onKnowledgeBaseChange={changeKnowledgeBase}
-        onImport={() => setImportOpen(true)}
+        onImport={() => openImport()}
         onRetryLibraries={() => void loadKnowledgeBases()}
         onRetryFolders={() => void loadFolders()}
         onCreateKnowledgeBase={openCreateKb}
@@ -969,7 +1030,7 @@ export function Workspace() {
               <Button
                 type="primary"
                 icon={<PlusOutlined />}
-                onClick={() => setImportOpen(true)}
+                onClick={() => openImport()}
               >
                 添加资料
               </Button>
@@ -1036,7 +1097,7 @@ export function Workspace() {
                   statsStatus={statsStatus}
                   statsError={statsError}
                   refreshKey={refreshKey}
-                  onImport={() => setImportOpen(true)}
+                  onImport={() => openImport()}
                   onCreateKnowledgeBase={openCreateKb}
                   onOpenContent={setSelectedContentId}
                   onRefresh={refreshData}
@@ -1051,7 +1112,7 @@ export function Workspace() {
                   knowledgeBase={activeKnowledgeBase}
                   refreshKey={refreshKey}
                   initialStatus={materialsPreset.status}
-                  onImport={() => setImportOpen(true)}
+                  onImport={() => openImport()}
                   onCreateKnowledgeBase={openCreateKb}
                   onOpenContent={(id) => {
                     setSelectedContentId(id);
@@ -1075,12 +1136,15 @@ export function Workspace() {
                   knowledgeBases={knowledgeBases}
                   mode={view === "ask" ? "ask" : "tree"}
                   onOpenContent={setSelectedContentId}
-                  onImport={() => setImportOpen(true)}
+                  onImport={() => openImport()}
+                  onAddToChapter={openChapterImport}
+                  onAskChapter={openChapterAsk}
                   onOpenWiki={() => changeView("wiki")}
                   openProposalRequest={
                     view === "knowledge" ? proposalRequest : null
                   }
                   askDraft={view === "ask" ? askDraft : null}
+                  refreshKey={refreshKey}
                 />
               )}
               {view === "templates" && (
@@ -1194,9 +1258,13 @@ export function Workspace() {
         onRetryFolders={() => void loadFolders()}
       />
       <ImportDrawer
+        key={`import-${importContext.nonce}`}
         open={importOpen}
         knowledgeBase={activeKnowledgeBase}
         knowledgeBases={knowledgeBases}
+        initialKbId={importContext.kbId}
+        initialTopicId={importContext.topicId}
+        initialTopicName={importContext.topicName}
         onClose={() => setImportOpen(false)}
         onImported={refreshData}
         onOpenTemplates={() => {

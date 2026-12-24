@@ -28,6 +28,7 @@ import {
   BranchesOutlined,
   EllipsisOutlined,
   FileTextOutlined,
+  MessageOutlined,
   PlusOutlined,
 } from "@ant-design/icons";
 import {
@@ -55,8 +56,11 @@ type Props = {
   kbId: string;
   onOpenContent: (id: string) => void;
   onImport?: () => void;
+  onAddToChapter?: (chapter: TopicNode) => void;
+  onAskChapter?: (chapter: TopicNode) => void;
   knowledgeBases?: KnowledgeBase[];
   openProposalRequest?: ProposalJumpRequest | null;
+  refreshKey?: number;
 };
 
 function proposalTargetError(
@@ -201,8 +205,11 @@ export function TopicTreePanel({
   kbId,
   onOpenContent,
   onImport,
+  onAddToChapter,
+  onAskChapter,
   knowledgeBases = [],
   openProposalRequest = null,
+  refreshKey = 0,
 }: Props) {
   const { message, modal } = App.useApp();
   const [tree, setTree] = useState<TopicTree | null>(null);
@@ -375,7 +382,7 @@ export function TopicTreePanel({
     return () => {
       active = false;
     };
-  }, [kbId, report, revision]);
+  }, [kbId, refreshKey, report, revision]);
 
   useEffect(() => {
     let active = true;
@@ -396,7 +403,7 @@ export function TopicTreePanel({
     return () => {
       active = false;
     };
-  }, [kbId, revision]);
+  }, [kbId, refreshKey, revision]);
 
   useEffect(() => {
     let active = true;
@@ -419,7 +426,7 @@ export function TopicTreePanel({
     return () => {
       active = false;
     };
-  }, [kbId, revision, materialRetryKey]);
+  }, [kbId, refreshKey, revision, materialRetryKey]);
 
   useEffect(() => {
     const request = openProposalRequest;
@@ -700,7 +707,7 @@ export function TopicTreePanel({
       active = false;
       window.clearTimeout(timer);
     };
-  }, [selected, revision, detailRetryKey]);
+  }, [selected, revision, detailRetryKey, refreshKey]);
 
   const refresh = () => setRevision((value) => value + 1);
   const refreshPanelData = () => {
@@ -1614,64 +1621,84 @@ export function TopicTreePanel({
                       {current.description || "尚未填写章节说明"}
                     </Typography.Paragraph>
                   </div>
-                  <Popover
-                    open={chapterMenuOpen}
-                    onOpenChange={setChapterMenuOpen}
-                    trigger="click"
-                    placement="bottomRight"
-                    content={
-                      <div className="chapter-action-menu" aria-label="章节菜单">
-                        <Button
-                          type="text"
-                          block
-                          onClick={() => {
-                            setChapterMenuOpen(false);
-                            openEditor(current);
-                          }}
-                        >
-                          编辑章节
-                        </Button>
-                        <Button
-                          type="text"
-                          block
-                          onClick={() => {
-                            setChapterMenuOpen(false);
-                            openMove(current);
-                          }}
-                        >
-                          移动章节
-                        </Button>
-                        <Button
-                          type="text"
-                          block
-                          onClick={() => {
-                            setChapterMenuOpen(false);
-                            openMerge(current);
-                          }}
-                        >
-                          合并章节
-                        </Button>
-                        <Button
-                          type="text"
-                          danger
-                          block
-                          onClick={() => {
-                            setChapterMenuOpen(false);
-                            void removeChapter(current);
-                          }}
-                        >
-                          删除章节
-                        </Button>
-                      </div>
-                    }
-                  >
-                    <Button
-                      icon={<EllipsisOutlined />}
-                      aria-label="章节菜单"
+                  <div className="chapter-detail-actions">
+                    {onAddToChapter && (
+                      <Button
+                        aria-label="在本章添加资料"
+                        icon={<PlusOutlined aria-hidden="true" />}
+                        onClick={() => onAddToChapter(current)}
+                      >
+                        在本章添加资料
+                      </Button>
+                    )}
+                    {onAskChapter && (
+                      <Button
+                        aria-label="向本章提问"
+                        icon={<MessageOutlined aria-hidden="true" />}
+                        onClick={() => onAskChapter(current)}
+                      >
+                        向本章提问
+                      </Button>
+                    )}
+                    <Popover
+                      open={chapterMenuOpen}
+                      onOpenChange={setChapterMenuOpen}
+                      trigger="click"
+                      placement="bottomRight"
+                      content={
+                        <div className="chapter-action-menu" aria-label="章节菜单">
+                          <Button
+                            type="text"
+                            block
+                            onClick={() => {
+                              setChapterMenuOpen(false);
+                              openEditor(current);
+                            }}
+                          >
+                            编辑章节
+                          </Button>
+                          <Button
+                            type="text"
+                            block
+                            onClick={() => {
+                              setChapterMenuOpen(false);
+                              openMove(current);
+                            }}
+                          >
+                            移动章节
+                          </Button>
+                          <Button
+                            type="text"
+                            block
+                            onClick={() => {
+                              setChapterMenuOpen(false);
+                              openMerge(current);
+                            }}
+                          >
+                            合并章节
+                          </Button>
+                          <Button
+                            type="text"
+                            danger
+                            block
+                            onClick={() => {
+                              setChapterMenuOpen(false);
+                              void removeChapter(current);
+                            }}
+                          >
+                            删除章节
+                          </Button>
+                        </div>
+                      }
                     >
-                      章节菜单
-                    </Button>
-                  </Popover>
+                      <Button
+                        icon={<EllipsisOutlined />}
+                        aria-label="章节菜单"
+                      >
+                        章节菜单
+                      </Button>
+                    </Popover>
+                  </div>
                 </header>
                 {loadingDetail || (!detail && !detailError) ? (
                   <Skeleton active paragraph={{ rows: 5 }} />

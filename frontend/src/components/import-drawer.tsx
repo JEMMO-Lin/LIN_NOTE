@@ -73,6 +73,9 @@ type Props = {
   open: boolean;
   knowledgeBase: KnowledgeBase | null;
   knowledgeBases?: KnowledgeBase[];
+  initialKbId?: string | null;
+  initialTopicId?: string | null;
+  initialTopicName?: string | null;
   onClose: () => void;
   onImported: (item: ContentItem) => void;
   onOpenTemplates?: () => void;
@@ -83,6 +86,9 @@ export function ImportDrawer({
   open,
   knowledgeBase,
   knowledgeBases = [],
+  initialKbId = null,
+  initialTopicId = null,
+  initialTopicName = null,
   onClose,
   onImported,
   onOpenTemplates,
@@ -100,7 +106,13 @@ export function ImportDrawer({
     total: number;
   } | null>(null);
   const [bookmarklet, setBookmarklet] = useState("");
-  const [selectedKbId, setSelectedKbId] = useState<string | null>(null);
+  const [selectedKbId, setSelectedKbId] = useState<string | null>(
+    initialKbId || null,
+  );
+  const selectedTopicId = Form.useWatch("collection_topic_id", form) as
+    | string
+    | null
+    | undefined;
   const [advancedKeys, setAdvancedKeys] = useState<string[]>([]);
   const [templateState, setTemplateState] = useState<
     "idle" | "loading" | "success" | "error"
@@ -176,6 +188,12 @@ export function ImportDrawer({
     : autoTemplate
       ? `自动带入：沿用当前生效模板「${autoTemplate.name}」的默认详略（${STYLE_LABEL[autoTemplate.default_style]}）`
       : "自动：沿用当前生效模板的默认详略";
+  const showChapterContext = Boolean(
+    initialTopicId &&
+      initialTopicName &&
+      targetKnowledgeBase?.id === (initialKbId || knowledgeBase?.id) &&
+      selectedTopicId === initialTopicId,
+  );
 
   const reset = () => {
     templateRequestSeq.current += 1;
@@ -567,6 +585,7 @@ export function ImportDrawer({
         layout="vertical"
         requiredMark={false}
         className="import-form"
+        initialValues={{ collection_topic_id: initialTopicId || null }}
         onValuesChange={(changedValues) => {
           if (changedValues.summary_style !== undefined) {
             explicitStyleRef.current = true;
@@ -723,6 +742,18 @@ export function ImportDrawer({
               <p className="import-destination-note">
                 请先在「我的空间」创建知识库，再回来保存资料。
               </p>
+            )}
+            {showChapterContext && initialTopicName && (
+              <div
+                className="import-chapter-context"
+                role="note"
+                aria-label="章节添加说明"
+              >
+                <strong>从章节「{initialTopicName}」添加资料</strong>
+                <span>
+                  已预选保存到该知识库和章节。所属章节只是这份资料的默认收藏位置，不会拆开整份资料；整理出的知识点仍按内容归入合适章节，可以关联多个章节，不强制只留在本章。
+                </span>
+              </div>
             )}
             <p className="import-destination-note">
               <strong>所属章节</strong>是整份资料的默认收藏位置；

@@ -16322,3 +16322,679 @@ test("template scenario prompts for similar templates and waits for explicit edi
   await dialog.getByRole("button", { name: /取\s*消/ }).click();
   await expect(dialog).toBeHidden();
 });
+
+test("chapter add preselects library and chapter, keeps template preference, clears on cancel/global reopen and library switch, and posts chapter id", async ({
+  page,
+}) => {
+  const nodes = [
+    makeTopicNode(kb.id, "topic-one", "配色章节"),
+    makeTopicNode(kb.id, "topic-child", "配色子章节", "topic-one"),
+  ];
+  const prefKb = {
+    ...kb,
+    settings: { summary_template_id: "tpl-pref" },
+  };
+  const templates = [
+    {
+      id: "tpl-default",
+      user_id: "user-one",
+      name: "旧版默认模板",
+      description: "",
+      fields: [
+        { name: "summary", label: "摘要", required: true, max_length: 300 },
+      ],
+      default_style: "detailed",
+      is_default: true,
+      created_at: stamp,
+      updated_at: stamp,
+    },
+    {
+      id: "tpl-pref",
+      user_id: "user-one",
+      name: "库偏好模板",
+      description: "",
+      fields: [
+        { name: "lesson", label: "库偏好字段", required: true, max_length: 300 },
+      ],
+      default_style: "brief",
+      is_default: false,
+      created_at: stamp,
+      updated_at: stamp,
+    },
+  ];
+  const textCalls: Array<Record<string, unknown>> = [];
+  const modelRequests: string[] = [];
+  page.on("request", (request) => {
+    const url = request.url();
+    if (
+      request.method() !== "GET" &&
+      (url.includes("/points/ask") ||
+        url.includes("/organization/") ||
+        url.includes("/templates/preview") ||
+        url.includes("/llm/test"))
+    ) {
+      modelRequests.push(`${request.method()} ${url}`);
+    }
+  });
+  await mockP0Workspace(page, {
+    kbs: [prefKb, kbTwo],
+    contentsByKb: {
+      [kb.id]: [makeMockContent(kb.id, 0, "已有资料")],
+      [kbTwo.id]: [],
+    },
+    knowledgePointsByKb: { [kb.id]: 1 },
+    nodesByKb: { [kb.id]: nodes },
+    jobsByKb: {},
+    intercept: async ({ path, method, payload, respond }) => {
+      if (path === "/templates" && method === "GET") {
+        await respond(templates);
+        return "handled";
+      }
+      if (path === "/organization/topics/topic-one" && method === "GET") {
+        await respond(makeTopicDetailFixture("配色章节"));
+        return "handled";
+      }
+      if (path === "/contents/text" && method === "POST") {
+        const body = structuredClone(payload as Record<string, unknown>);
+        textCalls.push(body);
+        await respond(
+          makeMockContent(
+            String(body.kb_id),
+            textCalls.length,
+            String(body.title),
+            "pending",
+            null,
+          ),
+        );
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  await openKnowledgePanel(page);
+  await page.locator('[data-topic-id="topic-one"]').click();
+  const addButton = page.getByRole("button", {
+    name: "在本章添加资料",
+    exact: true,
+  });
+  await expect(addButton).toBeVisible();
+
+  // 1) 从章节打开：预选当前库/章节，解释收藏位置与知识点区别，并保留库模板偏好。
+  await addButton.click();
+  let drawer = page.locator(".ant-drawer-open .ant-drawer-content");
+  await expect(drawer).toBeVisible();
+  await expect(drawer.locator(".import-chapter-context")).toContainText(
+    "从章节「配色章节」添加资料",
+  );
+  await expect(drawer.locator(".import-chapter-context")).toContainText(
+    "默认收藏位置",
+  );
+  await expect(drawer.locator(".import-chapter-context")).toContainText(
+    "可以关联多个章节",
+  );
+  await expect(drawer.locator(".import-destination-field")).toContainText(
+    prefKb.name,
+  );
+  await expect(drawer.locator(".import-topic-field")).toContainText("配色章节");
+  await drawer.locator(".import-advanced .ant-collapse-header").click();
+  await expect(drawer.locator(".import-advanced-grid")).toContainText(
+    "库偏好模板",
+  );
+  await expect(drawer.locator(".import-advanced-grid")).toContainText("简明");
+
+  // 2) 取消后从全局入口打开：不得残留章节、上下文说明或旧选择。
+  await drawer.locator(".ant-drawer-close").click();
+  await expect(page.locator(".ant-drawer-open")).toHaveCount(0);
+  drawer = await openImportDrawerForTest(page);
+  await expect(drawer.locator(".import-chapter-context")).toHaveCount(0);
+  await expect(drawer.locator(".import-topic-field")).not.toContainText(
+    "配色章节",
+  );
+  await expect(drawer.locator(".import-destination-field")).toContainText(
+    prefKb.name,
+  );
+  await drawer.locator(".import-advanced .ant-collapse-header").click();
+  await expect(drawer.locator(".import-advanced-grid")).toContainText(
+    "库偏好模板",
+  );
+  await drawer.getByLabel("资料标题").fill("全局添加资料");
+  await drawer.getByLabel("正文").fill("全局打开不应带旧章节。");
+  await drawer.getByRole("button", { name: "保存并整理", exact: true }).click();
+  await expect.poll(() => textCalls.length).toBe(1);
+  expect(textCalls[0]).toMatchObject({
+    kb_id: kb.id,
+    title: "全局添加资料",
+    collection_topic_id: null,
+  });
+  expect(textCalls[0]).not.toHaveProperty("template_id");
+  expect(textCalls[0]).not.toHaveProperty("summary_style");
+  await expect(page.locator(".ant-drawer-open")).toHaveCount(0);
+
+  // 3) 再次从章节打开后切换目标库：清空旧章节与说明，模板偏好按新库重算。
+  await addButton.click();
+  drawer = page.locator(".ant-drawer-open .ant-drawer-content");
+  await expect(drawer.locator(".import-chapter-context")).toBeVisible();
+  await expect(drawer.locator(".import-topic-field")).toContainText("配色章节");
+  await drawer.locator(".import-advanced .ant-collapse-header").click();
+  await expect(drawer.locator(".import-advanced-grid")).toContainText(
+    "库偏好模板",
+  );
+  await chooseAntOption(page, "保存到知识库", kbTwo.name);
+  await expect(drawer.locator(".import-topic-field")).not.toContainText(
+    "配色章节",
+  );
+  await expect(drawer.locator(".import-chapter-context")).toHaveCount(0);
+  await expect(drawer.locator(".import-advanced-grid")).toContainText(
+    "旧版默认模板",
+  );
+  await expect(drawer.locator(".import-advanced-grid")).toContainText("详细");
+  await drawer.locator(".ant-drawer-close").click();
+  await expect(page.locator(".ant-drawer-open")).toHaveCount(0);
+
+  // 4) 从章节提交：实际请求携带当前库与当前章节。
+  await addButton.click();
+  drawer = page.locator(".ant-drawer-open .ant-drawer-content");
+  await expect(drawer.locator(".import-chapter-context")).toBeVisible();
+  await expect(drawer.locator(".import-topic-field")).toContainText("配色章节");
+  await drawer.getByLabel("资料标题").fill("本章添加资料");
+  await drawer.getByLabel("正文").fill("从章节入口添加。");
+  await drawer.getByRole("button", { name: "保存并整理", exact: true }).click();
+  await expect.poll(() => textCalls.length).toBe(2);
+  expect(textCalls[1]).toMatchObject({
+    kb_id: kb.id,
+    title: "本章添加资料",
+    collection_topic_id: "topic-one",
+  });
+  await expect(page.locator(".ant-drawer-open")).toHaveCount(0);
+  expect(modelRequests).toEqual([]);
+});
+
+test("chapter ask preselects chapter-and-descendants scope and only submits after explicit action", async ({
+  page,
+}) => {
+  const nodes = [
+    makeTopicNode(kb.id, "topic-one", "配色章节"),
+    makeTopicNode(kb.id, "topic-child", "配色子章节", "topic-one"),
+  ];
+  const askCalls: Array<Record<string, unknown>> = [];
+  const nonGetBeforeSubmit: string[] = [];
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [makeMockContent(kb.id, 0, "配色资料")] },
+    knowledgePointsByKb: { [kb.id]: 1 },
+    nodesByKb: { [kb.id]: nodes },
+    jobsByKb: {},
+    intercept: async ({ path, method, respond }) => {
+      if (path === "/organization/topics/topic-one" && method === "GET") {
+        await respond(makeTopicDetailFixture("配色章节"));
+        return "handled";
+      }
+      return "continue";
+    },
+    askHandler: async (payload, route) => {
+      askCalls.push(structuredClone(payload as Record<string, unknown>));
+      await route.fulfill({
+        json: {
+          code: "OK",
+          message: "",
+          data: {
+            answer: "章节范围回答",
+            sources: [],
+            answer_source: "rag",
+            wiki_hit: false,
+            wiki_created: false,
+          },
+        },
+      });
+    },
+  });
+  page.on("request", (request) => {
+    if (request.method() !== "GET") {
+      nonGetBeforeSubmit.push(
+        `${request.method()} ${new URL(request.url()).pathname}`,
+      );
+    }
+  });
+  await openKnowledgePanel(page);
+  await page.locator('[data-topic-id="topic-one"]').click();
+  await page
+    .getByRole("button", { name: "向本章提问", exact: true })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "AI 问答", exact: true }),
+  ).toBeVisible();
+  await expect(page.locator(".ask-topic-notice")).toContainText(
+    "当前范围为本章及子章节：「配色章节（含子章节）」",
+  );
+  await expect(page.locator(".ask-topic-notice")).toContainText(
+    "只检索所选章节及全部子章节",
+  );
+  await expect(page.locator(".ask-panel")).toContainText("当前范围为本章及子章节");
+  await expect(page.locator(".query-scope-picker")).toContainText(
+    "当前章节及子章节",
+  );
+  await expect(page.locator(".query-scope-picker")).toContainText(
+    "配色章节（含子章节）",
+  );
+  expect(askCalls).toHaveLength(0);
+  expect(nonGetBeforeSubmit).toEqual([]);
+
+  await page
+    .getByRole("textbox", { name: "向知识库提问的问题" })
+    .fill("这个章节讲了什么？");
+  await page.getByRole("button", { name: "向知识库提问", exact: true }).click();
+  await expect.poll(() => askCalls.length).toBe(1);
+  expect(askCalls[0]).toEqual({
+    question: "这个章节讲了什么？",
+    kb_id: kb.id,
+    topic_id: "topic-one",
+    top_k: 8,
+  });
+  await expect(page.getByText("章节范围回答", { exact: true })).toBeVisible();
+});
+
+test("chapter ask blocks when chapter range fails to load, then retries and submits the chapter scope", async ({
+  page,
+}) => {
+  const nodes = [
+    makeTopicNode(kb.id, "topic-one", "配色章节"),
+    makeTopicNode(kb.id, "topic-child", "配色子章节", "topic-one"),
+  ];
+  const askCalls: Array<Record<string, unknown>> = [];
+  let failAskTree = false;
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [makeMockContent(kb.id, 0, "配色资料")] },
+    knowledgePointsByKb: { [kb.id]: 1 },
+    nodesByKb: { [kb.id]: nodes },
+    jobsByKb: {},
+    intercept: async ({ path, method, route, respond }) => {
+      if (path === "/organization/topics/topic-one" && method === "GET") {
+        await respond(makeTopicDetailFixture("配色章节"));
+        return "handled";
+      }
+      if (path === `/organization/kb/${kb.id}/tree` && method === "GET") {
+        if (failAskTree) {
+          await route.fulfill({
+            status: 500,
+            json: { code: "ERROR", message: "章节读取失败", data: null },
+          });
+          return "handled";
+        }
+        await respond({ version: 0, nodes, placements: [] });
+        return "handled";
+      }
+      return "continue";
+    },
+    askHandler: async (payload, route) => {
+      askCalls.push(structuredClone(payload as Record<string, unknown>));
+      await route.fulfill({
+        json: {
+          code: "OK",
+          message: "",
+          data: {
+            answer: "重试后章节回答",
+            sources: [],
+            wiki_hit: false,
+            wiki_created: false,
+          },
+        },
+      });
+    },
+  });
+  await openKnowledgePanel(page);
+  await page.locator('[data-topic-id="topic-one"]').click();
+  failAskTree = true;
+  await page
+    .getByRole("button", { name: "向本章提问", exact: true })
+    .click();
+  await expect(page.locator(".ask-topic-notice")).toContainText(
+    "章节范围读取失败",
+  );
+  await expect(page.locator(".ask-topic-notice")).toContainText(
+    "不会自动改用当前知识库",
+  );
+  await page
+    .getByRole("textbox", { name: "向知识库提问的问题" })
+    .fill("失败范围问题");
+  await page.getByRole("button", { name: "向知识库提问", exact: true }).click();
+  await page.waitForTimeout(100);
+  expect(askCalls).toHaveLength(0);
+  await expect(page.locator(".ask-topic-notice")).toContainText(
+    "章节范围读取失败",
+  );
+
+  failAskTree = false;
+  await page
+    .getByRole("button", { name: "重试章节范围", exact: true })
+    .click();
+  await expect(page.locator(".ask-topic-notice")).toContainText(
+    "当前范围为本章及子章节：「配色章节（含子章节）」",
+  );
+  await page.getByRole("button", { name: "向知识库提问", exact: true }).click();
+  await expect.poll(() => askCalls.length).toBe(1);
+  expect(askCalls[0]).toEqual({
+    question: "失败范围问题",
+    kb_id: kb.id,
+    topic_id: "topic-one",
+    top_k: 8,
+  });
+  await expect(page.getByText("重试后章节回答", { exact: true })).toBeVisible();
+});
+
+test("chapter ask blocks when target chapter disappears and only widens after explicit user choice", async ({
+  page,
+}) => {
+  const nodesWithTarget = [
+    makeTopicNode(kb.id, "topic-one", "配色章节"),
+    makeTopicNode(kb.id, "topic-other", "其他章节"),
+  ];
+  const nodesWithoutTarget = [makeTopicNode(kb.id, "topic-other", "其他章节")];
+  const askCalls: Array<Record<string, unknown>> = [];
+  let omitTarget = false;
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [makeMockContent(kb.id, 0, "配色资料")] },
+    knowledgePointsByKb: { [kb.id]: 1 },
+    nodesByKb: { [kb.id]: nodesWithTarget },
+    jobsByKb: {},
+    intercept: async ({ path, method, respond }) => {
+      if (path === "/organization/topics/topic-one" && method === "GET") {
+        await respond(makeTopicDetailFixture("配色章节"));
+        return "handled";
+      }
+      if (path === `/organization/kb/${kb.id}/tree` && method === "GET") {
+        await respond({
+          version: 0,
+          nodes: omitTarget ? nodesWithoutTarget : nodesWithTarget,
+          placements: [],
+        });
+        return "handled";
+      }
+      return "continue";
+    },
+    askHandler: async (payload, route) => {
+      askCalls.push(structuredClone(payload as Record<string, unknown>));
+      await route.fulfill({
+        json: {
+          code: "OK",
+          message: "",
+          data: {
+            answer: "手动改用当前库后的回答",
+            sources: [],
+            wiki_hit: false,
+            wiki_created: false,
+          },
+        },
+      });
+    },
+  });
+  await openKnowledgePanel(page);
+  await page.locator('[data-topic-id="topic-one"]').click();
+  omitTarget = true;
+  await page
+    .getByRole("button", { name: "向本章提问", exact: true })
+    .click();
+  await expect(page.locator(".ask-topic-notice")).toContainText(
+    "目标章节已失效",
+  );
+  await expect(page.locator(".ask-topic-notice")).toContainText(
+    "不会自动扩大范围",
+  );
+  await page
+    .getByRole("textbox", { name: "向知识库提问的问题" })
+    .fill("失效章节问题");
+  await page.getByRole("button", { name: "向知识库提问", exact: true }).click();
+  await page.waitForTimeout(100);
+  expect(askCalls).toHaveLength(0);
+
+  await page
+    .getByRole("button", { name: "改用当前知识库范围", exact: true })
+    .click();
+  await expect(page.locator(".ask-topic-notice")).toHaveCount(0);
+  await expect(page.locator(".query-scope-picker")).toContainText("当前知识库");
+  await page.getByRole("button", { name: "向知识库提问", exact: true }).click();
+  await expect.poll(() => askCalls.length).toBe(1);
+  expect(askCalls[0]).toEqual({
+    question: "失效章节问题",
+    kb_id: kb.id,
+    top_k: 8,
+  });
+  await expect(
+    page.getByText("手动改用当前库后的回答", { exact: true }),
+  ).toBeVisible();
+});
+
+test("chapter ask ignores a late answer after changing scope and submits the newly chosen scope", async ({
+  page,
+}) => {
+  const nodes = [makeTopicNode(kb.id, "topic-one", "配色章节")];
+  const askCalls: Array<Record<string, unknown>> = [];
+  let releaseLateAnswer!: () => void;
+  const lateGate = new Promise<void>((resolve) => {
+    releaseLateAnswer = resolve;
+  });
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [makeMockContent(kb.id, 0, "配色资料")] },
+    knowledgePointsByKb: { [kb.id]: 1 },
+    nodesByKb: { [kb.id]: nodes },
+    jobsByKb: {},
+    intercept: async ({ path, method, respond }) => {
+      if (path === "/organization/topics/topic-one" && method === "GET") {
+        await respond(makeTopicDetailFixture("配色章节"));
+        return "handled";
+      }
+      return "continue";
+    },
+    askHandler: async (payload, route) => {
+      askCalls.push(structuredClone(payload as Record<string, unknown>));
+      if (payload.question === "迟到的章节问题") {
+        await lateGate;
+        await route.fulfill({
+          json: {
+            code: "OK",
+            message: "",
+            data: {
+              answer: "旧章节迟到回答",
+              sources: [],
+              wiki_hit: false,
+              wiki_created: false,
+            },
+          },
+        });
+        return;
+      }
+      await route.fulfill({
+        json: {
+          code: "OK",
+          message: "",
+          data: {
+            answer: "新范围回答",
+            sources: [],
+            wiki_hit: false,
+            wiki_created: false,
+          },
+        },
+      });
+    },
+  });
+  await openKnowledgePanel(page);
+  await page.locator('[data-topic-id="topic-one"]').click();
+  await page
+    .getByRole("button", { name: "向本章提问", exact: true })
+    .click();
+  await expect(page.locator(".ask-topic-notice")).toContainText(
+    "当前范围为本章及子章节：「配色章节（含子章节）」",
+  );
+  const questionBox = page.getByRole("textbox", {
+    name: "向知识库提问的问题",
+  });
+  await questionBox.fill("迟到的章节问题");
+  await page.getByRole("button", { name: "向知识库提问", exact: true }).click();
+  await expect.poll(() => askCalls.length).toBe(1);
+
+  await page
+    .getByRole("combobox", { name: "查询范围类型" })
+    .press("ArrowDown");
+  await page.getByTitle("全部知识库", { exact: true }).click();
+  await expect(page.locator(".query-scope-picker")).toContainText("全部知识库");
+  releaseLateAnswer();
+  await page.waitForTimeout(150);
+  await expect(
+    page.getByText("旧章节迟到回答", { exact: true }),
+  ).toHaveCount(0);
+
+  await questionBox.fill("新范围问题");
+  await page.getByRole("button", { name: "向知识库提问", exact: true }).click();
+  await expect.poll(() => askCalls.length).toBe(2);
+  expect(askCalls[1]).toEqual({ question: "新范围问题", top_k: 8 });
+  await expect(page.getByText("新范围回答", { exact: true })).toBeVisible();
+  await expect(
+    page.getByText("旧章节迟到回答", { exact: true }),
+  ).toHaveCount(0);
+});
+
+test("chapter entry actions stay usable at 320px with keyboard and preserve outline return position and focus", async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  const longName = "一个用于手机章节入口测试的非常非常长的章节名称";
+  const nodes = Array.from({ length: 10 }, (_, index) =>
+    makeTopicNode(
+      kb.id,
+      `topic-${String(index).padStart(2, "0")}`,
+      `第${index + 1}章 ${longName}`,
+    ),
+  );
+  let askCalls = 0;
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [makeMockContent(kb.id, 0, "章节资料")] },
+    knowledgePointsByKb: { [kb.id]: 1 },
+    nodesByKb: { [kb.id]: nodes },
+    jobsByKb: {},
+    intercept: async ({ path, method, respond }) => {
+      if (path.startsWith("/organization/topics/") && method === "GET") {
+        await respond(makeTopicDetailFixture("移动章节"));
+        return "handled";
+      }
+      return "continue";
+    },
+    askHandler: async (_payload, route) => {
+      askCalls += 1;
+      await route.fulfill({
+        json: {
+          code: "OK",
+          message: "",
+          data: {
+            answer: "移动端章节回答",
+            sources: [],
+            wiki_hit: false,
+            wiki_created: false,
+          },
+        },
+      });
+    },
+  });
+  await openKnowledgePanel(page, true);
+  const scroll = page.locator(".topic-tree-scroll");
+  await expect
+    .poll(async () =>
+      scroll.evaluate(
+        (element) => element.scrollHeight > element.clientHeight + 2,
+      ),
+    )
+    .toBe(true);
+  const targetId = "topic-05";
+  const targetTitle = page.locator(`[data-topic-id="${targetId}"]`);
+  await targetTitle.scrollIntoViewIfNeeded();
+  const savedScroll = await scroll.evaluate((element) => element.scrollTop);
+  await targetTitle.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".topic-layout")).toHaveClass(/is-mobile-detail/);
+  await expect(
+    page.getByRole("heading", { name: /第6章/, exact: false }),
+  ).toBeVisible();
+
+  const addButton = page.getByRole("button", {
+    name: "在本章添加资料",
+    exact: true,
+  });
+  const askButton = page.getByRole("button", {
+    name: "向本章提问",
+    exact: true,
+  });
+  await expect(addButton).toBeVisible();
+  await expect(askButton).toBeVisible();
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth + 1,
+    ),
+  ).toBe(true);
+  await expect
+    .poll(async () =>
+      page
+        .locator(".topic-detail")
+        .evaluate((element) => element.scrollWidth <= element.clientWidth + 1),
+    )
+    .toBe(true);
+
+  await addButton.focus();
+  await page.keyboard.press("Enter");
+  const drawer = page.locator(".ant-drawer-open .ant-drawer-content");
+  await expect(drawer).toBeVisible();
+  await expect(drawer.locator(".import-chapter-context")).toContainText("第6章");
+  await expect(drawer.locator(".import-topic-field")).toContainText("第6章");
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".ant-drawer-open")).toHaveCount(0);
+
+  await page.getByRole("button", { name: "返回目录", exact: true }).click();
+  await expect(page.locator(".topic-outline")).toBeVisible();
+  await expect
+    .poll(async () =>
+      scroll.evaluate(
+        (element, expected) => Math.abs(element.scrollTop - expected) <= 2,
+        savedScroll,
+      ),
+    )
+    .toBe(true);
+  await expect
+    .poll(async () =>
+      page.evaluate(
+        (id) => document.activeElement?.getAttribute("data-topic-id") === id,
+        targetId,
+      ),
+    )
+    .toBe(true);
+
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".topic-layout")).toHaveClass(/is-mobile-detail/);
+  const reopenedAskButton = page.getByRole("button", {
+    name: "向本章提问",
+    exact: true,
+  });
+  await reopenedAskButton.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".ask-topic-notice")).toContainText(
+    "当前范围为本章及子章节：「第6章",
+  );
+  await expect(page.locator(".ask-panel")).toContainText("当前范围为本章及子章节");
+  expect(askCalls).toBe(0);
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth + 1,
+    ),
+  ).toBe(true);
+  await expect
+    .poll(async () =>
+      page
+        .locator(".ask-panel")
+        .evaluate((element) => element.scrollWidth <= element.clientWidth + 1),
+    )
+    .toBe(true);
+  await page.screenshot({
+    path: testInfo.outputPath("chapter-actions-320.png"),
+    animations: "disabled",
+  });
+});
