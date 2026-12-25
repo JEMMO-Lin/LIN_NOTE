@@ -195,7 +195,7 @@ class OrganizationJobService:
         structure = payload.kind in STRUCTURE_KINDS
         kb_id = str(kb_id)
         user_id = str(user_id)
-        if structure:
+        if structure or payload.kind == "summary":
             # Acquire the same-KB creation lock before any read in a fresh request transaction.
             await self._lock_structure_creation(user_id, kb_id)
         kb = await KnowledgeBaseService(self.db).get_kb(user_id, kb_id)
@@ -229,6 +229,27 @@ class OrganizationJobService:
                 raise ValidationError("章节不属于当前知识库")
         if payload.kind == "summary" and not payload.topic_id:
             raise ValidationError("生成综述需要选择章节")
+        if payload.kind == "summary" and payload.content_id:
+            raise ValidationError("章节综述不能指定资料范围")
+        if payload.kind == "summary":
+            in_flight = list(
+                await self.db.scalars(
+                    select(OrganizationJob)
+                    .where(
+                        OrganizationJob.kb_id == kb_id,
+                        OrganizationJob.kind == "summary",
+                        OrganizationJob.status.in_(["pending", "running", "finalizing"]),
+                    )
+                    .order_by(OrganizationJob.created_at.desc())
+                )
+            )
+            for existing_summary in in_flight:
+                if (
+                    existing_summary.scope.get("topic_id") == payload.topic_id
+                    and existing_summary.input_version == kb.tree_version
+                    and existing_summary.scope.get("model_source") == scope.get("model_source")
+                ):
+                    return existing_summary, False
         content = None
         if payload.content_id:
             content = await self.db.get(ContentItem, payload.content_id)
@@ -398,6 +419,11 @@ class OrganizationJobService:
         await service.claim_version(user_id, str(job.kb_id), job.input_version)
         self.db.add_all(pending)
         await self.db.flush()
+        from app.services.summary_dependency_service import SummaryDependencyService
+        summary_dependencies = SummaryDependencyService(self.db)
+        candidate_ids, before_inputs = await summary_dependencies.snapshot_candidates(
+            {node_ids[item.topic_key] for item in proposal.placements}
+        )
         for item in proposal.placements:
             # Human-confirmed positions always win over automatic proposals.
             manual = await self.db.scalar(select(TopicPointLink.id).where(
@@ -424,6 +450,10 @@ class OrganizationJobService:
             await self.db.flush()
         job.scope = {**job.scope, "applied": True}
         await self.db.flush()
+        if candidate_ids:
+            await summary_dependencies.mark_changed_topics(
+                candidate_ids, before_inputs
+            )
         from app.services.wiki_invalidation_service import WikiInvalidationService
         await WikiInvalidationService(self.db).revalidate_topic_scoped(
             user_id, affected_kbs

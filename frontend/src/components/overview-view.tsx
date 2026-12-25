@@ -35,6 +35,7 @@ import {
   topicApi,
   type OrganizationJob,
   type TopicNode,
+  type TopicSummaryState,
 } from "@/services/api";
 import type { ContentItem, KnowledgeBase, KnowledgeBaseStats } from "@/types";
 import { formatRelativeDate, sourceMeta, truncate } from "@/utils/format";
@@ -59,6 +60,7 @@ type Props = {
   onViewMaterials: (status?: MaterialsStatusPreset) => void;
   onNavigate: (view: "knowledge" | "ask" | "wiki" | "search") => void;
   onOpenProposal: (kbId: string, jobId: string) => void;
+  onLocateSummary?: (topicId: string) => void;
 };
 
 type ContentCounts = {
@@ -82,6 +84,7 @@ export function OverviewView({
   onViewMaterials,
   onNavigate,
   onOpenProposal,
+  onLocateSummary,
 }: Props) {
   const [recent, setRecent] = useState<ContentItem[]>([]);
   const [recentTotal, setRecentTotal] = useState(0);
@@ -89,6 +92,9 @@ export function OverviewView({
   const [countsLoading, setCountsLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [topics, setTopics] = useState<TopicNode[]>([]);
+  const [summaryStates, setSummaryStates] = useState<
+    Record<string, TopicSummaryState>
+  >({});
   const [treeVersion, setTreeVersion] = useState<number | null>(null);
   const [topicsLoading, setTopicsLoading] = useState(true);
   const [topicsError, setTopicsError] = useState("");
@@ -158,11 +164,13 @@ export function OverviewView({
         if (!active) return;
         setTopicsError("");
         setTopics(result.data.nodes);
+        setSummaryStates(result.data.summary_states ?? {});
         setTreeVersion(result.data.version);
       })
       .catch((error) => {
         if (!active) return;
         setTopics([]);
+        setSummaryStates({});
         setTreeVersion(null);
         setTopicsError(
           error instanceof ApiError ? error.message : "章节概况加载失败",
@@ -301,10 +309,18 @@ export function OverviewView({
   const retryTree = () => {
     setTreeVersion(null);
     setTopics([]);
+    setSummaryStates({});
     setTopicsError("");
     setTopicsLoading(true);
     setTreeRetryKey((value) => value + 1);
   };
+  const staleSummaryTopics = topics.filter((node) => {
+    const state = summaryStates[node.id];
+    return Boolean(
+      state &&
+        (state.needs_update || state.dirty || state.unavailable),
+    );
+  });
   const retryJobs = () => {
     setOrganizationJob(null);
     setJobsError("");
@@ -1190,6 +1206,39 @@ export function OverviewView({
                   </Tag>
                 ))}
                 {topics.length > 6 && <Tag>+{topics.length - 6}</Tag>}
+              </div>
+              <div
+                className={`overview-summary-stale${
+                  staleSummaryTopics.length === 0 ? " is-clean" : ""
+                }`}
+                data-stale-count={staleSummaryTopics.length}
+              >
+                <span>
+                  <strong>{staleSummaryTopics.length}</strong>{" "}
+                  章最新综述待更新
+                </span>
+                {staleSummaryTopics.length > 0 && (
+                  <>
+                    <span className="overview-summary-stale-names">
+                      涉及：
+                      {staleSummaryTopics.map((node) => node.name).join("、")}
+                    </span>
+                    <Button
+                      type="link"
+                      size="small"
+                      className="overview-summary-locate"
+                      aria-label="定位待更新综述"
+                      onClick={() => {
+                        const target = staleSummaryTopics[0];
+                        if (!target) return;
+                        if (onLocateSummary) onLocateSummary(target.id);
+                        else onNavigate("knowledge");
+                      }}
+                    >
+                      定位待更新综述 <ArrowRightOutlined />
+                    </Button>
+                  </>
+                )}
               </div>
               <Button
                 type="link"

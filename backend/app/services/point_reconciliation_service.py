@@ -51,9 +51,8 @@ class PointReconciliationService:
         await self.db.execute(update(KnowledgeBase).where(KnowledgeBase.id.in_(affected)).values(
             tree_version=KnowledgeBase.tree_version + 1,
         ))
-        await self.db.execute(update(TopicSummary).where(TopicSummary.topic_id.in_(
-            select(TopicNode.id).where(TopicNode.kb_id.in_(affected)),
-        )).values(dirty=True))
+        # Bumping versions protects in-flight work; summary staleness is marked
+        # only on chapters whose actual point inputs changed.
         # Wiki invalidation is targeted by the callers that know which point/content changed.
 
     async def tags(self, user_id, point_id, names):
@@ -76,10 +75,20 @@ class PointReconciliationService:
                 tag_ids.add(str(tag.id))
         await self.db.flush()
 
-    async def reconcile(self, item, values):
+    async def reconcile(self, item, values, *, track_summary=True):
         validated = [ExtractedPoint.model_validate(value) for value in values]
         old = list(await self.db.scalars(select(KnowledgePoint).where(KnowledgePoint.content_id == item.id)))
         old_ids = {str(point.id) for point in old}
+        from app.services.summary_dependency_service import SummaryDependencyService
+        summary_dependencies = SummaryDependencyService(self.db)
+        candidate_ids, before_inputs = set(), {}
+        if track_summary:
+            linked_topics = await summary_dependencies.linked_topic_ids(
+                point_ids=old_ids
+            )
+            candidate_ids, before_inputs = await summary_dependencies.snapshot_candidates(
+                linked_topics
+            )
         def key(title, content):
             return normalize_label(title), normalize_label(content)
         matches = {}
@@ -112,6 +121,10 @@ class PointReconciliationService:
                     TopicPointLink.point_id == point.id, TopicPointLink.origin == "manual",
                 ).values(status="review", is_primary=False))
         await self.touch(item.kb_id)
+        if track_summary:
+            await summary_dependencies.mark_changed_topics(
+                candidate_ids, before_inputs
+            )
         from app.services.wiki_invalidation_service import WikiInvalidationService
         await WikiInvalidationService(self.db).sources_changed(
             str(kb.user_id),

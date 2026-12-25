@@ -411,6 +411,13 @@ export type TopicNode = {
   origin: string;
   protected: boolean;
 };
+export type TopicSummaryState = {
+  version: number;
+  input_version: number;
+  dirty: boolean;
+  unavailable: boolean;
+  needs_update?: boolean;
+};
 export type TopicTree = {
   version: number;
   nodes: TopicNode[];
@@ -421,6 +428,7 @@ export type TopicTree = {
     status: string;
     origin: string;
   }>;
+  summary_states?: Record<string, TopicSummaryState>;
 };
 export type TopicDetail = {
   points: KnowledgePoint[];

@@ -119,6 +119,14 @@ class MergeService:
         items = await self._load_merge_items(user_id, target_content_id, source_content_ids)
         target, sources = items[0], items[1:]
         preview = await self.preview(user_id, target_content_id, source_content_ids)
+        from app.services.summary_dependency_service import SummaryDependencyService
+        summary_dependencies = SummaryDependencyService(self.db)
+        linked_topics = await summary_dependencies.linked_topic_ids(
+            content_ids={str(target.id), *(str(source.id) for source in sources)}
+        )
+        candidate_ids, before_inputs = await summary_dependencies.snapshot_candidates(
+            linked_topics
+        )
         target.distilled_text = preview["merged_text"]
         target.summary = preview["merged_summary"]
         target.extracted_knowledge = {
@@ -151,7 +159,12 @@ class MergeService:
             content_ids={str(source.id) for source in sources},
         )
         points = await self.ai.extract_knowledge_points(preview["merged_text"])
-        await PointReconciliationService(self.db).reconcile(target, points)
+        await PointReconciliationService(self.db).reconcile(
+            target, points, track_summary=False
+        )
+        await summary_dependencies.mark_changed_topics(
+            candidate_ids, before_inputs
+        )
 
         history = MergeHistory(
             user_id=user_id,

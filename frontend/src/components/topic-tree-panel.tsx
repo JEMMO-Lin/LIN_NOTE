@@ -52,6 +52,12 @@ export type ProposalJumpRequest = {
   nonce: number;
 };
 
+export type SummaryLocateRequest = {
+  kbId: string;
+  topicId: string;
+  nonce: number;
+};
+
 type Props = {
   kbId: string;
   onOpenContent: (id: string) => void;
@@ -60,6 +66,7 @@ type Props = {
   onAskChapter?: (chapter: TopicNode) => void;
   knowledgeBases?: KnowledgeBase[];
   openProposalRequest?: ProposalJumpRequest | null;
+  summaryLocateRequest?: SummaryLocateRequest | null;
   refreshKey?: number;
 };
 
@@ -228,6 +235,7 @@ export function TopicTreePanel({
   onAskChapter,
   knowledgeBases = [],
   openProposalRequest = null,
+  summaryLocateRequest = null,
   refreshKey = 0,
 }: Props) {
   const { message, modal } = App.useApp();
@@ -297,6 +305,8 @@ export function TopicTreePanel({
   const [historyPage, setHistoryPage] = useState(1);
   const [historyTotal, setHistoryTotal] = useState(0);
   const handledProposalRequest = useRef("");
+  const handledSummaryLocate = useRef("");
+  const summaryStartInFlightRef = useRef(false);
   const applyingRef = useRef(false);
   const mountedRef = useRef(true);
   const kbIdRef = useRef(kbId);
@@ -357,10 +367,12 @@ export function TopicTreePanel({
     retryTargetSeq.current += 1;
     retryOpSeq.current += 1;
     retryInFlightRef.current = false;
+    summaryStartInFlightRef.current = false;
     const timer = window.setTimeout(() => {
       setRetryStarting(false);
       setRetryError(null);
       setRetryTarget(null);
+      setStarting(false);
     }, 0);
     return () => window.clearTimeout(timer);
   }, [kbId]);
@@ -656,7 +668,8 @@ export function TopicTreePanel({
     kind: "generate" | "classify" | "summary",
     topicId?: string,
   ) => {
-    if (!tree) return;
+    if (!tree || summaryStartInFlightRef.current) return;
+    summaryStartInFlightRef.current = true;
     setStarting(true);
     try {
       setJob(
@@ -673,6 +686,7 @@ export function TopicTreePanel({
     } catch (error) {
       report(error);
     } finally {
+      summaryStartInFlightRef.current = false;
       setStarting(false);
     }
   };
@@ -1438,7 +1452,7 @@ export function TopicTreePanel({
     setMaterialState("loading");
     setMaterialRetryKey((value) => value + 1);
   };
-  const selectNode = (nodeId: string) => {
+  const selectNode = useCallback((nodeId: string) => {
     setChapterMenuOpen(false);
     setDeleteError(null);
     const isSameSelected = selectedRef.current === nodeId;
@@ -1462,7 +1476,7 @@ export function TopicTreePanel({
       setDetail(null);
       setDetailError("");
     }
-  };
+  }, [detail, detailError, loadingDetail]);
   const backToOutline = () => {
     setMobileDetailOpen(false);
     invalidateDeleteOperation();
@@ -1478,6 +1492,37 @@ export function TopicTreePanel({
       selectedTitle?.focus({ preventScroll: true });
     });
   };
+  useEffect(() => {
+    if (!summaryLocateRequest || !tree) return;
+    if (summaryLocateRequest.kbId !== kbId) return;
+    const key = `${summaryLocateRequest.nonce}:${summaryLocateRequest.topicId}`;
+    if (handledSummaryLocate.current === key) return;
+    if (
+      !tree.nodes.some((node) => node.id === summaryLocateRequest.topicId)
+    ) {
+      return;
+    }
+    const targetId = summaryLocateRequest.topicId;
+    let active = true;
+    const timer = window.setTimeout(() => {
+      if (!active) return;
+      handledSummaryLocate.current = key;
+      selectNode(targetId);
+      window.requestAnimationFrame(() => {
+        if (!active) return;
+        const selectedTitle =
+          outlineScrollRef.current?.querySelector<HTMLElement>(
+            `[data-topic-id="${targetId}"]`,
+          ) || null;
+        selectedTitle?.scrollIntoView({ block: "nearest" });
+        selectedTitle?.focus({ preventScroll: true });
+      });
+    }, 0);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [kbId, selectNode, summaryLocateRequest, tree]);
   const cancelJob = async (jobId: string) => {
     try {
       setJob((await topicApi.cancel(jobId)).data);
@@ -1864,22 +1909,65 @@ export function TopicTreePanel({
                 treeData={data}
                 selectedKeys={selected ? [selected] : []}
                 defaultExpandAll
-                titleRender={(node) => (
-                  <span
-                    className="topic-tree-title"
-                    data-topic-id={String(node.key)}
-                    tabIndex={-1}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter" || event.key === " ") {
-                        event.preventDefault();
-                        event.stopPropagation();
-                        selectNode(String(node.key));
-                      }
-                    }}
-                  >
-                    {String(node.title ?? "")}
-                  </span>
-                )}
+                titleRender={(node) => {
+                  const topicId = String(node.key);
+                  const title = String(node.title ?? "");
+                  const summaryState = tree.summary_states?.[topicId];
+                  const summaryStale = Boolean(
+                    summaryState &&
+                      (summaryState.needs_update ||
+                        summaryState.dirty ||
+                        summaryState.unavailable),
+                  );
+                  return (
+                    <span
+                      className="topic-tree-title"
+                      data-topic-id={topicId}
+                      tabIndex={-1}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter" || event.key === " ") {
+                          event.preventDefault();
+                          event.stopPropagation();
+                          selectNode(topicId);
+                        }
+                      }}
+                    >
+                      <span className="topic-tree-title-text">{title}</span>
+                      {summaryStale && (
+                        <span
+                          className={`topic-summary-stale${
+                            summaryState?.unavailable ? " is-unavailable" : ""
+                          }`}
+                          role="button"
+                          tabIndex={0}
+                          aria-label={`定位待更新综述：${title}`}
+                          title={
+                            summaryState?.unavailable
+                              ? "最新综述来源已失效，待更新；点击定位章节"
+                              : "最新综述待更新；点击定位章节"
+                          }
+                          onClick={(event) => {
+                            event.preventDefault();
+                            event.stopPropagation();
+                            selectNode(topicId);
+                          }}
+                          onKeyDown={(event) => {
+                            if (
+                              event.key === "Enter" ||
+                              event.key === " "
+                            ) {
+                              event.preventDefault();
+                              event.stopPropagation();
+                              selectNode(topicId);
+                            }
+                          }}
+                        >
+                          综述待更新
+                        </span>
+                      )}
+                    </span>
+                  );
+                }}
                 onSelect={(keys) => {
                   if (keys[0]) {
                     selectNode(String(keys[0]));
@@ -2027,13 +2115,15 @@ export function TopicTreePanel({
                             章节综述
                           </Typography.Title>
                           <Typography.Text type="secondary">
-                            根据当前章节及子章节知识点生成，可追溯到来源资料。
+                            根据当前章节及子章节关联的有效知识点生成（含跨库关联），可追溯到来源资料；仅手动点击后生成或更新。
                           </Typography.Text>
                         </div>
                         <Space wrap>
                           <Button
+                            aria-label="生成 / 更新综述"
                             loading={starting}
                             disabled={activeJob}
+                            title="仅在你手动点击后调用模型生成或更新当前章节综述；不会自动批量重建"
                             onClick={() =>
                               void startJob("summary", current.id)
                             }

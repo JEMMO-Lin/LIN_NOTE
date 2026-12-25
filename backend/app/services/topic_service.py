@@ -58,24 +58,120 @@ class TopicService:
             "summary": await self.summary_out(user_id, summary) if summary else None,
         }
 
-    async def summary_out(self, user_id, summary):
-        content_ids = {source.get("content_id") for source in summary.sources if source.get("content_id")}
-        available = {str(value) for value in await self.db.scalars(select(ContentItem.id).join(
-            KnowledgeBase, ContentItem.kb_id == KnowledgeBase.id,
-        ).where(ContentItem.id.in_(content_ids), KnowledgeBase.user_id == user_id, ContentItem.merge_status == "active"))}
-        valid = bool(content_ids) and available == content_ids
+    async def _summary_valid_flags(self, user_id, summaries):
+        """Validate all cited points/sources in one batch without leaking stale data."""
+        required = set()
+        for summary in summaries:
+            if isinstance(summary.sources, list):
+                for source in summary.sources:
+                    if not isinstance(source, dict):
+                        continue
+                    point_id = source.get("point_id")
+                    if isinstance(point_id, str) and point_id:
+                        required.add(point_id)
+        available = {}
+        if required:
+            rows = list(
+                await self.db.execute(
+                    select(
+                        KnowledgePoint.id,
+                        KnowledgePoint.content_id,
+                        KnowledgePoint.kb_id,
+                        KnowledgePoint.archived,
+                        ContentItem.merge_status,
+                    )
+                    .join(ContentItem, KnowledgePoint.content_id == ContentItem.id)
+                    .join(KnowledgeBase, KnowledgePoint.kb_id == KnowledgeBase.id)
+                    .where(
+                        KnowledgePoint.id.in_(required),
+                        KnowledgeBase.user_id == user_id,
+                    )
+                )
+            )
+            available = {
+                str(row[0]): (str(row[1]), str(row[2]), bool(row[3]), str(row[4]))
+                for row in rows
+            }
+
+        def valid(summary):
+            sources = summary.sources
+            if not isinstance(sources, list) or not sources:
+                return False
+            for source in sources:
+                if not isinstance(source, dict):
+                    return False
+                point_id = source.get("point_id")
+                content_id = source.get("content_id")
+                if not isinstance(point_id, str) or not point_id:
+                    return False
+                if not isinstance(content_id, str) or not content_id:
+                    return False
+                info = available.get(point_id)
+                if info is None:
+                    return False
+                actual_content_id, actual_kb_id, archived, merge_status = info
+                if archived or merge_status != "active":
+                    return False
+                if actual_content_id != content_id:
+                    return False
+                source_kb_id = source.get("kb_id")
+                if source_kb_id is not None and str(source_kb_id) != actual_kb_id:
+                    return False
+            return True
+
+        return [valid(summary) for summary in summaries]
+
+    async def summary_out(self, user_id, summary, *, valid: bool | None = None):
+        if valid is None:
+            valid = (await self._summary_valid_flags(user_id, [summary]))[0]
         return {"body": summary.body if valid else "", "sources": summary.sources if valid else [],
                 "version": summary.version, "input_version": summary.input_version,
-                "dirty": summary.dirty or not valid, "unavailable": not valid,
+                "dirty": bool(summary.dirty or not valid), "unavailable": not valid,
                 "created_at": summary.created_at}
+
+    async def latest_summary_states(self, user_id, kb_id, nodes=None):
+        """Latest-summary state per chapter for tree markers and overview counts."""
+        nodes = nodes if nodes is not None else await self.nodes(user_id, kb_id)
+        node_ids = [node.id for node in nodes]
+        if not node_ids:
+            return {}
+        rows = list(
+            await self.db.scalars(
+                select(TopicSummary)
+                .where(TopicSummary.topic_id.in_(node_ids))
+                .order_by(TopicSummary.version.desc())
+            )
+        )
+        latest = {}
+        for row in rows:
+            key = str(row.topic_id)
+            if key not in latest:
+                latest[key] = row
+        selected = list(latest.values())
+        flags = await self._summary_valid_flags(user_id, selected)
+        states = {}
+        for (topic_id, row), valid in zip(latest.items(), flags):
+            needs_update = bool(row.dirty or not valid)
+            states[topic_id] = {
+                "version": row.version,
+                "input_version": row.input_version,
+                "dirty": needs_update,
+                "unavailable": not valid,
+                "needs_update": needs_update,
+            }
+        return states
 
     async def summary_history(self, user_id, node_id, page=1):
         await self.owned_node(user_id, node_id)
         rows = list(await self.db.scalars(select(TopicSummary).where(
             TopicSummary.topic_id == node_id,
         ).order_by(TopicSummary.version.desc()).offset((page - 1) * 20).limit(20)))
+        flags = await self._summary_valid_flags(user_id, rows)
         total = await self.db.scalar(select(func.count(TopicSummary.id)).where(TopicSummary.topic_id == node_id))
-        return {"versions": [await self.summary_out(user_id, row) for row in rows], "total": total, "page": page}
+        return {"versions": [
+            await self.summary_out(user_id, row, valid=valid)
+            for row, valid in zip(rows, flags)
+        ], "total": total, "page": page}
 
     async def claim_version(self, user_id: str, kb_id: str, expected: int) -> int:
         await KnowledgeBaseService(self.db).get_kb(user_id, kb_id)
@@ -84,9 +180,9 @@ class TopicService:
         ).values(tree_version=expected + 1))
         if result.rowcount != 1:
             raise AppException("VERSION_CONFLICT", "知识结构已更新，请刷新后重试", 409)
-        await self.db.execute(update(TopicSummary).where(
-            TopicSummary.topic_id.in_(select(TopicNode.id).where(TopicNode.kb_id == kb_id)),
-        ).values(dirty=True))
+        # Summary staleness is marked only for affected chapters by the
+        # dependency service; bumping the tree version intentionally does not
+        # dirty unrelated chapter summaries.
         return expected + 1
 
     @staticmethod
@@ -132,16 +228,27 @@ class TopicService:
         values = payload.model_dump(exclude_unset=True, exclude={"expected_version"})
         if "parent_id" in values:
             self.validate_structure(await self.nodes(user_id, str(node.kb_id)), values["parent_id"], node_id)
-        await self.claim_version(user_id, str(node.kb_id), payload.expected_version)
         old_parent = str(node.parent_id) if node.parent_id else None
+        new_parent = str(values["parent_id"]) if values.get("parent_id") else None
+        parent_changed = "parent_id" in values and old_parent != new_parent
+        candidate_ids, before_inputs = set(), {}
+        if parent_changed:
+            from app.services.summary_dependency_service import SummaryDependencyService
+            summary_dependencies = SummaryDependencyService(self.db)
+            candidate_ids, before_inputs = await summary_dependencies.snapshot_candidates(
+                {value for value in (old_parent, new_parent) if value}
+            )
+        await self.claim_version(user_id, str(node.kb_id), payload.expected_version)
         for field, value in values.items():
             if value is not None or field == "parent_id":
                 setattr(node, field, value)
         # Any manual edit protects the node unless the user explicitly opts out.
         node.protected = values.get("protected", True)
         await self.db.flush()
-        new_parent = str(values["parent_id"]) if values.get("parent_id") else None
-        if "parent_id" in values and old_parent != new_parent:
+        if parent_changed:
+            await summary_dependencies.mark_changed_topics(
+                candidate_ids, before_inputs
+            )
             from app.services.wiki_invalidation_service import WikiInvalidationService
             await WikiInvalidationService(self.db).revalidate_topic_scoped(
                 user_id, {str(node.kb_id)}
@@ -154,6 +261,9 @@ class TopicService:
         if point is None or point.archived:
             raise NotFoundError("知识点不存在或已归档")
         await KnowledgeBaseService(self.db).get_kb(user_id, str(point.kb_id))
+        from app.services.summary_dependency_service import SummaryDependencyService
+        dependencies = SummaryDependencyService(self.db)
+        old_linked_topics = await dependencies.linked_topic_ids(point_ids={point_id})
         affected_kbs = {str(point.kb_id)}
         if topic_id:
             node = await self.owned_node(user_id, topic_id)
@@ -163,14 +273,20 @@ class TopicService:
                     raise ValidationError("库外位置只能作为关联位置，主要位置必须保留在来源库")
                 if target_version is None:
                     raise ValidationError("跨库关联需要目标结构版本和显式确认")
-                await self.claim_version(user_id, str(node.kb_id), target_version)
+        direct_candidates = set(old_linked_topics)
+        if topic_id:
+            direct_candidates.add(str(topic_id))
+        candidate_ids, before_inputs = await dependencies.snapshot_candidates(
+            direct_candidates
+        )
+        if topic_id and str(node.kb_id) != str(point.kb_id):
+            await self.claim_version(user_id, str(node.kb_id), target_version)
         await self.claim_version(user_id, str(point.kb_id), version)
         if topic_id is None:
             old_targets = select(TopicNode.kb_id).join(TopicPointLink, TopicPointLink.topic_id == TopicNode.id).where(TopicPointLink.point_id == point_id, TopicNode.kb_id != point.kb_id)
             old_ids = list(await self.db.scalars(old_targets))
             affected_kbs.update(str(value) for value in old_ids)
             await self.db.execute(update(KnowledgeBase).where(KnowledgeBase.id.in_(old_ids)).values(tree_version=KnowledgeBase.tree_version + 1))
-            await self.db.execute(update(TopicSummary).where(TopicSummary.topic_id.in_(select(TopicNode.id).where(TopicNode.kb_id.in_(old_ids)))).values(dirty=True))
         if primary:
             await self.db.execute(update(TopicPointLink).where(
                 TopicPointLink.point_id == point_id,
@@ -186,6 +302,7 @@ class TopicService:
         else:
             await self.db.execute(delete(TopicPointLink).where(TopicPointLink.point_id == point_id))
         await self.db.flush()
+        await dependencies.mark_changed_topics(candidate_ids, before_inputs)
         from app.services.wiki_invalidation_service import WikiInvalidationService
         await WikiInvalidationService(self.db).revalidate_topic_scoped(
             user_id, affected_kbs
@@ -200,6 +317,7 @@ class TopicService:
 
     async def redirect(self, user_id: str, source_id: str, target_id: str | None, version: int):
         source = await self.owned_node(user_id, source_id)
+        source_parent = str(source.parent_id) if source.parent_id else None
         nodes = await self.nodes(user_id, str(source.kb_id))
         if target_id:
             target = await self.owned_node(user_id, target_id)
@@ -211,6 +329,12 @@ class TopicService:
                        for node in nodes if str(node.id) != source_id]
         for node in prospective:
             self.validate_structure(prospective, str(node.parent_id) if node.parent_id else None, str(node.id))
+        from app.services.summary_dependency_service import SummaryDependencyService
+        summary_dependencies = SummaryDependencyService(self.db)
+        direct_candidates = {value for value in (target_id, source_parent) if value}
+        candidate_ids, before_inputs = await summary_dependencies.snapshot_candidates(
+            direct_candidates
+        )
         await self.claim_version(user_id, str(source.kb_id), version)
         links = list(await self.db.scalars(select(TopicPointLink).where(TopicPointLink.topic_id == source_id)))
         for link in links:
@@ -240,6 +364,9 @@ class TopicService:
         source_kb_id = str(source.kb_id)
         await self.db.delete(source)
         await self.db.flush()
+        await summary_dependencies.mark_changed_topics(
+            candidate_ids, before_inputs
+        )
         from app.services.wiki_invalidation_service import WikiInvalidationService
         await WikiInvalidationService(self.db).revalidate_topic_scoped(
             user_id, {source_kb_id}

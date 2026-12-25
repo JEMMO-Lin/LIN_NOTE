@@ -7778,6 +7778,291 @@ test("knowledge page generates summary for selected chapter with task progress",
   ).toBeVisible();
 });
 
+test("overview counts only latest stale summaries and locates the chapter without model calls", async ({
+  page,
+}) => {
+  const nodes = [
+    makeTopicNode(kb.id, "topic-root", "根章节"),
+    makeTopicNode(kb.id, "topic-child", "子章节", "topic-root"),
+    makeTopicNode(kb.id, "topic-unrelated", "无关章节"),
+  ];
+  let jobPosts = 0;
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [makeMockContent(kb.id, 0, "章节资料")] },
+    knowledgePointsByKb: { [kb.id]: 2 },
+    nodesByKb: { [kb.id]: nodes },
+    jobsByKb: { [kb.id]: [] },
+    intercept: async ({ path, method, respond }) => {
+      if (path === `/organization/kb/${kb.id}/tree` && method === "GET") {
+        await respond({
+          version: 3,
+          nodes,
+          placements: [],
+          summary_states: {
+            "topic-root": {
+              version: 1,
+              input_version: 1,
+              dirty: false,
+              unavailable: false,
+              needs_update: false,
+            },
+            "topic-child": {
+              version: 2,
+              input_version: 3,
+              dirty: true,
+              unavailable: false,
+              needs_update: true,
+            },
+          },
+        });
+        return "handled";
+      }
+      if (
+        path === `/organization/kb/${kb.id}/jobs` &&
+        method === "POST"
+      ) {
+        jobPosts += 1;
+        await respond(
+          makeOrganizationJob({
+            id: "job-unexpected",
+            kind: "summary",
+            status: "running",
+            scope: { topic_id: "topic-child" },
+          }),
+        );
+        return "handled";
+      }
+      if (path.startsWith("/organization/topics/") && method === "GET") {
+        const title = path.includes("topic-child")
+          ? "子章节"
+          : path.includes("topic-root")
+            ? "根章节"
+            : "无关章节";
+        const detail = makeTopicDetailFixture(title, {
+          summaryBody: `${title}的旧综述正文。`,
+        });
+        if (path.includes("topic-child")) {
+          detail.summary = { ...detail.summary, dirty: true };
+        }
+        await respond(detail);
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  await expect(page.locator(".overview-view")).toBeVisible();
+  const stale = page.locator(".overview-summary-stale");
+  await expect(stale).toBeVisible();
+  await expect(stale).toContainText("1");
+  await expect(stale).toContainText("章最新综述待更新");
+  await expect(stale).toContainText("子章节");
+  await expect(stale).not.toContainText("根章节");
+  await expect(stale).not.toContainText("无关章节");
+  await stale.getByRole("button", { name: "定位待更新综述" }).click();
+  await expect(
+    page.getByRole("heading", { name: "知识脉络", exact: true }),
+  ).toBeVisible();
+  await expect(
+    page
+      .locator(".chapter-detail-heading")
+      .getByRole("heading", { name: "子章节", exact: true }),
+  ).toBeVisible();
+  const marker = page
+    .locator(".topic-outline")
+    .getByRole("button", { name: "定位待更新综述：子章节" });
+  await expect(marker).toBeVisible();
+  await expect(page.locator(".topic-outline .topic-summary-stale")).toHaveCount(
+    1,
+  );
+  await expect(page.locator(".topic-detail")).toContainText(
+    "来源已变化，综述待更新",
+  );
+  await page
+    .locator(".topic-outline .topic-tree-title")
+    .filter({ hasText: "无关章节" })
+    .click();
+  await expect(
+    page
+      .locator(".chapter-detail-heading")
+      .getByRole("heading", { name: "无关章节", exact: true }),
+  ).toBeVisible();
+  await marker.focus();
+  await page.keyboard.press("Enter");
+  await expect(
+    page
+      .locator(".chapter-detail-heading")
+      .getByRole("heading", { name: "子章节", exact: true }),
+  ).toBeVisible();
+  expect(jobPosts).toBe(0);
+});
+
+test("summary failure keeps the old summary and retries only after explicit click", async ({
+  page,
+}) => {
+  const nodes = [makeTopicNode(kb.id, "topic-one", "章节A")];
+  const posts: Array<Record<string, unknown>> = [];
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [makeMockContent(kb.id, 0, "章节资料")] },
+    knowledgePointsByKb: { [kb.id]: 1 },
+    nodesByKb: { [kb.id]: nodes },
+    jobsByKb: { [kb.id]: [] },
+    intercept: async ({ path, method, payload, respond }) => {
+      if (
+        path === `/organization/kb/${kb.id}/jobs` &&
+        method === "POST"
+      ) {
+        posts.push(structuredClone(payload as Record<string, unknown>));
+        await respond(
+          makeOrganizationJob({
+            id: `job-summary-failed-${posts.length}`,
+            kind: "summary",
+            input_version: 0,
+            status: "failed",
+            progress: 100,
+            error: "整理未完成：知识已更新，旧整理结果未写入。旧结构和综述已保留。",
+            scope: { topic_id: "topic-one" },
+          }),
+        );
+        return "handled";
+      }
+      if (path.startsWith("/organization/topics/") && method === "GET") {
+        await respond(
+          makeTopicDetailFixture("章节A", {
+            summaryBody: "失败后保留的旧综述正文。",
+          }),
+        );
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  await openKnowledgePanel(page);
+  await page
+    .locator(".topic-outline .topic-tree-title")
+    .filter({ hasText: "章节A" })
+    .click();
+  await expect(page.locator(".chapter-summary-body")).toContainText(
+    "失败后保留的旧综述正文。",
+  );
+  const generate = page.getByRole("button", {
+    name: "生成 / 更新综述",
+    exact: true,
+  });
+  await generate.click();
+  await expect.poll(() => posts.length).toBe(1);
+  await expect(page.locator(".topic-job-panel")).toContainText(
+    "整理状态：failed",
+  );
+  await expect(page.locator(".topic-job-panel")).toContainText(
+    "旧整理结果未写入",
+  );
+  await expect(page.locator(".chapter-summary-body")).toContainText(
+    "失败后保留的旧综述正文。",
+  );
+  await expect(generate).toBeEnabled();
+  await page.waitForTimeout(350);
+  expect(posts.length).toBe(1);
+  await generate.click();
+  await expect.poll(() => posts.length).toBe(2);
+  expect(posts[0]).toMatchObject({
+    kind: "summary",
+    topic_id: "topic-one",
+    expected_version: 0,
+  });
+  expect(posts[1]).toMatchObject({
+    kind: "summary",
+    topic_id: "topic-one",
+    expected_version: 0,
+  });
+  expect(posts[0]).not.toHaveProperty("content_id");
+  expect(posts[1]).not.toHaveProperty("content_id");
+  expect(posts[1].request_key).not.toBe(posts[0].request_key);
+});
+
+test("rapid repeated summary clicks dispatch only one in-flight request", async ({
+  page,
+}) => {
+  const nodes = [makeTopicNode(kb.id, "topic-one", "章节A")];
+  const posts: Array<Record<string, unknown>> = [];
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [makeMockContent(kb.id, 0, "章节资料")] },
+    knowledgePointsByKb: { [kb.id]: 1 },
+    nodesByKb: { [kb.id]: nodes },
+    jobsByKb: { [kb.id]: [] },
+    intercept: async ({ path, method, payload, respond }) => {
+      if (
+        path === `/organization/kb/${kb.id}/jobs` &&
+        method === "POST"
+      ) {
+        posts.push(structuredClone(payload as Record<string, unknown>));
+        await gate;
+        await respond(
+          makeOrganizationJob({
+            id: "job-summary-running",
+            kind: "summary",
+            input_version: 0,
+            status: "running",
+            progress: 25,
+            scope: { topic_id: "topic-one" },
+          }),
+        );
+        return "handled";
+      }
+      if (path.startsWith("/organization/topics/") && method === "GET") {
+        await respond(makeTopicDetailFixture("章节A"));
+        return "handled";
+      }
+      if (path === "/organization/jobs/job-summary-running" && method === "GET") {
+        await respond(
+          makeOrganizationJob({
+            id: "job-summary-running",
+            kind: "summary",
+            input_version: 0,
+            status: "running",
+            progress: 25,
+            scope: { topic_id: "topic-one" },
+          }),
+        );
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  await openKnowledgePanel(page);
+  await page
+    .locator(".topic-outline .topic-tree-title")
+    .filter({ hasText: "章节A" })
+    .click();
+  const generate = page.getByRole("button", {
+    name: "生成 / 更新综述",
+    exact: true,
+  });
+  await generate.evaluate((element) => {
+    const button = element as HTMLButtonElement;
+    button.click();
+    button.click();
+  });
+  await expect.poll(() => posts.length).toBe(1);
+  release();
+  await expect(page.locator(".topic-job-panel")).toContainText(
+    "整理状态：running",
+  );
+  expect(posts.length).toBe(1);
+  expect(posts[0]).toMatchObject({
+    kind: "summary",
+    topic_id: "topic-one",
+    expected_version: 0,
+  });
+  expect(posts[0]).not.toHaveProperty("content_id");
+});
+
 test("knowledge page pending proposal preview from task panel opens exact target job", async ({
   page,
 }) => {

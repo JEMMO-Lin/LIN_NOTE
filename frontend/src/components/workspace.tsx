@@ -19,6 +19,7 @@ import { ContentDetailDrawer } from "@/components/content-detail-drawer";
 import { ImportDrawer } from "@/components/import-drawer";
 import { KnowledgeBaseModal } from "@/components/knowledge-base-modal";
 import { KnowledgeView, type AskDraft } from "@/components/knowledge-view";
+import type { SummaryLocateRequest } from "@/components/topic-tree-panel";
 import { MaterialsView } from "@/components/materials-view";
 import { OverviewView, type MaterialsStatusPreset } from "@/components/overview-view";
 import { SearchView } from "@/components/search-view";
@@ -404,6 +405,9 @@ export function Workspace() {
     nonce: number;
   } | null>(null);
   const proposalRequestSeq = useRef(0);
+  const [summaryLocateRequest, setSummaryLocateRequest] =
+    useState<SummaryLocateRequest | null>(null);
+  const summaryLocateSeq = useRef(0);
   const [askDraft, setAskDraft] = useState<AskDraft | null>(null);
   const askDraftSeq = useRef(0);
 
@@ -701,6 +705,7 @@ export function Workspace() {
       }));
     }
     setProposalRequest(null);
+    setSummaryLocateRequest(null);
     setAskDraft(null);
     setView(nextView);
     window.requestAnimationFrame(() =>
@@ -749,6 +754,7 @@ export function Workspace() {
     setSelectedContentId(null);
     setImportOpen(false);
     setProposalRequest(null);
+    setSummaryLocateRequest(null);
     askDraftSeq.current += 1;
     setAskDraft({
       nonce: askDraftSeq.current,
@@ -780,6 +786,7 @@ export function Workspace() {
     setSelectedContentId(null);
     setImportOpen(false);
     setProposalRequest(null);
+    setSummaryLocateRequest(null);
     askDraftSeq.current += 1;
     setAskDraft({
       nonce: askDraftSeq.current,
@@ -827,6 +834,7 @@ export function Workspace() {
     setSelectedContentId(null);
     setImportOpen(false);
     setProposalRequest(null);
+    setSummaryLocateRequest(null);
     askDraftSeq.current += 1;
     setAskDraft({
       nonce: askDraftSeq.current,
@@ -842,6 +850,7 @@ export function Workspace() {
   const openMaterials = (status: MaterialsStatusPreset = "all") => {
     setMaterialsPreset((current) => ({ status, nonce: current.nonce + 1 }));
     setProposalRequest(null);
+    setSummaryLocateRequest(null);
     setView("materials");
     window.requestAnimationFrame(() =>
       window.scrollTo({ top: 0, behavior: "smooth" }),
@@ -854,11 +863,31 @@ export function Workspace() {
     setImportOpen(false);
     setMaterialsPreset({ status: "all", nonce: 0 });
     setActiveKnowledgeBaseId(kbId);
+    setSummaryLocateRequest(null);
     proposalRequestSeq.current += 1;
     setProposalRequest({
       kbId,
       jobId,
       nonce: proposalRequestSeq.current,
+    });
+    setView("knowledge");
+    window.requestAnimationFrame(() =>
+      window.scrollTo({ top: 0, behavior: "smooth" }),
+    );
+  };
+
+  const openSummaryInKnowledge = (topicId: string) => {
+    const kbId = activeKnowledgeBaseId;
+    if (!kbId || !topicId) return;
+    setSelectedContentId(null);
+    setImportOpen(false);
+    setMaterialsPreset({ status: "all", nonce: 0 });
+    setProposalRequest(null);
+    summaryLocateSeq.current += 1;
+    setSummaryLocateRequest({
+      kbId,
+      topicId,
+      nonce: summaryLocateSeq.current,
     });
     setView("knowledge");
     window.requestAnimationFrame(() =>
@@ -878,6 +907,7 @@ export function Workspace() {
     setImportOpen(false);
     setMaterialsPreset({ status: "all", nonce: 0 });
     setProposalRequest(null);
+    setSummaryLocateRequest(null);
     if (!libraryView) setView("overview");
     window.requestAnimationFrame(() =>
       window.scrollTo({ top: 0, behavior: "smooth" }),
@@ -1104,6 +1134,7 @@ export function Workspace() {
                   onViewMaterials={openMaterials}
                   onNavigate={changeView}
                   onOpenProposal={openProposalInKnowledge}
+                  onLocateSummary={openSummaryInKnowledge}
                 />
               )}
               {view === "materials" && (
@@ -1142,6 +1173,9 @@ export function Workspace() {
                   onOpenWiki={() => changeView("wiki")}
                   openProposalRequest={
                     view === "knowledge" ? proposalRequest : null
+                  }
+                  summaryLocateRequest={
+                    view === "knowledge" ? summaryLocateRequest : null
                   }
                   askDraft={view === "ask" ? askDraft : null}
                   refreshKey={refreshKey}

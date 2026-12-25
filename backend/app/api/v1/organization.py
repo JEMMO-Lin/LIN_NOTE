@@ -96,13 +96,17 @@ async def read_tree(kb_id: str, user_id: str = Depends(get_current_user_id), db:
     kb = await KnowledgeBaseService(db).get_kb(user_id, kb_id)
     nodes = await service.nodes(user_id, kb_id)
     links = list(await db.scalars(select(TopicPointLink).join(KnowledgePoint, TopicPointLink.point_id == KnowledgePoint.id).join(KnowledgeBase, KnowledgePoint.kb_id == KnowledgeBase.id).where(KnowledgeBase.user_id == user_id, TopicPointLink.topic_id.in_([node.id for node in nodes]))))
-    return DataResponse(data={
+    summary_states = await service.latest_summary_states(user_id, kb_id, nodes)
+    data = {
         "version": kb.tree_version,
         "nodes": [TopicOut.model_validate(node).model_dump(mode="json") for node in nodes],
         "placements": [{"id": str(link.id), "point_id": str(link.point_id), "topic_id": str(link.topic_id),
                         "is_primary": link.is_primary, "origin": link.origin, "status": link.status,
                         "confidence": link.confidence, "reason": link.reason} for link in links],
-    })
+    }
+    if summary_states:
+        data["summary_states"] = summary_states
+    return DataResponse(data=data)
 
 
 @router.post("/kb/{kb_id}/topics", response_model=DataResponse[TopicOut])

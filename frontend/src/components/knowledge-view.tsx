@@ -16,6 +16,7 @@ import {
 import {
   TopicTreePanel,
   type ProposalJumpRequest,
+  type SummaryLocateRequest,
 } from "@/components/topic-tree-panel";
 import { ModelSourceNotice } from "@/components/model-source-notice";
 import {
@@ -50,6 +51,7 @@ type Props = {
   mode: "tree" | "ask";
   knowledgeBases?: KnowledgeBase[];
   openProposalRequest?: ProposalJumpRequest | null;
+  summaryLocateRequest?: SummaryLocateRequest | null;
   askDraft?: AskDraft | null;
   refreshKey?: number;
 };
@@ -64,6 +66,7 @@ export function KnowledgeView({
   mode,
   knowledgeBases = [],
   openProposalRequest = null,
+  summaryLocateRequest = null,
   askDraft = null,
   refreshKey = 0,
 }: Props) {
@@ -334,6 +337,7 @@ export function KnowledgeView({
           onAddToChapter={onAddToChapter}
           onAskChapter={onAskChapter}
           openProposalRequest={openProposalRequest}
+          summaryLocateRequest={summaryLocateRequest}
           refreshKey={refreshKey}
         />
       ) : (

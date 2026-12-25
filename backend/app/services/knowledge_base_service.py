@@ -109,10 +109,25 @@ class KnowledgeBaseService:
     async def delete_kb(self, user_id: str, kb_id: str) -> None:
         """删除知识库（级联删除内容与知识点）"""
         kb = await self.get_kb(user_id, kb_id)
+        from app.models.knowledge_point import KnowledgePoint
         from app.services.point_reconciliation_service import PointReconciliationService
+        from app.services.summary_dependency_service import SummaryDependencyService
         from app.services.wiki_invalidation_service import WikiInvalidationService
         wiki_invalidation = WikiInvalidationService(self.db)
+        summary_dependencies = SummaryDependencyService(self.db)
         references = await wiki_invalidation.capture_kb_references(kb_id)
+        kb_point_ids = set(
+            str(value)
+            for value in await self.db.scalars(
+                select(KnowledgePoint.id).where(KnowledgePoint.kb_id == kb_id)
+            )
+        )
+        linked_topics = await summary_dependencies.linked_topic_ids(
+            point_ids=kb_point_ids
+        )
+        candidate_ids, before_inputs = await summary_dependencies.snapshot_candidates(
+            linked_topics
+        )
         await PointReconciliationService(self.db).touch(kb_id)
         # Clear self-references before the ORM deletes all content in this KB.
         await self.db.execute(
@@ -123,6 +138,12 @@ class KnowledgeBaseService:
         await self.db.execute(delete(MergeHistory).where(MergeHistory.kb_id == kb_id))
         await self.db.delete(kb)
         await self.db.flush()
+        if candidate_ids:
+            # Only surviving chapters whose input actually lost points become
+            # stale; the deleted library's summaries were removed by cascade.
+            await summary_dependencies.mark_changed_topics(
+                candidate_ids, before_inputs
+            )
         # Surviving entries are rechecked against the post-deletion state.
         await wiki_invalidation.kb_deleted(
             user_id,

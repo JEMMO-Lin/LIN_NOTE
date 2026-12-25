@@ -323,6 +323,19 @@ class ContentService:
         data = payload.model_dump(exclude_unset=True)
         expected_version = data.pop("expected_tree_version", None)
         touched_fields = set(data)
+        original_changed = "original_text" in data and data["original_text"] != item.original_text
+        archive_points = original_changed and "distilled_text" not in data
+        summary_dependencies = None
+        candidate_ids, before_inputs = set(), {}
+        if archive_points:
+            from app.services.summary_dependency_service import SummaryDependencyService
+            summary_dependencies = SummaryDependencyService(self.db)
+            linked_topics = await summary_dependencies.linked_topic_ids(
+                content_ids={str(item.id)}
+            )
+            candidate_ids, before_inputs = await summary_dependencies.snapshot_candidates(
+                linked_topics
+            )
         if "collection_topic_id" in data:
             from app.services.topic_service import TopicService
             if expected_version is None:
@@ -335,10 +348,9 @@ class ContentService:
             await TopicService(self.db).claim_version(user_id, str(item.kb_id), expected_version)
         if "metadata" in data:
             item.metadata_json = data.pop("metadata")
-        original_changed = "original_text" in data and data["original_text"] != item.original_text
         for key, value in data.items():
             setattr(item, key, value)
-        if original_changed and "distilled_text" not in data:
+        if archive_points:
             item.distilled_text = None
             item.summary = None
             item.extracted_knowledge = None
@@ -347,6 +359,9 @@ class ContentService:
                 KnowledgePoint.content_id == item.id,
             ).values(archived=True))
             await PointReconciliationService(self.db).touch(item.kb_id)
+            await summary_dependencies.mark_changed_topics(
+                candidate_ids, before_inputs
+            )
         if touched_fields:
             # Any material edit/move is a related source change; other entries stay intact.
             from app.services.wiki_invalidation_service import WikiInvalidationService
@@ -359,6 +374,22 @@ class ContentService:
 
     async def delete_content(self, content_id: str, user_id: str) -> None:
         item = await self.get_content(content_id, user_id)
+        from app.services.summary_dependency_service import SummaryDependencyService
+        summary_dependencies = SummaryDependencyService(self.db)
+        merged_source_ids = set(
+            str(value)
+            for value in await self.db.scalars(
+                select(ContentItem.id).where(
+                    ContentItem.merged_into_id == item.id
+                )
+            )
+        )
+        linked_topics = await summary_dependencies.linked_topic_ids(
+            content_ids={str(item.id), *merged_source_ids}
+        )
+        candidate_ids, before_inputs = await summary_dependencies.snapshot_candidates(
+            linked_topics
+        )
         await PointReconciliationService(self.db).touch(item.kb_id)
         from app.services.wiki_invalidation_service import WikiInvalidationService
         await WikiInvalidationService(self.db).sources_changed(
@@ -377,6 +408,9 @@ class ContentService:
         )
         await self.db.delete(item)
         await self.db.flush()
+        await summary_dependencies.mark_changed_topics(
+            candidate_ids, before_inputs
+        )
 
     async def _ensure_kb_access(self, kb_id: str, user_id: str) -> KnowledgeBase:
         kb = await self.db.get(KnowledgeBase, kb_id)

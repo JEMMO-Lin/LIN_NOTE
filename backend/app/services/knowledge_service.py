@@ -79,6 +79,14 @@ class KnowledgeService:
         point = await self.get_point(user_id, point_id)
         values = payload.model_dump(exclude_unset=True)
         expected = values.pop("expected_version")
+        from app.services.summary_dependency_service import SummaryDependencyService
+        summary_dependencies = SummaryDependencyService(self.db)
+        direct_candidates = await summary_dependencies.linked_topic_ids(
+            point_ids={str(point_id)}
+        )
+        candidate_ids, before_inputs = await summary_dependencies.snapshot_candidates(
+            direct_candidates
+        )
         from app.core.exceptions import AppException
         claimed = await self.db.execute(update(KnowledgePoint).where(
             KnowledgePoint.id == point_id, KnowledgePoint.version == expected,
@@ -94,6 +102,9 @@ class KnowledgeService:
             setattr(point, key, value)
         point.manual_edited = True
         await PointReconciliationService(self.db).touch(point.kb_id)
+        await summary_dependencies.mark_changed_topics(
+            candidate_ids, before_inputs
+        )
         from app.services.wiki_invalidation_service import WikiInvalidationService
         await WikiInvalidationService(self.db).sources_changed(
             user_id, str(point.kb_id), point_ids={str(point_id)}
@@ -105,6 +116,14 @@ class KnowledgeService:
 
     async def delete_point(self, user_id: str, point_id: str) -> None:
         point = await self.get_point(user_id, point_id)
+        from app.services.summary_dependency_service import SummaryDependencyService
+        summary_dependencies = SummaryDependencyService(self.db)
+        direct_candidates = await summary_dependencies.linked_topic_ids(
+            point_ids={str(point_id)}
+        )
+        candidate_ids, before_inputs = await summary_dependencies.snapshot_candidates(
+            direct_candidates
+        )
         await PointReconciliationService(self.db).touch(point.kb_id)
         from app.services.wiki_invalidation_service import WikiInvalidationService
         await WikiInvalidationService(self.db).sources_changed(
@@ -112,6 +131,9 @@ class KnowledgeService:
         )
         await self.db.delete(point)
         await self.db.flush()
+        await summary_dependencies.mark_changed_topics(
+            candidate_ids, before_inputs
+        )
 
     async def build_tree(self, user_id: str, kb_id: str) -> dict:
         from app.services.topic_service import TopicService
