@@ -492,6 +492,7 @@ export const topicApi = {
     kind: "generate" | "classify" | "summary",
     version: number,
     topicId?: string,
+    contentId?: string,
   ) =>
     request<ApiResponse<OrganizationJob>>(`/organization/kb/${kbId}/jobs`, {
       method: "POST",
@@ -500,6 +501,7 @@ export const topicApi = {
         expected_version: version,
         request_key: crypto.randomUUID(),
         topic_id: topicId || null,
+        ...(contentId ? { content_id: contentId } : {}),
       }),
     }),
   cancel: (id: string) =>

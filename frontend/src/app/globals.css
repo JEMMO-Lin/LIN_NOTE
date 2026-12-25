@@ -498,6 +498,49 @@ a {
 .topic-proposal-row .ant-btn {
   flex-shrink: 0;
 }
+.topic-single-retry {
+  display: flex;
+  margin-top: 10px;
+  padding: 12px 14px;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  border: 1px dashed #d8c49b;
+  border-radius: 14px;
+  background: #fbf7ee;
+}
+.topic-single-retry-copy {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 280px;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 10px;
+  color: #6f6046;
+  font-size: 12px;
+  line-height: 1.65;
+}
+.topic-single-retry-copy strong {
+  color: #4d3c1f;
+  font-size: 13px;
+}
+.topic-single-retry-copy span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.topic-single-retry-error {
+  flex-basis: 100%;
+  color: #a03a2b;
+  font-weight: 600;
+}
+.topic-single-retry .ant-btn {
+  flex-shrink: 0;
+}
+.topic-single-retry-unavailable {
+  border-color: #e3dccd;
+  background: #faf9f5;
+}
 .topic-layout {
   display: grid;
   grid-template-columns: minmax(230px, 0.95fr) minmax(0, 3fr);
@@ -785,6 +828,14 @@ a {
   }
   .topic-panel-actions .ant-btn {
     min-height: 38px;
+  }
+  .topic-single-retry {
+    align-items: stretch;
+    flex-direction: column;
+  }
+  .topic-single-retry .ant-btn {
+    width: 100%;
+    white-space: normal;
   }
   .topic-state-actions {
     width: 100%;

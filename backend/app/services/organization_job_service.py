@@ -1,16 +1,19 @@
 """Durable, cancellable organization jobs; provider I/O stays outside DB transactions."""
 from datetime import datetime, timezone
+import hashlib
 import json
 import uuid
 import time
 
 from sqlalchemy import func, select, update
+from sqlalchemy.exc import IntegrityError
 
 from app.core.config import settings
 from app.core.database import async_session_factory
 from app.core.exceptions import AppException, NotFoundError, ValidationError
 from app.services.user_model_service import get_user_llm_router
 from app.models.content_item import ContentItem
+from app.models.knowledge_base import KnowledgeBase
 from app.models.knowledge_point import KnowledgePoint
 from app.models.organization import OrganizationJob, TopicNode, TopicPointLink, TopicSummary
 from app.schemas.organization import SummaryProposal, TreeProposal
@@ -22,11 +25,68 @@ from app.services.point_reconciliation_service import normalize_label
 from app.infrastructure.vector_store.hybrid_search import HybridSearchService
 
 
+STRUCTURE_KINDS = {"generate", "classify"}
+
+
 def job_data(job):
     return {"id": str(job.id), "kb_id": str(job.kb_id), "kind": job.kind,
             "input_version": job.input_version, "status": job.status, "progress": job.progress,
             "error": job.error, "scope": job.scope, "created_at": job.created_at,
             "completed_at": job.completed_at}
+
+
+async def load_scoped_point_inputs(db, kb_id: str, content_id: str | None = None):
+    """Load the exact active input points for a structure task and its digest view."""
+    stmt = (
+        select(KnowledgePoint)
+        .join(ContentItem, KnowledgePoint.content_id == ContentItem.id)
+        .where(
+            KnowledgePoint.kb_id == kb_id,
+            KnowledgePoint.archived.is_(False),
+            ContentItem.merge_status == "active",
+            ContentItem.distilled_text.is_not(None),
+            ContentItem.distilled_text != "",
+        )
+        .order_by(KnowledgePoint.id)
+    )
+    if content_id:
+        stmt = stmt.where(KnowledgePoint.content_id == content_id)
+    points = list(await db.scalars(stmt))
+    material_ids = {str(point.content_id) for point in points}
+    preferred = {}
+    if material_ids:
+        materials = await db.scalars(
+            select(ContentItem).where(ContentItem.id.in_(material_ids))
+        )
+        preferred = {
+            str(item.id): str(item.collection_topic_id)
+            if item.collection_topic_id
+            else None
+            for item in materials
+        }
+    point_data = []
+    snapshot = []
+    for point in points:
+        item = {
+            "id": str(point.id),
+            "point_id": str(point.id),
+            "title": point.title,
+            "content": point.content,
+            "tags": point.tags,
+            "content_id": str(point.content_id),
+            "kb_id": str(point.kb_id),
+            "preferred_topic_id": preferred.get(str(point.content_id)),
+        }
+        point_data.append(item)
+        snapshot.append(
+            {
+                **item,
+                "version": int(point.version or 0),
+                "category": point.category or "",
+                "importance": float(point.importance or 0),
+            }
+        )
+    return point_data, snapshot
 
 
 class OrganizationJobService:
@@ -47,10 +107,108 @@ class OrganizationJobService:
             raise NotFoundError("整理任务不存在")
         return job
 
+    async def _lock_structure_creation(self, user_id, kb_id):
+        """Serialize structure-task creation on the KB row without touching its values.
+
+        This is the first statement of a normal API request session, so both SQLite
+        (write lock) and PostgreSQL (row lock) make same-KB duplicate checks atomic.
+        """
+        await self.db.execute(
+            update(KnowledgeBase)
+            .where(KnowledgeBase.id == kb_id, KnowledgeBase.user_id == user_id)
+            .values(
+                tree_version=KnowledgeBase.tree_version,
+                updated_at=KnowledgeBase.updated_at,
+            )
+            .execution_options(synchronize_session=False)
+        )
+
+    @staticmethod
+    def _structure_identity(kb_id, payload, scope, automatic, point_snapshot):
+        material = {
+            "kind": payload.kind,
+            "kb_id": str(kb_id),
+            "topic_id": payload.topic_id,
+            "content_id": payload.content_id,
+            "automatic": bool(automatic),
+            "input_version": scope.get("source_membership_version"),
+            "target_versions": scope.get("target_versions"),
+            "source_membership_version": scope.get("source_membership_version"),
+            "folder_id": scope.get("folder_id"),
+            "folder_version": scope.get("folder_version"),
+            "model_source": scope.get("model_source"),
+            "points": point_snapshot,
+        }
+        encoded = json.dumps(material, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+        return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+    async def _find_reusable_structure_job(
+        self, kb_id, kind, identity, scope=None, input_version=None
+    ):
+        jobs = list(
+            await self.db.scalars(
+                select(OrganizationJob)
+                .where(OrganizationJob.kb_id == kb_id, OrganizationJob.kind == kind)
+                .order_by(OrganizationJob.created_at.desc())
+            )
+        )
+        base_scope_keys = (
+            "topic_id",
+            "content_id",
+            "automatic",
+            "target_versions",
+            "source_membership_version",
+            "folder_id",
+            "folder_version",
+            "model_source",
+        )
+        for existing in jobs:
+            if existing.scope.get("dedup_key") != identity:
+                # Legacy in-flight tasks created before dedup_key existed can still be reused
+                # only when all scope/version inputs match; legacy succeeded suggestions are
+                # left for manual review because old automatic runs may have over-broad input.
+                if not (
+                    existing.scope.get("dedup_key") is None
+                    and existing.status in {"pending", "running", "finalizing"}
+                    and scope is not None
+                    and input_version is not None
+                    and existing.input_version == input_version
+                    and all(
+                        existing.scope.get(key) == scope.get(key)
+                        for key in base_scope_keys
+                    )
+                ):
+                    continue
+                return existing
+            if existing.status in {"pending", "running", "finalizing"}:
+                return existing
+            if (
+                existing.status == "succeeded"
+                and existing.scope.get("proposal") is not None
+                and not existing.scope.get("applied")
+                and not existing.scope.get("rejected")
+            ):
+                return existing
+        return None
+
     async def create(self, user_id, kb_id, payload, automatic=False):
+        structure = payload.kind in STRUCTURE_KINDS
+        kb_id = str(kb_id)
+        user_id = str(user_id)
+        if structure:
+            # Acquire the same-KB creation lock before any read in a fresh request transaction.
+            await self._lock_structure_creation(user_id, kb_id)
         kb = await KnowledgeBaseService(self.db).get_kb(user_id, kb_id)
         scope = {"topic_id": payload.topic_id, "content_id": payload.content_id, "automatic": automatic}
         _, peers, folder = await self.context(user_id, kb_id)
+        if structure and automatic:
+            has_tree = await self.db.scalar(
+                select(TopicNode.id)
+                .where(TopicNode.kb_id.in_([peer.id for peer in peers]))
+                .limit(1)
+            )
+            if not has_tree:
+                raise ValidationError("知识库还没有章节结构，不能自动归类")
         scope.update(target_versions={str(peer.id): peer.tree_version for peer in peers}, source_membership_version=kb.version,
                      folder_id=str(folder.id) if folder else None, folder_version=folder.version if folder else None)
         from app.models.user import User
@@ -71,15 +229,54 @@ class OrganizationJobService:
                 raise ValidationError("章节不属于当前知识库")
         if payload.kind == "summary" and not payload.topic_id:
             raise ValidationError("生成综述需要选择章节")
+        content = None
         if payload.content_id:
             content = await self.db.get(ContentItem, payload.content_id)
             if content is None or str(content.kb_id) != kb_id:
                 raise ValidationError("材料不属于当前知识库")
+        if structure:
+            if automatic and not payload.content_id:
+                raise ValidationError("自动归类必须指定触发资料范围")
+            if payload.content_id and content is not None and content.merge_status != "active":
+                if automatic:
+                    raise ValidationError("触发资料已失效，不能自动归类")
+                raise ValidationError("目标资料已失效或已合并，不能仅重试这份资料")
+            _, point_snapshot = await load_scoped_point_inputs(
+                self.db, kb_id, payload.content_id
+            )
+            if payload.content_id and not point_snapshot:
+                if automatic:
+                    raise ValidationError("触发资料没有有效知识点，不能自动归类")
+                raise ValidationError("目标资料没有有效知识点，不能仅重试这份资料")
+            identity = self._structure_identity(
+                kb_id, payload, scope, automatic, point_snapshot
+            )
+            reusable = await self._find_reusable_structure_job(
+                kb_id,
+                payload.kind,
+                identity,
+                scope=scope,
+                input_version=kb.tree_version,
+            )
+            if reusable is not None:
+                return reusable, False
+            scope["dedup_key"] = identity
         job = OrganizationJob(user_id=user_id, kb_id=kb_id, request_key=payload.request_key,
                               kind=payload.kind, input_version=kb.tree_version, scope=scope,
                               created_at=datetime.now(timezone.utc))
-        self.db.add(job)
-        await self.db.flush()
+        try:
+            async with self.db.begin_nested():
+                self.db.add(job)
+                await self.db.flush()
+        except IntegrityError:
+            existing = await self.db.scalar(select(OrganizationJob).where(
+                OrganizationJob.kb_id == kb_id, OrganizationJob.request_key == payload.request_key,
+            ))
+            if existing is None:
+                raise
+            if existing.kind != payload.kind or existing.scope.get("topic_id") != payload.topic_id or existing.scope.get("content_id") != payload.content_id:
+                raise ValidationError("相同请求 ID 不能用于不同整理操作")
+            return existing, False
         return job, True
 
     async def cancel(self, user_id, job_id):
@@ -261,21 +458,30 @@ async def execute_organization_job(job_id):
             node_data = [{"id": str(node.id), "name": node.name, "description": node.description,
                           "kb_id": str(node.kb_id),
                           "parent_id": str(node.parent_id) if node.parent_id else None} for node in nodes]
-            points = list(await db.scalars(select(KnowledgePoint).join(ContentItem, KnowledgePoint.content_id == ContentItem.id).where(
-                KnowledgePoint.kb_id == kb_id, KnowledgePoint.archived.is_(False),
-                ContentItem.merge_status == "active", ContentItem.distilled_text.is_not(None),
-            ).order_by(KnowledgePoint.id)))
-            if scope.get("content_id") and not scope.get("automatic"):
-                points = [point for point in points if str(point.content_id) == scope["content_id"]]
-            materials = await db.scalars(select(ContentItem).where(ContentItem.id.in_([point.content_id for point in points])))
-            preferred = {str(item.id): str(item.collection_topic_id) if item.collection_topic_id else None for item in materials}
-            point_data = [{"id": str(point.id), "point_id": str(point.id), "title": point.title,
-                           "content": point.content, "tags": point.tags,
-                           "content_id": str(point.content_id), "kb_id": str(point.kb_id),
-                           "preferred_topic_id": preferred.get(str(point.content_id))} for point in points]
             if kind == "summary":
                 detail = await service.detail(user_id, scope["topic_id"])
                 point_data = [{**point, "point_id": point["id"]} for point in detail["points"]]
+            else:
+                scoped_content_id = scope.get("content_id")
+                if scope.get("automatic"):
+                    if not scoped_content_id:
+                        raise ValidationError("自动归类缺少触发资料范围，未执行全库整理")
+                    trigger = await db.get(ContentItem, scoped_content_id)
+                    if (
+                        trigger is None
+                        or str(trigger.kb_id) != kb_id
+                        or trigger.merge_status != "active"
+                    ):
+                        raise ValidationError("触发资料已失效，未执行全库自动归类")
+                    point_data, _ = await load_scoped_point_inputs(
+                        db, kb_id, scoped_content_id
+                    )
+                    if not point_data:
+                        raise ValidationError("触发资料没有有效知识点，未执行全库自动归类")
+                else:
+                    point_data, _ = await load_scoped_point_inputs(
+                        db, kb_id, scoped_content_id
+                    )
             await db.commit()
         if not point_data:
             raise ValidationError("当前范围没有可整理的提纯知识点")

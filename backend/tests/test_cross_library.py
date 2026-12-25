@@ -338,7 +338,7 @@ def test_automatic_cross_classification_switch_and_explicit_acceptance(
 ):
     headers = register_and_login(client, "automatic-cross")
     source, target = create_kb(client, headers), create_kb(client, headers, "Target")
-    _, point = seed(source["id"])
+    source_content, point = seed(source["id"])
     node = add_topic(client, headers, target["id"], "Color theory", 0)
     folder = create_folder(client, headers)
     move(client, headers, source, folder["id"])
@@ -381,6 +381,7 @@ def test_automatic_cross_classification_switch_and_explicit_acceptance(
                         kind="classify",
                         request_key=key,
                         expected_version=tree(client, headers, source["id"])["version"],
+                        content_id=source_content,
                     ),
                     automatic=True,
                 )

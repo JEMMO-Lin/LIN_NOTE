@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   Alert,
   App,
@@ -161,6 +161,25 @@ function responseMatchesProposalJob(
       response.input_version === expectedVersion,
   );
 }
+function failedSingleRetryContentId(
+  job: OrganizationJob | null | undefined,
+  kbId: string,
+) {
+  if (!job || job.kb_id !== kbId || job.kind !== "classify") return null;
+  if (job.status !== "failed" && job.status !== "cancelled") return null;
+  const contentId = job.scope?.content_id;
+  return typeof contentId === "string" && contentId.trim()
+    ? contentId.trim()
+    : null;
+}
+
+type SingleRetryTarget = {
+  contentId: string;
+  state: "loading" | "ready" | "invalid";
+  title?: string;
+  reason?: string;
+};
+
 type Editor = {
   name: string;
   description: string;
@@ -280,6 +299,14 @@ export function TopicTreePanel({
   const handledProposalRequest = useRef("");
   const applyingRef = useRef(false);
   const mountedRef = useRef(true);
+  const kbIdRef = useRef(kbId);
+  const retryTargetSeq = useRef(0);
+  const retryOpSeq = useRef(0);
+  const retryInFlightRef = useRef(false);
+  const [retryTarget, setRetryTarget] = useState<SingleRetryTarget | null>(null);
+  const [retryStarting, setRetryStarting] = useState(false);
+  const [retryError, setRetryError] = useState<string | null>(null);
+  const retryContentId = failedSingleRetryContentId(job, kbId);
   const readHistory = async (page: number, topicId = selected) => {
     if (!topicId) return;
     try {
@@ -321,6 +348,113 @@ export function TopicTreePanel({
       deleteConfirmRef.current = null;
     }
   }, [selected]);
+
+  useLayoutEffect(() => {
+    kbIdRef.current = kbId;
+  }, [kbId]);
+
+  useEffect(() => {
+    retryTargetSeq.current += 1;
+    retryOpSeq.current += 1;
+    retryInFlightRef.current = false;
+    const timer = window.setTimeout(() => {
+      setRetryStarting(false);
+      setRetryError(null);
+      setRetryTarget(null);
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [kbId]);
+
+  useEffect(() => {
+    retryTargetSeq.current += 1;
+    const requestId = retryTargetSeq.current;
+    const contentId = retryContentId;
+    const requestKbId = kbId;
+    let active = true;
+    const timer = window.setTimeout(() => {
+      if (
+        !active ||
+        requestId !== retryTargetSeq.current ||
+        kbIdRef.current !== requestKbId
+      ) {
+        return;
+      }
+      setRetryError(null);
+      if (!contentId) {
+        setRetryTarget(null);
+        return;
+      }
+      setRetryTarget({ contentId, state: "loading" });
+      contentApi
+        .detail(contentId)
+        .then((result) => {
+          if (
+            !active ||
+            requestId !== retryTargetSeq.current ||
+            kbIdRef.current !== requestKbId
+          )
+            return;
+          const item = result.data;
+          if (!item || item.id !== contentId) {
+            setRetryTarget({
+              contentId,
+              state: "invalid",
+              reason: "目标资料已删除或不存在，不能仅重试这份资料。",
+            });
+            return;
+          }
+          if (item.kb_id !== requestKbId) {
+            setRetryTarget({
+              contentId,
+              state: "invalid",
+              reason: "目标资料不属于当前知识库，不能仅重试这份资料。",
+            });
+            return;
+          }
+          if (item.merge_status !== "active") {
+            setRetryTarget({
+              contentId,
+              state: "invalid",
+              reason: "目标资料已合并或已失效，不能仅重试这份资料。",
+            });
+            return;
+          }
+          if (item.status !== "processed") {
+            setRetryTarget({
+              contentId,
+              state: "invalid",
+              reason: "目标资料当前不可用于单份归类重试。",
+            });
+            return;
+          }
+          setRetryTarget({
+            contentId,
+            state: "ready",
+            title: item.title,
+          });
+        })
+        .catch((error) => {
+          if (
+            !active ||
+            requestId !== retryTargetSeq.current ||
+            kbIdRef.current !== requestKbId
+          )
+            return;
+          setRetryTarget({
+            contentId,
+            state: "invalid",
+            reason:
+              error instanceof ApiError && error.status === 404
+                ? "目标资料已删除或不存在，不能仅重试这份资料。"
+                : "暂时无法核对目标资料，不能仅重试这份资料；请刷新后重试。",
+          });
+        });
+    }, 0);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [kbId, retryContentId]);
 
   useEffect(() => {
     const anyModalOpen =
@@ -540,6 +674,103 @@ export function TopicTreePanel({
       report(error);
     } finally {
       setStarting(false);
+    }
+  };
+
+  const retrySingleMaterial = async () => {
+    const target = retryTarget;
+    if (
+      !tree ||
+      !target ||
+      target.state !== "ready" ||
+      !retryContentId ||
+      target.contentId !== retryContentId ||
+      retryStarting ||
+      retryInFlightRef.current
+    ) {
+      return;
+    }
+    const requestKbId = kbId;
+    const requestVersion = tree.version;
+    const opId = ++retryOpSeq.current;
+    retryInFlightRef.current = true;
+    setRetryStarting(true);
+    setRetryError(null);
+    try {
+      const result = await topicApi.start(
+        requestKbId,
+        "classify",
+        requestVersion,
+        undefined,
+        target.contentId,
+      );
+      if (
+        !mountedRef.current ||
+        kbIdRef.current !== requestKbId ||
+        opId !== retryOpSeq.current
+      ) {
+        return;
+      }
+      const returned = result.data;
+      if (
+        !returned ||
+        returned.kb_id !== requestKbId ||
+        returned.kind !== "classify" ||
+        returned.scope?.content_id !== target.contentId ||
+        returned.scope?.automatic === true
+      ) {
+        setRetryError(
+          "重试返回的任务与当前目标资料不一致或不是手动任务，未切换任务，也未改用全库整理；请刷新后重试。",
+        );
+        return;
+      }
+      setRetryError(null);
+      setJob(returned);
+      setJobsError("");
+    } catch (error) {
+      if (
+        !mountedRef.current ||
+        kbIdRef.current !== requestKbId ||
+        opId !== retryOpSeq.current
+      ) {
+        return;
+      }
+      const detail =
+        error instanceof ApiError ? error.message : "单份资料重试失败";
+      const status = error instanceof ApiError ? error.status : 0;
+      if (status === 409) {
+        setRetryError(
+          `版本冲突：${detail}。未自动重试，也未改用全库整理；已刷新最新章节，请核对后再次点击“仅重试这份资料”。`,
+        );
+        try {
+          const latestTree = await topicApi.tree(requestKbId);
+          if (
+            mountedRef.current &&
+            kbIdRef.current === requestKbId &&
+            opId === retryOpSeq.current
+          ) {
+            setTree(latestTree.data);
+            setTreeError("");
+            setTreeLoading(false);
+          }
+        } catch {
+          // Keep the original conflict visible; the user can refresh and retry manually.
+        }
+      } else if (status === 422) {
+        setRetryError(
+          `目标资料校验失败：${detail}。未自动重试，也未改用全库整理。`,
+        );
+      } else {
+        setRetryError(
+          `单份资料重试失败：${detail}。未自动重试，也未改用全库整理。`,
+        );
+      }
+      report(error);
+    } finally {
+      if (opId === retryOpSeq.current) {
+        retryInFlightRef.current = false;
+        if (mountedRef.current) setRetryStarting(false);
+      }
     }
   };
 
@@ -1386,12 +1617,13 @@ export function TopicTreePanel({
             <Button
               type="primary"
               aria-label="整理新增资料"
+              title="手动整理当前知识库全库全部有效资料，不限于某一份资料；完成后保留建议预览确认"
               icon={<BranchesOutlined />}
               loading={starting}
               disabled={activeJob || pendingProposal}
               onClick={() => void startJob("classify")}
             >
-              AI 整理新增资料
+              AI 整理新增资料（全库）
             </Button>
             <Popover
               open={moreOpen}
@@ -1509,6 +1741,72 @@ export function TopicTreePanel({
                   message={job.error}
                 />
               )}
+              {job.kind === "classify" &&
+                ["failed", "cancelled"].includes(job.status) &&
+                retryContentId && (
+                  <div
+                    className="topic-single-retry"
+                    data-target-content-id={retryContentId}
+                  >
+                    <div className="topic-single-retry-copy">
+                      <strong>仅重试这份资料</strong>
+                      {retryTarget?.contentId === retryContentId &&
+                      retryTarget.state === "ready" ? (
+                        <span>
+                          目标资料：「{retryTarget.title}
+                          」。仅重新整理这份资料的有效知识点，仍需预览确认；不会回退或改用全库整理。
+                        </span>
+                      ) : retryTarget?.contentId === retryContentId &&
+                        retryTarget.state === "invalid" ? (
+                        <span role="alert">{retryTarget.reason}</span>
+                      ) : (
+                        <span>正在核对目标资料…</span>
+                      )}
+                      {retryError && (
+                        <span
+                          className="topic-single-retry-error"
+                          role="alert"
+                        >
+                          {retryError}
+                        </span>
+                      )}
+                    </div>
+                    <Button
+                      aria-label="仅重试这份资料"
+                      loading={retryStarting}
+                      disabled={
+                        retryStarting ||
+                        !tree ||
+                        !retryTarget ||
+                        retryTarget.contentId !== retryContentId ||
+                        retryTarget.state !== "ready" ||
+                        activeJob ||
+                        pendingProposal
+                      }
+                      title={
+                        retryTarget?.state === "ready"
+                          ? "仅提交当前目标资料的分类重试；需手动点击，不会自动改用全库"
+                          : "目标资料未通过核对，不能执行单份重试"
+                      }
+                      onClick={() => void retrySingleMaterial()}
+                    >
+                      仅重试这份资料
+                    </Button>
+                  </div>
+                )}
+              {job.kind === "classify" &&
+                ["failed", "cancelled"].includes(job.status) &&
+                !retryContentId && (
+                  <div className="topic-single-retry topic-single-retry-unavailable">
+                    <div className="topic-single-retry-copy">
+                      <strong>无可定位的单一来源资料</strong>
+                      <span>
+                        该任务没有明确的来源资料，不能执行单份重试，也不会自动改用全库；如需继续整理，请使用“AI
+                        整理新增资料（全库）”手动操作（会处理当前知识库全部资料）。
+                      </span>
+                    </div>
+                  </div>
+                )}
               {pendingProposal && (
                 <div className="topic-proposal-row">
                   <div className="topic-proposal-copy">
@@ -1991,12 +2289,13 @@ export function TopicTreePanel({
               type="primary"
               size="large"
               aria-label="AI 生成知识脉络"
+              title="手动整理当前知识库全库全部有效资料；完成后保留建议预览确认"
               icon={<BranchesOutlined />}
               loading={starting}
               disabled={activeJob || pendingProposal}
               onClick={() => void startJob("generate")}
             >
-              AI 生成知识脉络
+              AI 生成知识脉络（全库）
             </Button>
             <Button
               size="large"

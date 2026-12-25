@@ -1,10 +1,10 @@
 """Commit-before-dispatch integration for newly processed material."""
 import uuid
-from sqlalchemy import select
+
+from sqlalchemy import update
 from app.core.config import settings
+from app.core.exceptions import ValidationError
 from app.models.knowledge_base import KnowledgeBase
-from app.models.knowledge_point import KnowledgePoint
-from app.models.organization import TopicNode
 from app.schemas.organization import OrganizationRequest
 from app.services.organization_job_service import OrganizationJobService, execute_organization_job, fail_job
 
@@ -15,18 +15,33 @@ async def prepare_classification(db, item, processing_job_id=None):
     item.metadata_json = metadata
     if not settings.organization_auto_classify:
         return None
+    # Acquire the same-KB write lock before any read in a fresh trigger transaction,
+    # so concurrent duplicate automatic triggers serialize and observe each other's job.
+    await db.execute(
+        update(KnowledgeBase)
+        .where(KnowledgeBase.id == item.kb_id)
+        .values(
+            tree_version=KnowledgeBase.tree_version,
+            updated_at=KnowledgeBase.updated_at,
+        )
+        .execution_options(synchronize_session=False)
+    )
     kb = await db.get(KnowledgeBase, item.kb_id)
-    peer_ids = select(KnowledgeBase.id).where(KnowledgeBase.user_id == kb.user_id, KnowledgeBase.folder_id == kb.folder_id) if kb.folder_id else [item.kb_id]
-    has_tree = await db.scalar(select(TopicNode.id).where(TopicNode.kb_id.in_(peer_ids)).limit(1))
-    has_points = await db.scalar(select(KnowledgePoint.id).where(
-        KnowledgePoint.content_id == item.id, KnowledgePoint.archived.is_(False),
-    ).limit(1))
-    if not has_tree or not has_points:
+    if kb is None:
         return None
-    kb = await db.get(KnowledgeBase, item.kb_id)
-    request = OrganizationRequest(kind="classify", expected_version=kb.tree_version,
-        request_key=f"content-{item.id}-{processing_job_id or uuid.uuid4()}", content_id=str(item.id))
-    job, created = await OrganizationJobService(db).create(str(kb.user_id), str(kb.id), request, automatic=True)
+    request = OrganizationRequest(
+        kind="classify",
+        expected_version=kb.tree_version,
+        request_key=f"content-{item.id}-{uuid.uuid4()}",
+        content_id=str(item.id),
+    )
+    try:
+        job, created = await OrganizationJobService(db).create(
+            str(kb.user_id), str(kb.id), request, automatic=True
+        )
+    except ValidationError:
+        # No tree, material removed or no valid points: never fall back to the whole library.
+        return None
     item.metadata_json = {**metadata, "classification_job_id": str(job.id)}
     await db.flush()
     return str(job.id) if created else None

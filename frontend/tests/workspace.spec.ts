@@ -6373,6 +6373,482 @@ test("knowledge page has materials without structure highlights AI preview and m
   ).toHaveCount(0);
 });
 
+test("incremental classify entry retries after failure and previews a reused suggestion", async ({
+  page,
+}, testInfo) => {
+  const treeNodes = [makeTopicNode(kb.id, "topic-a", "已有章节")];
+  const failedJob = makeOrganizationJob({
+    id: "job-retry-failed",
+    kind: "classify",
+    input_version: 4,
+    status: "failed",
+    error: "上次自动归类失败",
+    scope: { automatic: true },
+  });
+  const reusedJob = makeOrganizationJob({
+    id: "job-reused-suggestion",
+    kind: "classify",
+    input_version: 4,
+    status: "succeeded",
+    progress: 100,
+    scope: {
+      automatic: true,
+      applied: false,
+      rejected: false,
+      proposal: {
+        nodes: [{ key: "reused", name: "复用建议章节", parent_key: null }],
+        placements: [],
+      },
+    },
+  });
+  const jobPosts: Array<Record<string, unknown>> = [];
+  let jobReads = 0;
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [makeMockContent(kb.id, 0, "增量归类资料")] },
+    knowledgePointsByKb: { [kb.id]: 1 },
+    nodesByKb: { [kb.id]: treeNodes },
+    jobsByKb: { [kb.id]: [failedJob] },
+    intercept: async ({ path, method, payload, respond }) => {
+      if (path === `/organization/kb/${kb.id}/tree` && method === "GET") {
+        await respondWithTreeVersion(respond, 4, treeNodes);
+        return "handled";
+      }
+      if (path === `/organization/kb/${kb.id}/jobs` && method === "POST") {
+        jobPosts.push(structuredClone(payload as Record<string, unknown>));
+        await respond(reusedJob);
+        return "handled";
+      }
+      if (path === "/organization/jobs/job-reused-suggestion" && method === "GET") {
+        jobReads += 1;
+        await respond(reusedJob);
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  await openKnowledgePanel(page);
+  const jobPanel = page.locator(".topic-job-panel");
+  await expect(jobPanel).toContainText("整理状态：failed");
+  await expect(jobPanel).toContainText("上次自动归类失败");
+  const retryButton = page.getByRole("button", {
+    name: "整理新增资料",
+    exact: true,
+  });
+  await expect(retryButton).toBeEnabled();
+  await retryButton.click();
+  await expect.poll(() => jobPosts.length).toBe(1);
+  expect(jobPosts[0]).toMatchObject({
+    kind: "classify",
+    expected_version: 4,
+    topic_id: null,
+  });
+  expect(typeof jobPosts[0].request_key).toBe("string");
+  await expect(jobPanel).toContainText("整理建议待确认");
+  expect(jobReads).toBe(0);
+  await jobPanel
+    .getByRole("button", { name: "预览归类与结构建议", exact: true })
+    .click();
+  await expect.poll(() => jobReads).toBeGreaterThanOrEqual(1);
+  const modal = page.locator(".ant-modal:visible").filter({ hasText: "检查整理建议" });
+  await expect(modal).toBeVisible();
+  await expect(modal).toContainText("复用建议章节");
+  await page.screenshot({
+    path: testInfo.outputPath("incremental-classify-preview.png"),
+    fullPage: true,
+    animations: "disabled",
+  });
+});
+
+test("failed classify task offers single-material retry with explicit target, scope and one submit", async ({
+  page,
+}, testInfo) => {
+  const treeNodes = [makeTopicNode(kb.id, "topic-a", "已有章节")];
+  const contentA = makeMockContent(kb.id, 0, "A资料");
+  const contentB = makeMockContent(kb.id, 1, "B资料");
+  const failedJob = makeOrganizationJob({
+    id: "job-b-failed",
+    kind: "classify",
+    input_version: 1,
+    status: "failed",
+    error: "整理未完成：输入版本已变化",
+    scope: { automatic: true, content_id: contentB.id },
+  });
+  const retryJob = makeOrganizationJob({
+    id: "job-b-retry",
+    kind: "classify",
+    input_version: 2,
+    status: "succeeded",
+    progress: 100,
+    error: null,
+    scope: {
+      automatic: false,
+      content_id: contentB.id,
+      applied: false,
+      rejected: false,
+      proposal: {
+        nodes: [{ key: "b-only", name: "B资料归类章节", parent_key: null }],
+        placements: [],
+      },
+    },
+  });
+  const jobPosts: Array<Record<string, unknown>> = [];
+  let releasePost!: () => void;
+  const postGate = new Promise<void>((resolve) => {
+    releasePost = resolve;
+  });
+  let postGated = false;
+  let jobReads = 0;
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [contentA, contentB] },
+    knowledgePointsByKb: { [kb.id]: 2 },
+    nodesByKb: { [kb.id]: treeNodes },
+    jobsByKb: { [kb.id]: [failedJob] },
+    intercept: async ({ path, method, payload, respond }) => {
+      if (path === `/organization/kb/${kb.id}/tree` && method === "GET") {
+        await respondWithTreeVersion(respond, 2, treeNodes);
+        return "handled";
+      }
+      if (path === `/organization/kb/${kb.id}/jobs` && method === "POST") {
+        jobPosts.push(structuredClone(payload as Record<string, unknown>));
+        if (!postGated) {
+          postGated = true;
+          await postGate;
+        }
+        await respond(retryJob);
+        return "handled";
+      }
+      if (path === "/organization/jobs/job-b-retry" && method === "GET") {
+        jobReads += 1;
+        await respond(retryJob);
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  await openKnowledgePanel(page);
+  const jobPanel = page.locator(".topic-job-panel");
+  await expect(jobPanel).toContainText("整理状态：failed");
+  const retryButton = page.getByRole("button", {
+    name: "仅重试这份资料",
+    exact: true,
+  });
+  await expect(retryButton).toBeVisible();
+  await expect(jobPanel).toContainText("目标资料：「B资料」");
+  await expect(retryButton).toBeEnabled();
+  const fullLibraryButton = page.getByRole("button", {
+    name: "整理新增资料",
+    exact: true,
+  });
+  await expect(fullLibraryButton).toContainText("全库");
+
+  await retryButton.click();
+  await expect.poll(() => jobPosts.length).toBe(1);
+  expect(jobPosts[0]).toMatchObject({
+    kind: "classify",
+    expected_version: 2,
+    topic_id: null,
+    content_id: contentB.id,
+  });
+  expect(jobPosts[0]).not.toHaveProperty("automatic");
+  expect(typeof jobPosts[0].request_key).toBe("string");
+  expect(jobPosts[0].content_id).not.toBe(contentA.id);
+  await expect(retryButton).toBeDisabled();
+  await retryButton.evaluate((element) =>
+    (element as HTMLButtonElement).click(),
+  );
+  await page.waitForTimeout(80);
+  expect(jobPosts).toHaveLength(1);
+  releasePost();
+  await expect(jobPanel).toContainText("整理建议待确认");
+  expect(jobReads).toBe(0);
+  await jobPanel
+    .getByRole("button", { name: "预览归类与结构建议", exact: true })
+    .click();
+  await expect.poll(() => jobReads).toBeGreaterThanOrEqual(1);
+  const modal = page.locator(".ant-modal:visible").filter({ hasText: "检查整理建议" });
+  await expect(modal).toBeVisible();
+  await expect(modal).toContainText("B资料归类章节");
+  await page.screenshot({
+    path: testInfo.outputPath("incremental-single-retry-preview.png"),
+    fullPage: true,
+    animations: "disabled",
+  });
+});
+
+test("single-material retry stays disabled without a valid target and conflicts are visible without replay", async ({
+  page,
+}) => {
+  const treeNodes = [makeTopicNode(kb.id, "topic-a", "已有章节")];
+  const contentA = makeMockContent(kb.id, 0, "A资料");
+  const contentB = makeMockContent(kb.id, 1, "B资料");
+  const failedMissing = makeOrganizationJob({
+    id: "job-target-missing",
+    kind: "classify",
+    input_version: 1,
+    status: "failed",
+    scope: { automatic: true, content_id: "deleted-content-id" },
+  });
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [contentA] },
+    knowledgePointsByKb: { [kb.id]: 1 },
+    nodesByKb: { [kb.id]: treeNodes },
+    jobsByKb: { [kb.id]: [failedMissing] },
+    intercept: async ({ path, method, respond }) => {
+      if (path === `/organization/kb/${kb.id}/tree` && method === "GET") {
+        await respondWithTreeVersion(respond, 2, treeNodes);
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  await openKnowledgePanel(page);
+  const jobPanel = page.locator(".topic-job-panel");
+  await expect(jobPanel).toContainText("目标资料已删除或不存在");
+  const missingRetry = page.getByRole("button", {
+    name: "仅重试这份资料",
+    exact: true,
+  });
+  await expect(missingRetry).toBeDisabled();
+  const fullLibraryButton = page.getByRole("button", {
+    name: "整理新增资料",
+    exact: true,
+  });
+  await expect(fullLibraryButton).toContainText("全库");
+
+  let releaseDetail!: () => void;
+  const detailGate = new Promise<void>((resolve) => {
+    releaseDetail = resolve;
+  });
+  let detailStarted = false;
+  const jobPosts: Array<Record<string, unknown>> = [];
+  let treeReads = 0;
+  let treeVersion = 2;
+  const failedValid = makeOrganizationJob({
+    id: "job-conflict",
+    kind: "classify",
+    input_version: 1,
+    status: "failed",
+    scope: { automatic: true, content_id: contentB.id },
+  });
+  const acceptedRetry = makeOrganizationJob({
+    id: "job-conflict-retry",
+    kind: "classify",
+    input_version: 3,
+    status: "succeeded",
+    scope: {
+      automatic: false,
+      content_id: contentB.id,
+      applied: false,
+      rejected: false,
+      proposal: { nodes: [], placements: [] },
+    },
+  });
+  await mockP0Workspace(page, {
+    kbs: [kb],
+    contentsByKb: { [kb.id]: [contentA, contentB] },
+    knowledgePointsByKb: { [kb.id]: 2 },
+    nodesByKb: { [kb.id]: treeNodes },
+    jobsByKb: { [kb.id]: [failedValid] },
+    intercept: async ({ path, method, payload, respond, route }) => {
+      if (path === `/organization/kb/${kb.id}/tree` && method === "GET") {
+        treeReads += 1;
+        await respondWithTreeVersion(respond, treeVersion, treeNodes);
+        return "handled";
+      }
+      if (
+        path === `/organization/contents/${contentB.id}` ||
+        path === `/contents/${contentB.id}`
+      ) {
+        return "continue";
+      }
+      if (path === `/organization/kb/${kb.id}/jobs` && method === "POST") {
+        jobPosts.push(structuredClone(payload as Record<string, unknown>));
+        if (jobPosts.length === 1) {
+          treeVersion = 3;
+          await route.fulfill({
+            status: 409,
+            json: {
+              code: "VERSION_CONFLICT",
+              message: "知识结构已更新，请刷新后重试",
+              data: null,
+            },
+          });
+        } else {
+          await respond(acceptedRetry);
+        }
+        return "handled";
+      }
+      if (path === "/organization/jobs/job-conflict-retry" && method === "GET") {
+        await respond(acceptedRetry);
+        return "handled";
+      }
+      if (path === `/contents/${contentB.id}` && method === "GET") {
+        detailStarted = true;
+        await detailGate;
+        await respond(contentB);
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  // Keep the detail mock deterministic for the existing mock content route.
+  await page.route(`**/api/v1/contents/${contentB.id}`, async (route) => {
+    if (!detailStarted) {
+      detailStarted = true;
+      await detailGate;
+    }
+    await route.fulfill({
+      json: { code: "OK", message: "success", data: contentB },
+    });
+  });
+  await openKnowledgePanel(page);
+  const retryButton = page.getByRole("button", {
+    name: "仅重试这份资料",
+    exact: true,
+  });
+  await expect.poll(() => detailStarted).toBe(true);
+  releaseDetail();
+  await expect(jobPanel).toContainText("目标资料：「B资料」");
+  await expect(retryButton).toBeEnabled();
+  const readsBefore = treeReads;
+  await retryButton.click();
+  await expect.poll(() => jobPosts.length).toBe(1);
+  expect(jobPosts[0]).toMatchObject({
+    kind: "classify",
+    expected_version: 2,
+    content_id: contentB.id,
+    topic_id: null,
+  });
+  const conflict = page.locator(".topic-single-retry-error");
+  await expect(conflict).toBeVisible();
+  await expect(conflict).toContainText("版本冲突");
+  await expect(conflict).toContainText("未自动重试");
+  await expect.poll(() => treeReads).toBeGreaterThan(readsBefore);
+  await page.waitForTimeout(120);
+  expect(jobPosts).toHaveLength(1);
+  await expect(retryButton).toBeEnabled();
+  await retryButton.click();
+  await expect.poll(() => jobPosts.length).toBe(2);
+  expect(jobPosts[1]).toMatchObject({
+    kind: "classify",
+    expected_version: 3,
+    content_id: contentB.id,
+    topic_id: null,
+  });
+  await expect(jobPanel).toContainText("整理建议待确认");
+});
+
+test("single-material retry ignores late detail and POST responses after switching library", async ({
+  page,
+}) => {
+  const treeNodes = [makeTopicNode(kb.id, "topic-a", "已有章节")];
+  const contentB = makeMockContent(kb.id, 1, "B资料");
+  const contentOther = makeMockContent(kbTwo.id, 0, "B库资料");
+  const failedJob = makeOrganizationJob({
+    id: "job-late-switch",
+    kind: "classify",
+    input_version: 1,
+    status: "failed",
+    scope: { automatic: true, content_id: contentB.id },
+  });
+  const reusedJob = makeOrganizationJob({
+    id: "job-late-switch-result",
+    kind: "classify",
+    input_version: 2,
+    status: "succeeded",
+    scope: {
+      automatic: false,
+      content_id: contentB.id,
+      applied: false,
+      rejected: false,
+      proposal: { nodes: [], placements: [] },
+    },
+  });
+  let releaseDetail!: () => void;
+  const detailGate = new Promise<void>((resolve) => {
+    releaseDetail = resolve;
+  });
+  let detailReleased = false;
+  let detailCalls = 0;
+  let releasePost!: () => void;
+  const postGate = new Promise<void>((resolve) => {
+    releasePost = resolve;
+  });
+  const jobPosts: Array<Record<string, unknown>> = [];
+  await mockP0Workspace(page, {
+    kbs: [kb, kbTwo],
+    contentsByKb: {
+      [kb.id]: [contentB],
+      [kbTwo.id]: [contentOther],
+    },
+    knowledgePointsByKb: { [kb.id]: 1, [kbTwo.id]: 1 },
+    nodesByKb: { [kb.id]: treeNodes, [kbTwo.id]: [] },
+    jobsByKb: { [kb.id]: [failedJob], [kbTwo.id]: [] },
+    intercept: async ({ path, method, payload, respond }) => {
+      if (path === `/organization/kb/${kb.id}/tree` && method === "GET") {
+        await respondWithTreeVersion(respond, 2, treeNodes);
+        return "handled";
+      }
+      if (path === `/organization/kb/${kbTwo.id}/tree` && method === "GET") {
+        await respondWithTreeVersion(respond, 0, []);
+        return "handled";
+      }
+      if (path === `/organization/kb/${kb.id}/jobs` && method === "POST") {
+        jobPosts.push(structuredClone(payload as Record<string, unknown>));
+        await postGate;
+        await respond(reusedJob);
+        return "handled";
+      }
+      if (path === "/organization/jobs/job-late-switch-result" && method === "GET") {
+        await respond(reusedJob);
+        return "handled";
+      }
+      return "continue";
+    },
+  });
+  await page.route(`**/api/v1/contents/${contentB.id}`, async (route) => {
+    detailCalls += 1;
+    if (!detailReleased) await detailGate;
+    await route.fulfill({
+      json: { code: "OK", message: "success", data: contentB },
+    });
+  });
+  await openKnowledgePanel(page);
+  await expect.poll(() => detailCalls).toBe(1);
+  await switchLibrary(page, kbTwo.name);
+  detailReleased = true;
+  releaseDetail();
+  await page.waitForTimeout(150);
+  await expect(page.locator(".topic-single-retry")).toHaveCount(0);
+  await expect(page.locator(".topic-job-panel")).toHaveCount(0);
+
+  await switchLibrary(page, kb.name);
+  const jobPanel = page.locator(".topic-job-panel");
+  await expect(jobPanel).toContainText("目标资料：「B资料」");
+  const retryButton = page.getByRole("button", {
+    name: "仅重试这份资料",
+    exact: true,
+  });
+  await expect(retryButton).toBeEnabled();
+  await retryButton.click();
+  await expect.poll(() => jobPosts.length).toBe(1);
+  await switchLibrary(page, kbTwo.name);
+  releasePost();
+  await page.waitForTimeout(200);
+  await expect(page.locator(".topic-job-panel")).toHaveCount(0);
+  await expect(page.locator(".topic-single-retry")).toHaveCount(0);
+  expect(jobPosts).toHaveLength(1);
+  expect(jobPosts[0]).toMatchObject({
+    kind: "classify",
+    expected_version: 2,
+    content_id: contentB.id,
+    topic_id: null,
+  });
+});
+
 test("knowledge page loading states do not look like an empty library", async ({
   page,
 }) => {
