@@ -6852,6 +6852,12 @@ a {
     padding-bottom: calc(12px + var(--mobile-keyboard-inset, 0px));
   }
 
+  .workspace.mobile-keyboard-open .ask-composer {
+    position: sticky;
+    z-index: 4;
+    top: calc(max(var(--mobile-keyboard-offset-top, 0px), 64px) + 12px);
+  }
+
   .workspace.mobile-keyboard-open .mobile-header-actions .mobile-header-add {
     display: inline-flex;
   }

@@ -1,4 +1,10 @@
-import { test, expect, type Page, type Route } from "@playwright/test";
+import {
+  test,
+  expect,
+  type Locator,
+  type Page,
+  type Route,
+} from "@playwright/test";
 
 const stamp = "2026-11-24T08:00:00Z";
 const kb = {
@@ -13681,6 +13687,15 @@ test.describe("mobile visual-viewport keyboard handling", () => {
       page
         .locator(".workspace-scroll")
         .evaluate((element) => getComputedStyle(element).paddingBottom);
+    const isTopmostAtCenter = (locator: Locator) =>
+      locator.evaluate((element) => {
+        const rect = element.getBoundingClientRect();
+        const target = document.elementFromPoint(
+          rect.left + rect.width / 2,
+          rect.top + rect.height / 2,
+        );
+        return Boolean(target && element.contains(target));
+      });
 
     await setVisual(380, 0);
     await expect(nav).toBeHidden();
@@ -13716,11 +13731,20 @@ test.describe("mobile visual-viewport keyboard handling", () => {
     );
     await expect
       .poll(async () => {
+        const askBox = await measureAsk();
         const box = await submit.boundingBox();
-        return Boolean(box && box.y >= 0 && box.y + box.height <= 380);
+        return Boolean(
+          askBox.top >= 0 &&
+            askBox.bottom <= 380 &&
+            box &&
+            box.y >= 0 &&
+            box.y + box.height <= 380,
+        );
       })
       .toBe(true);
     await expect(ask).toBeFocused();
+    expect(await isTopmostAtCenter(ask)).toBe(true);
+    expect(await isTopmostAtCenter(submit)).toBe(true);
 
     await page.evaluate(() => window.scrollTo(0, 0));
     await setVisual(380, 120);
@@ -13738,11 +13762,20 @@ test.describe("mobile visual-viewport keyboard handling", () => {
     );
     await expect
       .poll(async () => {
+        const askBox = await measureAsk();
         const box = await submit.boundingBox();
-        return Boolean(box && box.y >= 120 && box.y + box.height <= 500);
+        return Boolean(
+          askBox.top >= 120 &&
+            askBox.bottom <= 500 &&
+            box &&
+            box.y >= 120 &&
+            box.y + box.height <= 500,
+        );
       })
       .toBe(true);
     await expect(ask).toBeFocused();
+    expect(await isTopmostAtCenter(ask)).toBe(true);
+    expect(await isTopmostAtCenter(submit)).toBe(true);
     await expect(ask).toHaveValue("键盘打开后保留输入");
 
     await page.evaluate(() => {
@@ -13772,13 +13805,19 @@ test.describe("mobile visual-viewport keyboard handling", () => {
     await expect.poll(paddingBottom).toBe(baseline.paddingBottom);
     await expect
       .poll(() =>
-        page.evaluate(() =>
-          getComputedStyle(document.querySelector("main.workspace")!)
-            .getPropertyValue("--mobile-keyboard-inset")
-            .trim(),
-        ),
+        page.evaluate(() => {
+          const style = getComputedStyle(
+            document.querySelector("main.workspace")!,
+          );
+          return {
+            inset: style.getPropertyValue("--mobile-keyboard-inset").trim(),
+            offsetTop: style
+              .getPropertyValue("--mobile-keyboard-offset-top")
+              .trim(),
+          };
+        }),
       )
-      .toBe("");
+      .toEqual({ inset: "", offsetTop: "" });
     expect(writes).toEqual([]);
   });
 });
@@ -14189,6 +14228,76 @@ test.describe("mobile visual-viewport touch submit", () => {
     expect(blankPoint).toBeTruthy();
     await page.touchscreen.tap(blankPoint!.x, blankPoint!.y);
     await expect.poll(() => askCalls.length).toBe(0);
+    expect(writes).toEqual([]);
+    await expect(ask).toHaveValue(question);
+    await ask.focus();
+    await expect(ask).toBeFocused();
+    await restoreVisualViewport(page);
+    await expect(nav).toBeVisible();
+    await expect(page.locator(".mobile-header-add")).toBeHidden();
+    await expect(ask).toBeFocused();
+    await expect(ask).toHaveValue(question);
+    await expect.poll(() => getLayoutState(page)).toEqual(baseline);
+  });
+
+  test("slide-away gesture cancels without submit and restores focus and input", async ({
+    page,
+  }) => {
+    const askCalls: Array<Record<string, unknown>> = [];
+    const writes: string[] = [];
+    page.on("request", (request) => {
+      if (
+        request.method() !== "GET" &&
+        request.url().includes("/api/v1/")
+      ) {
+        writes.push(`${request.method()} ${request.url()}`);
+      }
+    });
+    const question = "滑离取消不应提交";
+    const { nav, ask, submit } = await openAskForTouch(
+      page,
+      askCalls,
+      question,
+    );
+    const baseline = await getLayoutState(page);
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await setVisualViewport(page, 380, 0);
+    await expect(nav).toBeHidden();
+    await expect(ask).toBeFocused();
+    await expect
+      .poll(async () => {
+        const box = await submit.boundingBox();
+        return Boolean(box && box.y >= 0 && box.y + box.height <= 380);
+      })
+      .toBe(true);
+    const center = await submit.evaluate((element) => {
+      const rect = element.getBoundingClientRect();
+      return {
+        x: rect.left + rect.width / 2,
+        y: rect.top + rect.height / 2,
+      };
+    });
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchStart",
+      touchPoints: [{ x: center.x, y: center.y, id: 1, force: 1 }],
+    });
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchMove",
+      touchPoints: [{ x: center.x - 120, y: center.y - 160, id: 1, force: 1 }],
+    });
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchEnd",
+      touchPoints: [],
+    });
+    await cdp.detach();
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        ),
+    );
+    expect(askCalls).toEqual([]);
     expect(writes).toEqual([]);
     await expect(ask).toHaveValue(question);
     await ask.focus();

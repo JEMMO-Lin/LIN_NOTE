@@ -193,8 +193,9 @@ export function Workspace() {
   const [mobileKeyboard, setMobileKeyboard] = useState({
     open: false,
     inset: 0,
+    offsetTop: 0,
   });
-  const mobileKeyboardRef = useRef({ open: false, inset: 0 });
+  const mobileKeyboardRef = useRef({ open: false, inset: 0, offsetTop: 0 });
   const mobileRevealFrameRef = useRef(0);
   const scheduleRevealMobileControl = useCallback(() => {
     window.cancelAnimationFrame(mobileRevealFrameRef.current);
@@ -236,10 +237,14 @@ export function Workspace() {
       const open = Boolean(editing && shrunk);
       const covered = Math.max(0, window.innerHeight - (offsetTop + height));
       const inset = open ? Math.ceil(covered) : 0;
+      const visibleOffsetTop = open ? Math.max(0, offsetTop) : 0;
       const current = mobileKeyboardRef.current;
-      const changed = current.open !== open || current.inset !== inset;
+      const changed =
+        current.open !== open ||
+        current.inset !== inset ||
+        current.offsetTop !== visibleOffsetTop;
       if (changed) {
-        const next = { open, inset };
+        const next = { open, inset, offsetTop: visibleOffsetTop };
         mobileKeyboardRef.current = next;
         setMobileKeyboard(next);
       }
@@ -366,21 +371,32 @@ export function Workspace() {
     const root = document.documentElement;
     if (!mobileKeyboard.open) {
       root.style.removeProperty("--mobile-keyboard-inset");
+      root.style.removeProperty("--mobile-keyboard-offset-top");
       return;
     }
     root.style.setProperty(
       "--mobile-keyboard-inset",
       `${mobileKeyboard.inset}px`,
     );
+    root.style.setProperty(
+      "--mobile-keyboard-offset-top",
+      `${mobileKeyboard.offsetTop}px`,
+    );
     return () => {
       root.style.removeProperty("--mobile-keyboard-inset");
+      root.style.removeProperty("--mobile-keyboard-offset-top");
     };
-  }, [mobileKeyboard.inset, mobileKeyboard.open]);
+  }, [mobileKeyboard.inset, mobileKeyboard.offsetTop, mobileKeyboard.open]);
 
   useEffect(() => {
     if (!mobileKeyboard.open) return;
     scheduleRevealMobileControl();
-  }, [mobileKeyboard.inset, mobileKeyboard.open, scheduleRevealMobileControl]);
+  }, [
+    mobileKeyboard.inset,
+    mobileKeyboard.offsetTop,
+    mobileKeyboard.open,
+    scheduleRevealMobileControl,
+  ]);
   const [kbModalOpen, setKbModalOpen] = useState(false);
   const [editingKb, setEditingKb] = useState<KnowledgeBase | null>(null);
   const [kbModalFolderId, setKbModalFolderId] = useState<string | null>(null);
